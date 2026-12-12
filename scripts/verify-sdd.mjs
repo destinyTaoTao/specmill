@@ -32,7 +32,7 @@ async function prepareSample() {
   const files = [...sources, '.gitignore', 'package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
     'tsconfig.json', 'tsconfig.server.json', 'tsconfig.cli.json', 'vitest.config.ts', 'playwright.config.ts',
     'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
-    'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/cleanup.ts', spec];
+    'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/impact.spec.ts', 'tests/e2e/cleanup.ts', spec];
   for (const path of files) {
     const file = join(source, path);
     assert.equal(relative(source, await realpath(file)), relative(source, file), '样本不跟随外部链接');
@@ -83,7 +83,7 @@ try {
 
   const selection = await readFile(join(repo, spec), 'utf8');
   const criteria = selection.split(/\r?\n/).filter(line => line.startsWith('- [test:')).map(line => line.slice(2));
-  assert.equal(criteria.length, 11, '请核对 Web 验收规格的十一条冻结条件');
+  assert.equal(criteria.length, 13, '请核对 Web 验收规格的十三条冻结条件');
   const project = await api('projects', { name: 'SDD 验证样本' });
   const projectPath = 'projects/' + project.resourceId;
   const { resourceId: workspaceId } = await api(projectPath + '/workspaces', { expectedVersion: null, payload: { workspaceId: null, path: repo } });
@@ -106,9 +106,9 @@ try {
   }
   for (const [name, runner, ...args] of [
     ['Vitest', 'vitest/vitest.mjs', 'run', 'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
-      '-t', '\\[(review\\.(complete|stale|failure|recheck)|mapping\\.suggest|evidence\\.check|assertions\\.review)\\]', '--retry=0'],
-    ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts',
-      '-g', '\\[(review\\.partial|spec\\.draft|fields\\.suggest|fields\\.compare)\\]', '--retries=0'],
+      '-t', '\\[(review\\.(complete|stale|failure|recheck)|mapping\\.suggest|evidence\\.check|assertions\\.review|impact\\.diff)\\]', '--retry=0'],
+    ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/impact.spec.ts',
+      '-g', '\\[(review\\.partial|spec\\.draft|fields\\.suggest|fields\\.compare|impact\\.preview)\\]', '--retries=0'],
   ]) {
     const report = join(root, name + '.json');
     console.log(`正在执行 ${name} 并采集报告`);
@@ -128,7 +128,7 @@ try {
       ...(name === 'Vitest' ? ['--test-source', 'tests/integration/evidence.test.ts', '--typescript', join(modules, 'typescript/lib/typescript.js')] : []),
       '--claimed-commit', head, '--claimed-clean', 'true', '--exit-status', String(exitStatus));
     assert.equal(exitStatus, 0, `${name} 验证失败，请单独运行审阅测试查看原因`);
-    assert.equal(summary.counts.passed, name === 'Vitest' ? 7 : 4);
+    assert.equal(summary.counts.passed, name === 'Vitest' ? 8 : 5);
     assert.deepEqual(summary.assertions.map(item => item.status), ['unchecked', 'unchecked']);
     assert.equal(summary.baselineMatches, true);
     assert.equal(summary.targetStatus, 'missing');

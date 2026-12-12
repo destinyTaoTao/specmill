@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { buildApp } from '../../src/server/app.js';
 import { sameFingerprint } from '../../src/server/storage/request-ids.js';
-import { encodeSecret } from '../../src/shared/credentials.js';
+import { decodeSecret, encodeSecret } from '../../src/shared/credentials.js';
 import * as workspaceGit from '../../src/server/workspace/git.js';
 
 const runFile = promisify(execFile);
@@ -60,6 +60,75 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
 }
 
 describe('execution evidence and acceptance targets', () => {
+  it('[impact.diff] publishes impact against frozen criteria and invalidates it on HEAD drift without writing evidence', async () => {
+    const { app, dataDir, repoDir, workspaceId, changeId, ownerHeaders, git, headSha, specSha } =
+      await setup(undefined, ['[test:excerpt] 摘录可追溯', '检查说明']);
+    const ref = '/api/v1/changes/' + changeId;
+    const url = ref + '/impact';
+    const read = async () => (await app.inject({ url, headers: ownerHeaders })).json();
+    const freeze = await app.inject({ method: 'POST', url: ref + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1,
+        path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: [null, null], previousSourceItemId: null } } });
+    expect(freeze.statusCode).toBe(201);
+    const edited = await app.inject({ method: 'PATCH', url: ref, headers: ownerHeaders, payload: {
+      requestId: 'edit', expectedVersion: 2, payload: { title: '改过的草案', goal: '', scope: '', nonGoals: '', criteria: ['[test:new] 新要求'] },
+    } });
+    expect(edited.statusCode).toBe(200);
+    await writeFile(join(repoDir, 'source.py'), 'value = 1');
+    await writeFile(join(repoDir, 'unmapped.py'), 'pass');
+    git(['add', '.']);
+    git(['commit', '-qm', 'implementation']);
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    const grant = join(dataDir, 'grant');
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    const paths = join(dataDir, 'paths.json');
+    await writeFile(paths, JSON.stringify([{ key: 'excerpt', paths: ['source.py'] }]));
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, [
+      '--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, resolve('src/cli/main.ts'), ...args,
+      '--workspace', workspaceId, '--change', changeId, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'],
+    { cwd: repoDir, timeout: 20000 })).stdout);
+    const args = ['evidence', 'impact', '--base', headSha, '--impact-map', paths];
+    const local = await cli(...args);
+    expect(local).toMatchObject({ commit, baselineId: freeze.json().resourceId, rerunKeys: ['excerpt'], unmapped: ['unmapped.py'],
+      affected: [{ index: 1, text: '[test:excerpt] 摘录可追溯', paths: ['source.py'] }] });
+    expect(local.mutations).toBeUndefined();
+    expect(await read()).toEqual({ status: 'absent' });
+    const auth = ['--grant-file', grant];
+    const session = await cli('session', 'start', ...auth, '--version', '3', '--binding-version', '1', '--tool', 'check', '--request-id', 'start');
+    const key = 'excerpt';
+    const test = 'test_excerpt.Quotes.test_bounds';
+    const mapping = join(dataDir, 'map.json');
+    const mutations = join(dataDir, 'mutations.json');
+    await writeFile(mapping, JSON.stringify([{ key, test }]));
+    const results = [{ key, test, target: 'source:Doc.read', path: [], field: 'start', hits: 1, status: 'survived', reason: 'passed' }];
+    await writeFile(mutations, JSON.stringify({ format: 'specmill-mutations-v1', commit, results }));
+    const withResults = [...args, ...auth, '--test-map', mapping, '--mutations', mutations];
+    const snapshot = await cli(...withResults);
+    expect(snapshot.version).toBe(session.recordVersion);
+    const preview = await read();
+    expect(preview).toMatchObject({ status: 'ready', impact: { commit, mutations: results }, summary: { affected: local.affected } });
+    const post = (headers: Record<string, string>, impact: object) => app.inject({ method: 'POST', url, headers,
+      payload: { writerSessionId: session.resourceId, generation: session.generation, impact } });
+    expect((await post(ownerHeaders, preview.impact)).statusCode).toBe(403);
+    expect((await post(agentHeaders, preview.impact)).statusCode).toBe(403);
+    const token = JSON.parse(await decodeSecret(await readFile(grant, 'utf8'))).writerToken;
+    const writer = { ...agentHeaders, 'x-specmill-writer-token': token };
+    for (const change of [{ mutations: [{ ...results[0], hits: 0 }] }, { baselineId: null },
+      { files: [{ ...snapshot.files[0], keys: ['new'] }] }, { files: [{ ...snapshot.files[0], path: '../bad' }] }]) {
+      expect((await post(writer, { ...preview.impact, ...change })).statusCode).toBe(422);
+    }
+    expect(await read()).toEqual(preview);
+    await writeFile(join(repoDir, 'spec.md'), '# 另一份说明');
+    git(['commit', '-qam', 'spec']);
+    expect(await read()).toEqual({ status: 'stale' });
+    await expect(cli(...withResults)).rejects.toMatchObject({ code: 5, stderr: expect.stringContaining('INVALID_MUTATIONS') });
+    const changed = await cli(...args, ...auth);
+    expect(changed.affected.map((row: { index: number }) => row.index)).toEqual([1, 2]);
+    expect((await read()).impact.mutations).toBeUndefined();
+    expect((await app.inject({ url: ref, headers: ownerHeaders })).json().version).toBe(session.recordVersion);
+    expect((await app.inject({ url: ref + '/executions', headers: ownerHeaders })).json().executions).toEqual([]);
+  }, 30000);
+
   it('[assertions.review] checks only the mapped test at the claimed commit and keeps advice separate from decisions', async () => {
     const criteria = ['[test:excerpt] [assert:role,occurred_at] 摘录可追溯', '[test:excerpt] [assert:role,start,end] 发言人及引文范围'];
     const { app, workspaceId, changeId, ownerHeaders, specSha, repoDir, git, dataDir } = await setup(undefined, criteria);

@@ -13,6 +13,7 @@ import { registerCheckpoints } from './features/checkpoints.js';
 import { registerHandoffs } from './features/handoffs.js';
 import { registerEvidence } from './features/evidence.js';
 import { coverageRoute } from './features/field-coverage.js';
+import { impactRoute } from './features/impact.js';
 import { registerReview } from './features/review.js';
 import { registerRecovery } from './features/recovery.js';
 import { cleanInterruptedRestoreStaging } from './recovery/import.js';
@@ -319,7 +320,8 @@ export async function buildApp(options: AppOptions) {
       // percent-encoded path segments (for example, /%61pi/...).
       const route = request.routeOptions.url;
       if (!route?.startsWith('/api/')) return;
-      if (route === coverageRoute) reply.header('Cache-Control', 'no-store');
+      const preview = route === coverageRoute || route === impactRoute;
+      if (preview) reply.header('Cache-Control', 'no-store');
       if (request.method === 'POST' && route === '/api/v1/session') {
         if (!requestOrigin) return sendError(request, reply, 403, 'ORIGIN_REQUIRED', '登录请求缺少来源信息。');
         return;
@@ -338,10 +340,10 @@ export async function buildApp(options: AppOptions) {
       const bearer = request.headers.authorization?.replace(/^Bearer /, '') ?? '';
       const agent = !!bearer && equal(bearer, options.agentToken);
       if (!owner && !agent) return sendError(request, reply, 401, 'UNAUTHORIZED', '请先登录工作台。');
-      if (route === coverageRoute && request.method === 'POST') {
+      if (preview && request.method === 'POST') {
         // Writer guards normally let the owner through. A comparison must come from the authorized CLI.
         if (owner || !agent || !request.headers.authorization?.startsWith('Bearer ')) {
-          return sendError(request, reply, 403, 'FORBIDDEN', '字段比对需要命令行及写会话授权。');
+          return sendError(request, reply, 403, 'FORBIDDEN', '发布预览需要命令行及写会话授权。');
         }
         return;
       }

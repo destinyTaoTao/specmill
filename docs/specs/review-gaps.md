@@ -17,6 +17,8 @@
 - [test:assertions.review] [assert:evidenceCount,decisionCount] 按测试提交检查指定用例的字段断言。区分无效断言、只检查存在或真值和缺失断言，给出位置及独立预期值建议。重复请求不增加证据，不产生验收决定。
 - [test:fields.suggest] 在草案和选定的规格摘录上给出字段建议，默认不勾选。只把用户确认的字段加入当前编辑内容。保存草案后重新预览，另行确认冻结。
 - [test:fields.compare] 在草案和规格摘录中区分直接断言、需补测和不确定项。自比较和只检查非空不能算已覆盖。展开补测示例不勾选字段、不修改规格、不登记证据。跳过、失败或版本失效时不展示旧建议。
+- [test:impact.diff] 用指定 Git 提交到 HEAD 的文件变化核对受影响的冻结条件和未归属文件。只有显式授权才发布预览，规格文件改动须复核全部条件，提交变化后拒绝旧变异报告。
+- [test:impact.preview] 展开影响范围后才能读取预览，优先展示存活变异，区分未提供报告、无法判断与已检出。版本不符或刷新失败时清除旧结果，查看不产生写入。
 
 | 测试标识 | 验证入口 |
 | --- | --- |
@@ -28,6 +30,8 @@
 | `[assertions.review]` | [按提交采集与字段核对](../../tests/integration/evidence.test.ts)、[Vitest 语法边界](../../tests/integration/vitest-assertions.test.ts)、[unittest 语法边界](../../tests/python/test_check_assertions.py) |
 | `[fields.suggest]` | [字段识别与条件归属](../../tests/integration/field-suggestions.test.ts)、[确认、保存与冻结](../../tests/e2e/project.spec.ts) |
 | `[fields.compare]` | [覆盖判定](../../tests/integration/field-coverage.test.ts)、[作用域和授权](../../tests/integration/field-coverage-api.test.ts)、[CLI 与 Web 比对](../../tests/e2e/project.spec.ts) |
+| `[impact.diff]` | [提交与冻结条件](../../tests/integration/evidence.test.ts)、[路径归属](../../tests/integration/impact.test.ts)、[变异报告](../../tests/integration/mutation-report.test.ts)、[独立运行器](../../tests/python/test_mutate.py) |
+| `[impact.preview]` | [Web 只读预览](../../tests/e2e/impact.spec.ts) |
 
 ## 交付约束
 

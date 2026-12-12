@@ -17,6 +17,7 @@
     "python/read_junit.py",
     "python/check_assertions.py",
     "python/specmill_unittest.py",
+    "python/specmill_mutate.py",
     "README.md"
   ],
   "scripts": {

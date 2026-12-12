@@ -4,6 +4,7 @@ import { BaselinePanel } from './BaselinePanel';
 import { EvidencePanel } from './EvidencePanel';
 import { FieldSuggestions } from './FieldSuggestions';
 import { HandoffPanel } from './HandoffPanel';
+import { ImpactPanel } from './ImpactPanel';
 import { ReviewPanel } from './ReviewPanel';
 import { SpecQualityHints } from './SpecQualityHints';
 import { WriterSessionPanel } from './WriterSessionPanel';
@@ -100,6 +101,7 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
   const reviewing = change.phase === 'Reviewing';
   return <section id={`change-${change.id}`} className={reviewing ? 'reviewing-change' : undefined}><h4>{change.title}</h4><p>{phase} · 版本 {change.version}</p>
     {error && <p role="alert">{error}</p>}
+    {(editable || reviewing) && <ImpactPanel change={change} workspaces={workspaces} />}
     {reviewing && <ReviewPanel key="review" change={change} refresh={refresh} />}
     <p>{change.goal || '尚未填写目标'}</p>
     {transitions.length > 0 && <details><summary>状态历史</summary><ul>{transitions.map(item => <li key={item.id}>{item.createdAt} · 周期 {item.cycle} · {item.from} → {item.to}{item.reason ? ` · 原因：${item.reason}` : ''}</li>)}</ul></details>}

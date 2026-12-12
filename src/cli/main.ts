@@ -13,6 +13,8 @@ import { compareField, type CoverageSnapshot } from '../shared/field-coverage.js
 import { suggestFields } from '../shared/field-suggestions.js';
 import { renderTestSuggestion } from '../shared/test-advice.js';
 import { renderCheck, summarizeCheck } from './evidence-check.js';
+import { attachMutations, impactBasis, impactSnapshot, renderImpact } from './impact-report.js';
+import { summarizeImpact } from '../shared/impact.js';
 
 class CliError extends Error {
   constructor(readonly code: string, message: string, readonly exitCode: number, readonly details: Record<string, unknown> = {}) { super(message); }
@@ -135,6 +137,7 @@ async function main() {
           : group === 'run' && action === 'add' ? ['--change', '--workspace', '--grant-file', '--method', '--result', '--exit-status', '--claimed-commit', '--claimed-clean', '--notes', '--request-id']
             : group === 'run' && action === 'list' ? ['--change']
             : group === 'evidence' && action === 'suggest' ? ['--change', '--baseline', '--draft-version', '--report', '--python', '--test-map', '--draft']
+            : group === 'evidence' && action === 'impact' ? ['--change', '--workspace', '--base', '--impact-map', '--test-map', '--grant-file', '--mutations']
             : group === 'evidence' && action === 'compare' ? ['--change', '--workspace', '--grant-file', '--report', '--python', '--test-map', '--test-source', '--typescript', '--claimed-commit', '--claimed-clean', '--exit-status']
           : group === 'evidence' && action === 'add' ? ['--change', '--grant-file', '--execution', '--criterion-baseline', '--criterion-id', '--criterion-revision', '--criterion-index', '--result', '--actual-commit', '--notes', '--attachment', '--request-id']
             : group === 'evidence' && (action === 'collect' || action === 'check') ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--python', '--test-map', '--test-source', '--typescript', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
@@ -159,6 +162,7 @@ async function main() {
   optionalFor['evidence collect'] = optionalFor['evidence check'] = ['--python', '--test-map', '--test-source', '--typescript'];
   optionalFor['evidence suggest'] = ['--python', '--test-map', '--draft', '--baseline', '--draft-version'];
   optionalFor['evidence compare'] = ['--python', '--test-map', '--typescript'];
+  optionalFor['evidence impact'] = ['--grant-file', '--impact-map', '--test-map', '--mutations'];
   const optionalHere = optionalFor[`${group} ${action}`] ?? [];
   for (const key of allowed.filter(key => !optionalFlags.includes(key) && !optionalHere.includes(key) && !(group === 'handoff' && action === 'show' && (key === '--change' || key === '--snapshot')))) required(key);
   if (group === 'handoff' && action === 'show') {
@@ -231,6 +235,16 @@ async function main() {
     }
     if (change.phase !== 'Draft' && change.phase !== 'Working') throw new CliError('INVALID_STATE', '请在可编辑的草案或开发中变更上比对。', 3);
     return { projectId: change.projectId, version: change.version, criteria: draft.criteria as string[] };
+  }
+  async function currentWorkspace(projectId: string) {
+    const project = await request('/api/v1/projects/' + encodeURIComponent(projectId) + '/workspaces') as {
+      workspaces: { id: string; path: string; version: number }[];
+    };
+    const binding = project.workspaces.find(w => w.id === required('--workspace'));
+    if (!binding || relative(await realpath(binding.path), await realpath(process.cwd())) !== '') {
+      throw new CliError('WORKSPACE_CHANGED', '请在此变更登记的工作区根目录运行比对。', 3);
+    }
+    return binding;
   }
   let result: Record<string, unknown>;
   let rawMarkdown: string | undefined;
@@ -360,19 +374,42 @@ async function main() {
     }
     result = { ...basis, reportSha256: createHash('sha256').update(bytes).digest('hex'),
       suggestions, added, draftFile, notice: '仅按名称建议，未写入工作台。请核对真实断言后再用 --test-map 采集。' };
+  } else if (group === 'evidence' && action === 'impact') {
+    const changeId = required('--change');
+    const ref = '/api/v1/changes/' + encodeURIComponent(changeId);
+    const change = impactBasis(await request(ref));
+    if (!change) throw new CliError('INVALID_RESPONSE', '无法核对已保存条件或冻结基线。', 6);
+    const binding = await currentWorkspace(change.projectId);
+    const paths = flags.has('--impact-map') ? await reportBytes(required('--impact-map'), 1, '影响映射') : undefined;
+    const tests = flags.has('--test-map') ? await reportBytes(required('--test-map'), 1, '测试映射') : undefined;
+    let impact;
+    try { impact = impactSnapshot(change, changeId, binding, required('--base'), paths, tests); }
+    catch {
+      throw new CliError('INVALID_IMPACT', '请核对本地完整起始提交、HEAD 和映射。最多 500 个文件，仅支持有效 UTF-8 相对路径。', 5);
+    }
+    if (flags.has('--mutations')) {
+      const bytes = await reportBytes(required('--mutations'), 1, '变异报告');
+      try { impact = attachMutations(impact, change.criteria, bytes, tests); }
+      catch {
+        throw new CliError('INVALID_MUTATIONS', '请核对变异报告格式、目标提交和 --test-map。每条结果需匹配当前条件和完整测试名。', 5);
+      }
+    }
+    const published = flags.has('--grant-file');
+    if (published) {
+      const grant = await readGrant();
+      const reply = await request(ref + '/impact', { writerSessionId: grant.sessionId, generation: grant.generation, impact }, grant.writerToken);
+      if (reply.status !== 'ready') throw new CliError('INVALID_RESPONSE', '未确认影响分析结果，请刷新后重试。', 6);
+    }
+    const summary = summarizeImpact(impact, change.criteria);
+    result = { ...impact, ...summary, published };
+    rawMarkdown = renderImpact(impact, summary, published);
   } else if (group === 'evidence' && action === 'compare') {
     if (required('--claimed-clean') !== 'true') throw new CliError('INVALID_TEST_SOURCE', '请在干净的目标提交上重新运行测试后比对。', 5);
     const grant = await readGrant();
     const changeId = required('--change');
     const ref = '/api/v1/changes/' + encodeURIComponent(changeId);
     const change = await savedDraft(ref);
-    const project = await request('/api/v1/projects/' + encodeURIComponent(change.projectId) + '/workspaces') as {
-      workspaces: { id: string; path: string; version: number }[];
-    };
-    const binding = project.workspaces.find(w => w.id === required('--workspace'));
-    if (!binding || relative(await realpath(binding.path), await realpath(process.cwd())) !== '') {
-      throw new CliError('WORKSPACE_CHANGED', '请在此变更登记的工作区根目录运行比对。', 3);
-    }
+    const binding = await currentWorkspace(change.projectId);
     const python = flags.get('--python');
     const exitStatus = required('--exit-status');
     const { bytes, mapping, linked, parsed } = await parseReport(required('--report'), exitStatus, python, flags.get('--test-map'), true);

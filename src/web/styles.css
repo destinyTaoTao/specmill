@@ -47,6 +47,15 @@ section section { padding-top: 1rem; border-top: 1px solid #ececf1; }
 .review-preview h6 { margin: 0 0 1rem; font-size: 1.05rem; line-height: 1.35; }
 .review-preview li + li { margin-top: 1rem; }
 .review-hint { color: #865117; font-size: .94rem; }
+.impact-panel > summary { color: #075642; width: fit-content; }
+.reviewing-change > .impact-panel:not([open]) { display: inline-block; margin: 0 0 0 .8rem; font-size: .94rem; }
+.impact-panel > div { margin-top: .5rem; padding: .8rem 1rem; border: 1px solid #d6dbe2; border-radius: .65rem; overflow-wrap: anywhere; font-size: .94rem; }
+.impact-panel h6 { font-size: 1rem; margin: .9rem 0 .3rem; }
+.impact-panel p { margin: .25rem 0; }
+.impact-panel ul { list-style: none; margin: .5rem 0; padding: 0; }
+.impact-panel li { border-top: 1px solid #ececf1; padding: .5rem 0; }
+.impact-panel li p { color: #565f64; font-size: .88rem; }
+.impact-panel .impact-survived { padding: .6rem .8rem; background: #fff7e6; border-radius: .45rem; }
 .review-links { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin-top: .6rem; overflow-wrap: anywhere; }
 .reviewing-change { scroll-margin-top: 1rem; margin-top: .7rem; }
 .reviewing-change > h4 { display: inline; margin: 0; overflow-wrap: anywhere; }

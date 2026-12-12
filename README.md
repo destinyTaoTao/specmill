@@ -11,6 +11,7 @@ SpecMill 让一次开发交付有据可查。打开一张变更单，可以看�
 | 开发过程中，需求文档变了 | 从仓库 Markdown 选择依据，冻结范围和验收条件。后续修订可显式采用 |
 | 工具 A 做到一半，要交给工具 B | 保存当前工作区观察、已做事项、失败和下一步；从固定快照生成交接 Markdown，接手时核对实际工作区 |
 | 测试全绿，却不清楚验的是哪一版 | 将外部执行记录、证据和附件关联到条件与实现目标。用户核对失败、补测和豁免后逐项或批量确认 |
+| 改了文件，哪些测试要重跑，错误值能被发现吗 | [从 Git 差异找需要复核的条件](#从-git-差异找需要复核的条件)，按需对指定字段做变异测试 |
 | 想在另一套环境继续 | 导出项目记录和受管理附件，在隔离位置恢复，再绑定另行准备的源码仓库 |
 
 个人工作台面向同一台开发机上的一名开发者，工具共用本机 agent 凭据。团队试点使用独立的具名成员凭据，服务监听回环地址。个人工作台已完成 Codex 到 Pi 的两轮交接，以及默认容量下六组独立导出恢复。第一组由用户在 Web 亲自验收，完成后再核对已验收状态的恢复。[使用记录与验证范围](docs/04-首版使用与验证.md) · [K18](https://github.com/destinyTaoTao/specmill/issues/19)
@@ -37,7 +38,7 @@ npm run cli -- project list --json
 
 ## 从规格到验收
 
-在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结十一项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告、检查指定字段的断言并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
+在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结十三项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告、检查指定字段的断言并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
 
 ### 在自己的项目中关联测试
 
@@ -167,6 +168,55 @@ specmill-cli evidence collect --change $change --workspace $workspace --baseline
 - pytest 项目可将运行测试的一行换成 `& $python -B -m pytest -o xfail_strict=true --junitxml $report`。仍要立即记录退出码。请检查显式非严格 xfail、重试等选项，报告未保留的历史无法还原。
 - 支持常见的 `testsuites` 或 `testsuite` 根节点，单套件须提供 `tests`。用例结果按 `failure`、`error`、`skipped` 区分。拒绝 DTD、不支持的状态或属性、同一标识多次出现等含糊报告。套件计数或状态矛盾时查看 `collection.warning`，整轮不产生通过证据。实测 pytest 9.2.0 运行含 `subTest` 的 unittest 时，汇总可能包含子测试而明细只列父项，此时可用随包 unittest 脚本复验。
 - 运行集成测试和安装包检查时，可将 `SPECMILL_TEST_PYTHON` 设为解释器绝对路径以启用 Python 相关用例。输出器本身的测试用 `& $python -B -m unittest discover -s tests/python`。
+
+### 从 Git 差异找需要复核的条件
+
+在已登记的仓库根目录，用两个本地提交找出值得重跑的测试。下面用上一个提交作为起点，也可以换成你选定的完整提交号。只比较两棵提交树，不包含暂存区、工作区和未跟踪文件。不会运行测试。
+
+```powershell
+$base = git rev-parse HEAD^
+specmill-cli evidence impact --change $change --workspace $workspace --base $base `
+  --test-map ./test-map.json --impact-map ./impact-map.json
+```
+
+两份映射都可省略。使用上节的测试映射时，按 Python 的 `模块.类.方法` 反推文件，Vitest 只在两版文件树中能唯一定位同名文件时推断归属。树清单超过 4 MiB 时跳过 Vitest 文件名推断。要覆盖实现文件或消除歧义，可在 `impact-map.json` 中为每个测试标识列出具体路径。
+
+```json
+[{"key":"profile.limit","paths":["src/profiles.py","test_profile.py"]}]
+```
+
+- 路径相对仓库根，精确匹配，重命名同时核对新旧路径。每个显式标识只写一次，须出现在本次条件里。每个输入文件最多 1 MiB，最多分析 500 个变动文件。
+- 有冻结版就按冻结条件分析，否则用已保存的草案。任一关联测试受影响时，建议重跑同一条件的全部测试。冻结规格文件发生变化时复核所有条件。未归属文件单列，请手工核对间接依赖。未匹配到条件也不能据此跳过 CI。
+- 加 `--json` 可读取 `affected`、`rerunKeys`、`unmapped` 和文件明细。默认仅输出到终端。加 `--grant-file $grant` 才发布到变更卡的“影响范围”。刷新时核对变更版本、绑定和 HEAD。预览只在本机服务内存里保留，重启或淘汰后需重新生成。
+
+#### 可选的 Python unittest 字段变异
+
+想检查某个错误值能不能被现有断言发现时，先选择可信的测试和返回字典的同步类方法。下面的 `mutation-plan.json` 表示把 `profiles.Reader.recent` 返回的 `items` 列表中的 `rank` 逐项改值，观察 `test_recent` 是否发现。根字典使用空路径 `[]`。请按实际代码替换样例。
+
+```json
+[{"key":"profile.limit","test":"test_profile.ProfileTest.test_recent","target":"profiles:Reader.recent","path":["items","*"],"fields":["rank"]}]
+```
+
+确认计划和映射后，在干净的仓库根目录显式执行。报告写到仓库外的新文件。计划和映射可放仓库外或随项目提交。
+
+```powershell
+$mutator = Join-Path (npm root -g) "specmill/python/specmill_mutate.py"
+$result = Join-Path ([IO.Path]::GetTempPath()) ("mutations-" + [guid]::NewGuid() + ".json")
+& $python -I -B $mutator --plan ./mutation-plan.json --report $result
+if ($LASTEXITCODE) { throw "未生成变异报告" }
+specmill-cli evidence impact --change $change --workspace $workspace --base $base `
+  --test-map ./test-map.json --impact-map ./impact-map.json --mutations $result --grant-file $grant
+```
+
+运行器从 HEAD 提取普通文件，依次在独立临时副本和 Python 子进程中跑原用例和单字段变异。若改值后出现测试断言失败，还会保留相同的包装与复制步骤、保持原值复跑，排除包装本身引起的失败。支持布尔值、整数和非空字符串。计划上限 128 KiB、64 个变异，每次运行默认超时 30 秒，可用 `--timeout` 指定 1 至 300 秒。仓库最多 50,000 个文件、256 MiB，不支持符号链接和子模块。子进程会导入项目代码，临时副本无法阻止测试访问网络、用户目录或外部服务。只对可信且可独立运行的测试使用。
+
+| 结果 | 该怎么处理 |
+| --- | --- |
+| 存活 `survived` | 改值后测试仍通过。核对该字段是否属于需求，必要时用独立预期值补测 |
+| 无法判断 `inconclusive` | 先处理原测试失败、跳过、超时、异常或未命中等问题 |
+| 已检出 `killed` | 这次改值触发了测试断言。核对断言是否对应预期语义，不代表全部分支都正确 |
+
+CLI 仅导入与 HEAD、当前条件和 `--test-map` 中完整用例名相符的 `specmill-mutations-v1` 报告。结果来自外部测试，不能证明来源可信。Web 和 CLI 均不自动执行计划，不改规格、证据、失败处置或验收决定。
 
 ### 如何看缺口
 

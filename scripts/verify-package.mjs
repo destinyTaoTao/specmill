@@ -38,7 +38,7 @@ try {
   const names = packed.files.map(file => file.path);
   // 2. 内容检查：必需产物在；个人数据与开发产物不在
   const required = ['package.json', 'README.md', 'dist/index.html', 'dist-server/server/main.js', 'dist-cli/cli/main.js',
-    'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py'];
+    'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py'];
   for (const item of required) if (!names.includes(item)) throw new Error(`安装包缺少必需文件：${item}`);
   const forbiddenPatterns = [/^tests\//, /^src\//, /^scripts\//, /^docs\//, /\.db$/, /^attachments\//, /cli-token/, /^playwright\.config/, /^tsconfig/];
   const forbidden = names.filter(name => forbiddenPatterns.some(pattern => pattern.test(name)));
@@ -69,23 +69,27 @@ try {
   // 4. 准备最小 Git 仓库（供会话/观察/保存使用）
   runGit(['init', '-q']);
   await writeFile(join(repoDir, 'README.md'), '# 安装验证样本\n');
+  runGit(['add', 'README.md']);
+  runGit(['commit', '-q', '-m', 'spec']);
+  const baseCommit = runGit(['rev-parse', 'HEAD']).trim();
   await writeFile(join(repoDir, 'test_example.py'), [
     'import unittest',
     'class Example(unittest.TestCase):',
     '    def test_example(self):',
-    '        hit = parse("reader:1:3")',
+    '        hit = Reader().parse("reader:1:3")',
     '        self.assertEqual(hit["role"], "reader")',
     '        self.assertEqual(hit["start"], hit["start"])',
     '        self.assertIsNotNone(hit["end"])',
     '        self.assertTrue(hit["author"])',
     '',
-    'def parse(text):',
-    '    role, start, end = text.split(":")',
-    '    return {"role": role, "start": int(start), "end": int(end), "author": role}',
+    'class Reader:',
+    '    def parse(self, text):',
+    '        role, start, end = text.split(":")',
+    '        return {"role": role, "start": int(start), "end": int(end), "author": role}',
     '',
   ].join('\n'));
-  runGit(['add', 'README.md', 'test_example.py']);
-  runGit(['commit', '-q', '-m', 'init']);
+  runGit(['add', 'test_example.py']);
+  runGit(['commit', '-q', '-m', 'test']);
 
   // 5. 从安装产物启动服务（任意工作目录，验证静态页面相对包根解析）
   server = spawn(process.execPath, [join(packageDir, packageJson.bin.specmill), '--data-dir', dataDir, '--port', String(port)], { cwd: installDir, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -170,6 +174,19 @@ try {
       throw new Error('安装包生成的 Python 测试映射与样本不符。');
     }
     const sourceArgs = ['--test-map', map, '--test-source', 'test_example.py', '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head];
+    const plan = join(workDir, 'plan.json');
+    const mutations = join(workDir, 'mutations.json');
+    await writeFile(plan, JSON.stringify([{ ...draft[0], target: 'test_example:Reader.parse', path: [], fields: ['role', 'start', 'end'] }]));
+    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_mutate.py'), '--plan', plan, '--report', mutations], {
+      cwd: repoDir, timeout: 60000, windowsHide: true, stdio: 'pipe',
+    });
+    const impact = cli(['evidence', 'impact', ...common, '--base', baseCommit, '--test-map', map, '--mutations', mutations]);
+    const preview = await (await fetch(`${base}/api/v1/changes/${sample.resourceId}/impact`, { headers: owner })).json();
+    if (impact.commit !== head || impact.rerunKeys.join() !== 'example' || impact.unmapped.length ||
+        preview.status !== 'ready' || preview.impact.mutations.map(item => item.status).join() !== 'killed,survived,survived') {
+      throw new Error('安装包影响分析或变异结果与样本不符。');
+    }
+    log('安装包影响分析与可选变异测试通过。');
     const compared = cli(['evidence', 'compare', ...common, '--python', python, '--report', xml, ...sourceArgs]);
     if (compared.fields.map(item => item.field + '/' + item.status).join(',') !== 'start/missing,end/unknown,source_id/missing' ||
         compared.fields[0].issue !== 'self_comparison' || compared.fields[1].issue !== 'presence_only' ||

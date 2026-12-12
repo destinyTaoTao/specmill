@@ -12,6 +12,7 @@ import type { WriterAuthorization } from './writer-sessions.js';
 import { createWriterGuard, writerCommand, writerGrantMessage, type WriterGrant } from './writer-guard.js';
 import { evidenceNotes, matchReport, reportSchema, type Report } from './test-collection.js';
 import { registerFieldCoverage } from './field-coverage.js';
+import { registerImpact } from './impact.js';
 import { linkedTests } from '../../shared/test-links.js';
 
 type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
@@ -29,6 +30,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
   type Grant = WriterGrant;
   const checkWriter = createWriterGuard(db, isOwner, authorizeWriter);
   registerFieldCoverage(app, db, checkWriter);
+  registerImpact(app, db, checkWriter);
   const agentGrant = (request: FastifyRequest, changeId: string, grant: Grant, workspaceId?: string) => checkWriter(request, grant, { changeId, workspaceId });
   const grantCommand = (request: FastifyRequest, grant: Grant, command: unknown[]) => writerCommand(isOwner(request), grant, command);
   const grantError = (code: string) => code === 'FORBIDDEN' ? '没有此写会话的授权。' : code === 'WORKSPACE_CHANGED' ? '写会话的工作区绑定已变化。' : '写会话已失效，请重新获取授权。';

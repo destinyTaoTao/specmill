@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 
 const runFile = promisify(execFile);
 const fixtureFiles = ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli',
-  'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'scripts/verify-package.mjs'];
+  'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py', 'scripts/verify-package.mjs'];
 
 describe('local package verification (K17)', () => {
   it('reports a startup failure and cleans temporary data when the port is occupied', async () => {
@@ -57,7 +57,10 @@ describe('local package verification (K17)', () => {
       expect(stdout).toContain('安装产物项目摘要检查通过');
       expect(stdout).toContain('CLI 闭环通过');
       expect(stdout).toContain('CLI 目标候选工作区选择与查询通过');
-      if (process.env.SPECMILL_TEST_PYTHON) expect(stdout).toContain('安装包 Python 报告采集通过');
+      if (process.env.SPECMILL_TEST_PYTHON) {
+        expect(stdout).toContain('安装包 Python 报告采集通过');
+        expect(stdout).toContain('安装包影响分析与可选变异测试通过');
+      }
       expect(stdout).toContain('静态页面从安装产物可访问');
       expect(stdout).toContain('安装包验证全部通过');
     } finally {
