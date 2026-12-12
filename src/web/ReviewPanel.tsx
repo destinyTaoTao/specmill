@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, readJson } from './api';
-import { gapActions, type ReviewGate } from '../shared/review-gate';
+import { gapActions, type EvidenceRecheck, type ReviewGate } from '../shared/review-gate';
 import { linkedTests } from '../shared/test-links';
 
 function currentEvidence(item: { matchesTarget: boolean; matchesBaseline: boolean }) {
@@ -14,7 +14,8 @@ type ReviewData = {
   snapshot: { version: number; cycle: number; baselineId: string; criterionRevisionId: string; targetId: string | null; observationId: string | null; evidenceCount: number; decisionCount: number; dispositionCount: number };
   observation: { path: string; bindingVersion: number; createdAt: string; head: string | null; dirty: boolean; stable: boolean } | null;
   gate: ReviewGate;
-  criteria: { criterionId: string; index: number; text: string; decision: { result: string; reason: string; evidenceIds: string[]; createdAt: string; valid: boolean } | null; blockingFailures: { id: string; actualCommit: string | null; notes: string }[]; dispositions: Disposition[]; evidence: { id: string; actualCommit: string | null; formal: boolean; healthy: boolean; matchesTarget: boolean; matchesBaseline: boolean; notes: string; createdAt: string }[] }[];
+  rechecks?: EvidenceRecheck[];
+  criteria: { criterionId: string; index: number; text: string; decision: { result: string; reason: string; evidenceIds: string[]; createdAt: string; valid: boolean } | null; blockingFailures: { id: string; actualCommit: string | null; notes: string }[]; dispositions: Disposition[]; evidence: { id: string; actualCommit: string | null; baselineId?: string | null; formal: boolean; healthy: boolean; matchesTarget: boolean; matchesBaseline: boolean; notes: string; createdAt: string }[] }[];
   retiredDispositions: Disposition[];
   accepted: boolean;
 };
@@ -24,6 +25,30 @@ type HistoryData = { criteria: { criterionId: string; text: string; dispositions
 function DispositionHistory({ items, retired = false }: { items: Disposition[]; retired?: boolean }) {
   if (!items.length) return null;
   return <details><summary>{retired ? '已不在当前条件中的失败处置' : '失败处置历史'}（{items.length}）</summary><p>处置只适用于记录的目标；旧记录未保存目标时须重新处置。</p><ul>{items.map(item => <li key={item.id}><p>历史条件：{item.criterionText ?? '无法核对'}（{item.criterionId}）</p><p>周期 {item.cycle} · 基线 {item.baselineId} · {item.createdAt} · {item.actor === 'user' ? '用户' : item.actor}</p><p>处置目标：{item.targetId ? `${item.targetCommit ?? '提交不可用'}（${item.targetId}）` : '旧记录未保存目标，需重新处置'}</p><p>失败证据：{item.failureEvidenceId} · 验证版本 {item.failureCommit ?? '未声明'}{item.failureNotes && ` · ${item.failureNotes}`}</p><p>处置：{item.outcome === 'resolved' ? '已解决' : item.outcome === 'not_applicable' ? '不适用' : item.outcome}；理由：{item.reason}</p><p>补测证据：{item.supportingEvidenceIds.length ? item.supportingEvidenceIds.join('、') : '无'}</p></li>)}</ul></details>;
+}
+
+function RecheckList({ data, locked, focus }: { data: ReviewData; locked: boolean; focus: (id: string) => void }) {
+  if (!data.rechecks?.length || !data.context.target) return null;
+  const pending = data.rechecks.filter(row => row.status === 'required').length;
+  return <section className="review-preview" aria-label="版本复验清单">
+    <h6>版本复验清单 · 待复验 {pending} 项</h6>
+    <p>冻结目标 <code>{data.context.target.commitSha}</code> · 基线 <code>{data.context.baselineId}</code></p>
+    {pending > 0 && <p>请在冻结提交上补测并登记结果。若旧证据仍适用，请逐项说明复用理由并确认。</p>}
+    <ul>{data.rechecks.map(row => {
+      const criterion = data.criteria.find(item => item.criterionId === row.criterionId);
+      if (!criterion) return null;
+      const status = row.status === 'required' ? '待复验' : row.status === 'current' ? '已有当前版本证据' : '已确认复用历史证据';
+      return <li key={row.criterionId}>
+        <strong>条件 {row.index} · {status}</strong>
+        {criterion.blockingFailures.length > 0 && <span> · 仍有未处置失败</span>}
+        <p>{criterion.text}</p>
+        <p>历史验证提交 <code>{row.actualCommit ?? '未声明'}</code> · {row.actualCommit === row.targetCommit ? '提交相同' : '提交不同'}</p>
+        {row.baselineId !== row.targetBaselineId && <p>原基线 <code>{row.baselineId ?? '未知'}</code> · {row.previousText === criterion.text ? '条件原文相同' : `原条件为「${row.previousText ?? '无法核对'}」`}</p>}
+        {row.status === 'required' && <p>{row.testKeys.length ? `复验测试 · ${row.testKeys.join('、')}` : '按冻结条件人工核对'}</p>}
+        <button disabled={locked} onClick={() => focus(row.criterionId)}>核对条件 {row.index}</button>
+      </li>;
+    })}</ul>
+  </section>;
 }
 
 export function ReviewPanel({ change, refresh }: { change: Change; refresh: () => Promise<void> }) {
@@ -242,6 +267,7 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
       <p>审阅上下文：周期 {data.context.cycle} · 冻结基线 {data.context.baselineId.slice(0, 8)}… · 实现目标 {data.context.target ? `${data.context.target.commitSha.slice(0, 12)}…（${data.context.target.status === 'confirmed' ? '已确认' : '候选'}）` : '尚未确认'}</p>
       {data.context.targetOrderUncertain && <p role="alert">历史实现目标的确认顺序无法确定。{data.accepted ? '历史验收记录会保留；重新打开变更后可重新确认目标。' : '请到“证据与验收”的目标候选中重新生成并确认目标；历史验收记录不会改写。'}</p>}
       {change.phase === 'Reviewing' && !data.context.target && <p className="review-hint">请先在“实现目标候选”中核对并确认验收提交。</p>}
+      {change.phase === 'Reviewing' && <RecheckList data={data} locked={locked} focus={focusGap} />}
       <ul>{data.criteria.map(criterion => {
         const selection = selections[criterion.criterionId];
         const chosenEvidence = criterion.evidence.find(item => item.id === selection?.evidenceId);
@@ -272,6 +298,7 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
               setSelections(previous => ({ ...previous, [criterion.criterionId]: { mode: item && !currentEvidence(item) ? 'reuse' : 'new', evidenceId, reuseReason: previous[criterion.criterionId]?.reuseReason ?? '' } }));
             }}><option value="">不确认此条件</option>{criterion.evidence.map(item => <option key={item.id} value={item.id} disabled={!item.formal || !item.healthy}>{item.id.slice(0, 8)}… · 版本 {item.actualCommit?.slice(0, 10) ?? '未声明'}{!item.formal || !item.healthy ? '（证据不合格）' : currentEvidence(item) ? '（与目标一致）' : '（历史版本，需复用理由）'}</option>)}</select></label>
             {chosenEvidence?.notes && <p>{chosenEvidence.notes}</p>}
+            {chosenEvidence && !currentEvidence(chosenEvidence) && <p>所选历史证据 · 验证提交 {chosenEvidence.actualCommit ?? '未声明'} · 基线 {chosenEvidence.baselineId ?? '未知'}</p>}
             {selection?.mode === 'new' && chosenEvidence?.matchesTarget && !chosenEvidence.matchesBaseline && <p>所选证据属于历史基线，请切换复用模式并说明理由。</p>}
             {selection && selection.evidenceId !== '' && <label>确认模式<select disabled={locked} value={selection.mode} onChange={event => { setPreviewId(''); setNotice(''); requestId.current = crypto.randomUUID(); setSelections(previous => ({ ...previous, [criterion.criterionId]: { ...previous[criterion.criterionId], mode: event.target.value as 'new' | 'reuse' } })); }}><option value="new">当前版本核对通过</option><option value="reuse">复用历史证据（需说明理由）</option></select></label>}
             {selection?.mode === 'new' && chosenEvidence && !chosenEvidence.matchesTarget && <p>所选证据的验证版本与当前目标不一致；如需继续使用，请切换复用模式并说明理由。</p>}

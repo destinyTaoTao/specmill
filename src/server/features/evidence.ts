@@ -209,7 +209,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
       FROM baselines b JOIN changes c ON c.id = b.change_id WHERE b.id = ? AND b.change_id = ?`).get(report.baselineId, changeId) as { criteriaJson: string; revisionId: string; currentId: string } | undefined;
     if (report && (!baseline || (!previous && baseline.currentId !== report.baselineId))) return reply.code(409).send({ code: 'BASELINE_CHANGED', message: '测试时的基线与当前冻结基线不符，请重新核对。', requestId: request.id });
     if (report && (!payload.claimedCommit || payload.claimedClean === undefined || !/^(0|[1-9]\d{0,9})$/.test(payload.exitStatus ?? '') ||
-        payload.result === 'unknown' || (payload.result === 'passed' && (payload.exitStatus !== '0' || report.tests.some(test => test.result === 'failed'))))) {
+        payload.result === 'unknown' || (payload.result === 'passed' && (report.inconsistentSuite || payload.exitStatus !== '0' || report.tests.some(test => test.result === 'failed'))))) {
       return reply.code(422).send({ code: 'INVALID_TEST_REPORT', message: '缺少测试版本、工作区声明、退出码，或执行结果与报告冲突。', requestId: request.id });
     }
     const matched = report && baseline && matchReport(report, JSON.parse(baseline.criteriaJson), payload.result === 'passed');

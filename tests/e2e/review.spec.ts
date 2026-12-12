@@ -197,6 +197,8 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await page.getByRole('button', { name: '打开 审阅项目' }).click();
     await expect(page.getByText(/审阅中 · 周期 1/)).toBeVisible();
     await expect(page.getByText('历史工具记录可能早于写会话校验；请核对记录来源与实际结果。')).toBeVisible();
+    const rechecks = page.getByRole('region', { name: '版本复验清单' });
+    await expect(rechecks).toHaveCount(0);
     await expect(page.getByText('失败处置仅适用于确认时的目标；更换目标后需要重新处置。')).toBeVisible();
     // 用户确认实现目标
     await page.getByText('实现目标候选（2）').click();
@@ -323,6 +325,10 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await expect(page.getByRole('button', { name: '继续实现（回到开发阶段）' })).toBeDisabled();
     await dispositionPreview.getByRole('button', { name: '确认处置' }).click();
     await expect(page.getByRole('status').filter({ hasText: '失败处置已记录。' })).toBeVisible();
+    await expect(rechecks).toContainText('待复验 1 项');
+    await expect(rechecks).toContainText(historicalSha);
+    await expect(rechecks).toContainText(headSha);
+    await expect(rechecks).toContainText('按冻结条件人工核对');
     const dispositionHistory = page.locator('details').filter({ has: page.getByText('失败处置历史（1）') });
     await dispositionHistory.locator('summary').click();
     await expect(dispositionHistory.getByText(failure.resourceId, { exact: false })).toBeVisible();
@@ -335,6 +341,8 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await page.setViewportSize({ width: 1280, height: 720 });
     // 用户明确选择证据；预览列明每项和冻结版本。
     const choices = page.getByLabel('选择证据');
+    await rechecks.getByRole('button', { name: '核对条件 2' }).click();
+    await expect(choices.nth(1)).toBeFocused();
     await expect(choices.nth(0)).toHaveValue('');
     await expect(choices.nth(1)).toHaveValue('');
     await choices.nth(0).selectOption(evidence1.resourceId);
@@ -507,9 +515,12 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await choices.first().selectOption(evidence2.resourceId);
     await page.getByRole('textbox', { name: '复用理由' }).fill('已重新核对历史证据适用性');
     await page.getByRole('button', { name: '生成确认预览' }).click();
+    await expect(rechecks).toContainText('待复验 1 项');
     await expect(preview.getByText('本次不确认：已有确认决定')).toBeVisible();
     await page.getByRole('button', { name: '仅确认所选条件' }).click();
     await expect(choices).toHaveCount(0);
+    await expect(rechecks).toContainText('已确认复用历史证据');
+    await expect(rechecks).toContainText('待复验 0 项');
     // 两项已经独立确认，空选择仍可生成预览并完成最终验收。
     await page.getByRole('button', { name: '生成确认预览' }).click();
     await expect(page.getByText('确认预览已生成（选中 0 项）', { exact: false })).toBeVisible();

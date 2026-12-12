@@ -3,9 +3,10 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { decodeSecret, encodeSecret } from '../shared/credentials.js';
 import { readTestReport } from './test-reports.js';
+import { readJUnitReport } from './junit.js';
 import { testKeyFromTitle } from '../shared/test-links.js';
 
 class CliError extends Error {
@@ -29,26 +30,46 @@ async function boundedInput(source: AsyncIterable<unknown>, limit = 1024 * 1024)
   return new TextDecoder('utf-8', { fatal: true }).decode(await boundedBytes(source, limit));
 }
 
-async function collectReport(path: string, baselineId: string, exitStatus: string) {
-  if (!/^(0|[1-9]\d{0,9})$/.test(exitStatus)) throw new CliError('INVALID_ARGUMENT', '--exit-status 必须是测试进程的非负整数退出码。', 2);
-  let bytes: Buffer;
-  try { bytes = await boundedBytes(createReadStream(resolve(path)), 16 * 1024 * 1024); }
+async function reportBytes(path: string, limit: number, label: string) {
+  try { return await boundedBytes(createReadStream(resolve(path)), limit * 1024 * 1024); }
   catch (error) {
-    if (error instanceof InputTooLarge) throw new CliError('INPUT_TOO_LARGE', '单份测试报告不能超过 16 MiB。', 2);
-    throw new CliError('INPUT_ERROR', '无法读取测试报告。', 6);
+    if (error instanceof InputTooLarge) throw new CliError('INPUT_TOO_LARGE', `${label}不能超过 ${limit} MiB。`, 2);
+    throw new CliError('INPUT_ERROR', `无法读取${label}。`, 6);
   }
-  let parsed;
-  try { parsed = readTestReport(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
-  catch { throw new CliError('INVALID_TEST_REPORT', '请提供完整的 Vitest 或 Playwright 原生 JSON 测试报告。', 5); }
+}
+
+function readJsonTests(bytes: Buffer) {
+  const parsed = readTestReport(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
   // 只上传显式标识、文件名、结果和原始字节摘要，不发送测试输出、堆栈或完整路径。
   const tests = parsed.cases.flatMap(({ title, file, result }) => {
     const key = testKeyFromTitle(title);
     return key ? [{ key, file, result }] : [];
   });
-  if (!tests.length) throw new CliError('NO_TEST_LINKS', '报告中没有以 [测试标识] 开头的用例。', 5);
+  return { framework: parsed.framework, tests, success: parsed.success };
+}
+
+async function collectReport(path: string, baselineId: string, exitStatus: string, python?: string, mapPath?: string) {
+  if (!/^(0|[1-9]\d{0,9})$/.test(exitStatus)) throw new CliError('INVALID_ARGUMENT', '--exit-status 必须是测试进程的非负整数退出码。', 2);
+  if ((python !== undefined && !isAbsolute(python)) || (mapPath !== undefined && (!python || !mapPath))) {
+    throw new CliError('INVALID_ARGUMENT', '采集 JUnit XML 请传入 --python 解释器绝对路径，--test-map 可选。', 2);
+  }
+  const bytes = await reportBytes(path, 16, '单份测试报告');
+  const mapping = mapPath ? await reportBytes(mapPath, 1, '测试映射文件') : undefined;
+  let parsed;
+  try { parsed = python ? readJUnitReport(bytes, python, mapping) : readJsonTests(bytes); }
+  catch {
+    throw new CliError('INVALID_TEST_REPORT', python
+      ? '无法采集 JUnit XML，请检查 Python 解释器、报告格式、用例标识和映射是否唯一。'
+      : '请提供 Vitest 或 Playwright 原生 JSON 报告。JUnit XML 需加 --python 解释器绝对路径。', 5);
+  }
+  if (!parsed.tests.length) throw new CliError('NO_TEST_LINKS', python
+    ? '没有命中测试标识，请按 XML 中的 classname.name 完整匹配，检查模块前缀和参数后缀。'
+    : '报告中没有以 [测试标识] 开头的用例。', 5);
   return {
-    method: `${parsed.framework} JSON`, result: parsed.success && exitStatus === '0' ? 'passed' : 'failed', exitStatus,
-    report: { baselineId, framework: parsed.framework, sha256: createHash('sha256').update(bytes).digest('hex'), tests },
+    method: python ? 'JUnit XML' : `${parsed.framework} JSON`, result: parsed.success && exitStatus === '0' ? 'passed' : 'failed', exitStatus,
+    report: { baselineId, framework: parsed.framework, sha256: createHash('sha256').update(bytes).digest('hex'), tests: parsed.tests,
+      ...('inconsistentSuite' in parsed && parsed.inconsistentSuite && { inconsistentSuite: true }),
+      ...(mapping && { mappingSha256: createHash('sha256').update(mapping).digest('hex') }) },
   };
 }
 
@@ -94,7 +115,7 @@ async function main() {
           : group === 'run' && action === 'add' ? ['--change', '--workspace', '--grant-file', '--method', '--result', '--exit-status', '--claimed-commit', '--claimed-clean', '--notes', '--request-id']
             : group === 'run' && action === 'list' ? ['--change']
           : group === 'evidence' && action === 'add' ? ['--change', '--grant-file', '--execution', '--criterion-baseline', '--criterion-id', '--criterion-revision', '--criterion-index', '--result', '--actual-commit', '--notes', '--attachment', '--request-id']
-            : group === 'evidence' && action === 'collect' ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
+            : group === 'evidence' && action === 'collect' ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--python', '--test-map', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
             : group === 'evidence' && action === 'list' ? ['--change']
           : group === 'target' && action === 'add' ? ['--change', '--grant-file', '--commit', '--workspace', '--notes', '--request-id']
             : group === 'target' && action === 'list' ? ['--change']
@@ -113,6 +134,7 @@ async function main() {
   if (!allowed || [...flags.keys()].some(key => !allowedCommon.includes(key) && !allowed.includes(key))) throw new CliError('INVALID_ARGUMENT', '命令或参数无效。', 2);
   const optionalFlags = ['--untracked-file', '--file', '--pending-file'];
   const optionalFor: Record<string, string[]> = { 'run add': ['--exit-status', '--claimed-commit', '--claimed-clean', '--notes'], 'evidence add': ['--actual-commit', '--notes', '--attachment', '--criterion-baseline', '--criterion-revision'], 'target add': ['--workspace', '--notes'], 'proposal submit': ['--target', '--evidence'], 'attachment add': ['--filename', '--content-type'], 'review preview': ['--review-file'] };
+  optionalFor['evidence collect'] = ['--python', '--test-map'];
   const optionalHere = optionalFor[`${group} ${action}`] ?? [];
   for (const key of allowed.filter(key => !optionalFlags.includes(key) && !optionalHere.includes(key) && !(group === 'handoff' && action === 'show' && (key === '--change' || key === '--snapshot')))) required(key);
   if (group === 'handoff' && action === 'show') {
@@ -261,7 +283,7 @@ async function main() {
     result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`);
   } else if (group === 'evidence' && action === 'collect') {
     const grant = await readGrant();
-    const collected = await collectReport(required('--report'), required('--baseline'), required('--exit-status'));
+    const collected = await collectReport(required('--report'), required('--baseline'), required('--exit-status'), flags.get('--python'), flags.get('--test-map'));
     result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`, {
       requestId: required('--request-id'), writerSessionId: grant.sessionId, generation: grant.generation, workspaceId: required('--workspace'),
       payload: { ...collected, claimedCommit: required('--claimed-commit'), claimedClean: required('--claimed-clean') === 'true' },
@@ -270,6 +292,7 @@ async function main() {
     if (result.requestId !== required('--request-id') || typeof result.resourceId !== 'string' || !result.resourceId || typeof result.recordVersion !== 'number' || typeof result.committedAt !== 'string' ||
         !receipt || typeof receipt !== 'object' || !('sha256' in receipt) || receipt.sha256 !== collected.report.sha256 ||
         !('baselineId' in receipt) || receipt.baselineId !== collected.report.baselineId || !('framework' in receipt) || receipt.framework !== collected.report.framework ||
+        ('mappingSha256' in receipt ? receipt.mappingSha256 : undefined) !== collected.report.mappingSha256 ||
         !('outcomes' in receipt) || !Array.isArray(receipt.outcomes) || !receipt.outcomes.length) {
       throw new CliError('INVALID_RESPONSE', '未收到匹配的采集回执，请核对服务版本并使用原请求标识重试。', 6);
     }

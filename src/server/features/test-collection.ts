@@ -1,13 +1,18 @@
 import { linkedTests, testKeyPattern } from '../../shared/test-links.js';
 
 type Test = { key: string; file: string; result: 'passed' | 'failed' | 'skipped' };
-export type Report = { baselineId: string; framework: 'vitest' | 'playwright'; sha256: string; tests: Test[] };
+export type Report = {
+  baselineId: string; framework: 'vitest' | 'playwright' | 'junit'; sha256: string;
+  mappingSha256?: string; inconsistentSuite?: boolean; tests: Test[];
+};
 
 export const reportSchema = {
   type: 'object', additionalProperties: false, required: ['baselineId', 'framework', 'sha256', 'tests'],
   properties: {
     baselineId: { type: 'string', minLength: 1, maxLength: 128 },
-    framework: { type: 'string', enum: ['vitest', 'playwright'] },
+    framework: { type: 'string', enum: ['vitest', 'playwright', 'junit'] },
+    mappingSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    inconsistentSuite: { type: 'boolean' },
     sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
     tests: { type: 'array', minItems: 1, maxItems: 1000, items: {
       type: 'object', additionalProperties: false, required: ['key', 'file', 'result'],
@@ -53,10 +58,19 @@ export function matchReport(report: Report, criteria: { id: string; text: string
     });
     return `条件 ${item.index} ${gaps.length ? gaps.join('、') : labels[item.result]}`;
   }).join(' · ');
-  return { collection: { framework, sha256, baselineId, outcomes }, notes: `外部报告 SHA-256 ${sha256} · 基线 ${baselineId} · ${summary}` };
+  const mapping = report.mappingSha256 ? { mappingSha256: report.mappingSha256 } : {};
+  const warning = report.inconsistentSuite ? '套件计数或状态与用例明细不符，请核对报告是否完整。unittest 子测试可用随包脚本重新生成报告。' : '';
+  return {
+    collection: { framework, sha256, ...mapping, baselineId, outcomes, ...(warning && { warning }) },
+    notes: `外部报告 SHA-256 ${sha256}${mappingNote(report)} · 基线 ${baselineId} · ${warning}${summary}`,
+  };
+}
+
+function mappingNote(report: Report) {
+  return report.mappingSha256 ? ` · 映射 SHA-256 ${report.mappingSha256}` : '';
 }
 
 export function evidenceNotes(report: Report, outcome: Outcome) {
   const details = outcome.tests.map(test => `[${test.key}] ${test.file} ${labels[test.result]}`).join(' · ');
-  return `${report.framework} 外部报告 · ${details} · SHA-256 ${report.sha256}`;
+  return `${report.framework} 外部报告 · ${details} · SHA-256 ${report.sha256}${mappingNote(report)}`;
 }

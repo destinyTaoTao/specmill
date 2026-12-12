@@ -4,6 +4,7 @@ import { BaselinePanel } from './BaselinePanel';
 import { EvidencePanel } from './EvidencePanel';
 import { HandoffPanel } from './HandoffPanel';
 import { ReviewPanel } from './ReviewPanel';
+import { SpecQualityHints } from './SpecQualityHints';
 import { WriterSessionPanel } from './WriterSessionPanel';
 
 type DraftFields = { title: string; goal: string; scope: string; nonGoals: string; criteria: string };
@@ -22,6 +23,7 @@ function Fields({ value, onChange, disabled }: { value: DraftFields; onChange: (
     <label>非目标<textarea disabled={disabled} value={value.nonGoals} onChange={event => onChange({ ...value, nonGoals: event.target.value })} /></label>
     <label>验收条件（每行一项）<textarea disabled={disabled} value={value.criteria} onChange={event => onChange({ ...value, criteria: event.target.value })} /></label>
     <small>可选关联测试。在条件开头写 <code>[test:sort]</code>，用例标题以 <code>[sort]</code> 开头并空一格。此类条件通过 <code>evidence collect</code> 采集测试报告。</small>
+    <SpecQualityHints draft={payload(value)} />
   </>;
 }
 

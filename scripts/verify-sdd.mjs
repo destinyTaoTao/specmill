@@ -31,7 +31,7 @@ async function prepareSample() {
     .split('\0').filter(path => /^src\/[\w/-]+\.(tsx?|css)$/.test(path));
   const files = [...sources, '.gitignore', 'package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
     'tsconfig.json', 'tsconfig.server.json', 'tsconfig.cli.json', 'vitest.config.ts', 'playwright.config.ts',
-    'tests/integration/review.test.ts', 'tests/e2e/review.spec.ts', 'tests/e2e/cleanup.ts', spec];
+    'tests/integration/review.test.ts', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/cleanup.ts', spec];
   for (const path of files) {
     const file = join(source, path);
     assert.equal(relative(source, await realpath(file)), relative(source, file), '样本不跟随外部链接');
@@ -82,7 +82,7 @@ try {
 
   const selection = await readFile(join(repo, spec), 'utf8');
   const criteria = selection.split(/\r?\n/).filter(line => line.startsWith('- [test:')).map(line => line.slice(2));
-  assert.equal(criteria.length, 4, '请核对 Web 验收规格的四条冻结条件');
+  assert.equal(criteria.length, 6, '请核对 Web 验收规格的六条冻结条件');
   const project = await api('projects', { name: 'SDD 验证样本' });
   const projectPath = 'projects/' + project.resourceId;
   const { resourceId: workspaceId } = await api(projectPath + '/workspaces', { expectedVersion: null, payload: { workspaceId: null, path: repo } });
@@ -105,7 +105,8 @@ try {
   }
   for (const [name, runner, ...args] of [
     ['Vitest', 'vitest/vitest.mjs', 'run', 'tests/integration/review.test.ts', '-t', '\\[review\\.', '--retry=0'],
-    ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', '-g', '\\[review\\.partial\\]', '--retries=0'],
+    ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts',
+      '-g', '\\[(review\\.partial|spec\\.draft)\\]', '--retries=0'],
   ]) {
     const report = join(root, name + '.json');
     console.log(`正在执行 ${name} 并采集报告`);

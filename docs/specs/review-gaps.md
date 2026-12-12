@@ -10,11 +10,15 @@
 - [test:review.complete] 有效决定、显式豁免和本次合格选择覆盖全部条件，且无阻塞失败时，允许用户完成最终验收。
 - [test:review.failure] 未处置失败阻塞验收，补测不自动消除失败，用户处置后仍须确认条件。
 - [test:review.stale] 预览后相关数据变化，拒绝过期确认，不写入本批决定或完成快照。
+- [test:spec.draft] 草案和冻结预览可自查边界、异常、权限与测试关联。提示不代替验证，也不禁止保留手工条件。
+- [test:review.recheck] 切换冻结目标时，列明需复验的条件与实际验证版本。预览不会复用旧证据，用户明确确认后才能记为复用。
 
 | 测试标识 | 验证入口 |
 | --- | --- |
 | `[review.partial]` | [Playwright 审阅操作](../../tests/e2e/review.spec.ts) |
 | `[review.complete]`、`[review.failure]`、`[review.stale]` | [审阅 API 与事务](../../tests/integration/review.test.ts) |
+| `[spec.draft]` | [草案和冻结提示](../../tests/e2e/project.spec.ts) |
+| `[review.recheck]` | [历史证据与复验](../../tests/integration/review.test.ts) |
 
 ## 交付约束
 

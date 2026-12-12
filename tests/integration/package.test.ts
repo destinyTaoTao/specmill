@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const runFile = promisify(execFile);
+const fixtureFiles = ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli',
+  'python/read_junit.py', 'python/specmill_unittest.py', 'scripts/verify-package.mjs'];
 
 describe('local package verification (K17)', () => {
   it('reports a startup failure and cleans temporary data when the port is occupied', async () => {
@@ -16,7 +18,7 @@ describe('local package verification (K17)', () => {
     const occupied = createServer();
     try {
       await mkdir(join(fixture, 'scripts'));
-      for (const name of ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli', 'scripts/verify-package.mjs']) await cp(resolve(name), join(fixture, name), { recursive: true });
+      for (const name of fixtureFiles) await cp(resolve(name), join(fixture, name), { recursive: true });
       await new Promise<void>((resolveListen, reject) => occupied.once('error', reject).listen(43244, '127.0.0.1', resolveListen));
       let failure: { code?: number; stdout?: string; killed?: boolean } | undefined;
       try { await runFile(process.execPath, [join(fixture, 'scripts/verify-package.mjs')], { timeout: 120000, env: { ...process.env, TEMP: tempRoot, TMP: tempRoot } }); }
@@ -35,7 +37,7 @@ describe('local package verification (K17)', () => {
     const fixture = await mkdtemp(join(tmpdir(), 'specmill-package-fixture-'));
     try {
       await mkdir(join(fixture, 'scripts'));
-      for (const name of ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli', 'scripts/verify-package.mjs']) {
+      for (const name of fixtureFiles) {
         await cp(resolve(name), join(fixture, name), { recursive: true });
       }
       const packageJson = JSON.parse(await readFile(join(fixture, 'package.json'), 'utf8')) as { name: string; version: string };
@@ -55,6 +57,7 @@ describe('local package verification (K17)', () => {
       expect(stdout).toContain('安装产物项目摘要检查通过');
       expect(stdout).toContain('CLI 闭环通过');
       expect(stdout).toContain('CLI 目标候选工作区选择与查询通过');
+      if (process.env.SPECMILL_TEST_PYTHON) expect(stdout).toContain('安装包 Python 报告采集通过');
       expect(stdout).toContain('静态页面从安装产物可访问');
       expect(stdout).toContain('安装包验证全部通过');
     } finally {

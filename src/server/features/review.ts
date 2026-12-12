@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { gapActions, type ReviewGap, type ReviewGate } from '../../shared/review-gate.js';
+import { gapActions, type EvidenceRecheck, type ReviewGap, type ReviewGate } from '../../shared/review-gate.js';
+import { linkedTests } from '../../shared/test-links.js';
 import { checkProjectCapacity, projectRecordBytes } from '../storage/project-capacity.js';
 import { confirmedTarget, blockingFailures } from '../storage/acceptance-context.js';
 import { checkAttachmentHealth } from '../storage/attachments.js';
@@ -66,7 +67,24 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
   const getPreview = (changeId: string, previewId: string) => db.prepare('SELECT * FROM review_previews WHERE id = ? AND change_id = ?').get(previewId, changeId) as PreviewRow | undefined;
   const effectiveDecision = (changeId: string, cycle: number, baselineId: string, criterionId: string, targetId: string | null) => db.prepare('SELECT id, result, evidence_ids_json AS evidenceIdsJson, reason, actor, created_at AS createdAt FROM decisions WHERE change_id = ? AND cycle = ? AND baseline_id = ? AND criterion_id = ? AND (target_id = ? OR ? IS NULL) AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT 1').get(changeId, cycle, baselineId, criterionId, targetId, targetId) as { id: string; result: string; evidenceIdsJson: string; reason: string; actor: string; createdAt: string } | undefined;
 
-  const dispositionHistory = (changeId: string, currentCriteria: Criterion[]) => {
+  // 只在一次读取内复用历史基线，避免逐条处置、逐个条件重复读同一份规格。
+  const historicalText = (changeId: string) => {
+    const cache = new Map<string, Criterion[]>();
+    const query = db.prepare('SELECT criteria_json AS criteriaJson FROM baselines WHERE id = ? AND change_id = ?');
+    return (baselineId: string | null, criterionId: string) => {
+      if (!baselineId) return null;
+      if (!cache.has(baselineId)) {
+        const baseline = query.get(baselineId, changeId) as { criteriaJson: string } | undefined;
+        let parsed: unknown;
+        try { if (baseline) parsed = JSON.parse(baseline.criteriaJson); } catch { /* 显示无法核对，保留历史记录。 */ }
+        cache.set(baselineId, Array.isArray(parsed) ? parsed : []);
+      }
+      const text = cache.get(baselineId)?.find(item => item?.id === criterionId)?.text;
+      return typeof text === 'string' ? text : null;
+    };
+  };
+
+  const dispositionHistory = (changeId: string, currentCriteria: Criterion[], textAt = historicalText(changeId)) => {
     const dispositionRows = db.prepare(`SELECT d.id, d.criterion_id AS criterionId, d.cycle, d.baseline_id AS baselineId, d.failure_evidence_id AS failureEvidenceId,
       e.actual_commit AS failureCommit, e.notes AS failureNotes, d.target_id AS targetId, t.commit_sha AS targetCommit, d.outcome, d.supporting_evidence_ids_json AS supportingEvidenceIdsJson,
       d.reason, d.actor, d.created_at AS createdAt FROM failure_dispositions d
@@ -78,14 +96,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       rows.push(row);
       dispositionsByCriterion.set(row.criterionId, rows);
     }
-    const historicalCriteria = new Map<string, Criterion[]>();
-    const historyBaseline = db.prepare('SELECT criteria_json AS criteriaJson FROM baselines WHERE id = ? AND change_id = ?');
-    for (const baselineId of new Set(dispositionRows.map(row => row.baselineId))) {
-      const baseline = historyBaseline.get(baselineId, changeId) as { criteriaJson: string } | undefined;
-      if (!baseline) continue;
-      try { const parsed: unknown = JSON.parse(baseline.criteriaJson); if (Array.isArray(parsed)) historicalCriteria.set(baselineId, parsed as Criterion[]); } catch { /* 显示无法核对，保留历史记录。 */ }
-    }
-    const dispositionView = ({ supportingEvidenceIdsJson, ...row }: typeof dispositionRows[number]) => ({ ...row, criterionText: historicalCriteria.get(row.baselineId)?.find(item => item?.id === row.criterionId)?.text ?? null, supportingEvidenceIds: JSON.parse(supportingEvidenceIdsJson) as string[] });
+    const dispositionView = ({ supportingEvidenceIdsJson, ...row }: typeof dispositionRows[number]) => ({ ...row, criterionText: textAt(row.baselineId, row.criterionId), supportingEvidenceIds: JSON.parse(supportingEvidenceIdsJson) as string[] });
     const currentCriterionIds = new Set(currentCriteria.map(item => item.id));
     const retiredDispositions = dispositionRows.filter(row => !currentCriterionIds.has(row.criterionId)).map(dispositionView);
     return { criteria: currentCriteria.map(item => ({ criterionId: item.id, text: item.text, dispositions: (dispositionsByCriterion.get(item.id) ?? []).map(dispositionView) })), retiredDispositions };
@@ -121,7 +132,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       const candidates = [];
       for (const row of rows) {
         const healthy = await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachmentIdsJson, projectId: change.projectId }, attachmentChecks);
-        candidates.push({ id: row.id, notes: row.notes, actualCommit: row.actualCommit, formal: row.formal === 1 && evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: criterion.id, criterionIndex: row.criterionIndex }), healthy, createdAt: row.createdAt, matchesBaseline: row.baselineId === context.baselineId, matchesTarget: row.actualCommit !== null && context.target !== null && row.actualCommit === context.target.commitSha });
+        candidates.push({ id: row.id, notes: row.notes, actualCommit: row.actualCommit, baselineId: row.baselineId, formal: row.formal === 1 && evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: criterion.id, criterionIndex: row.criterionIndex }), healthy, createdAt: row.createdAt, matchesBaseline: row.baselineId === context.baselineId, matchesTarget: row.actualCommit !== null && context.target !== null && row.actualCommit === context.target.commitSha });
       }
       const decisionEvidenceIds = decision ? JSON.parse(decision.evidenceIdsJson) as string[] : [];
       const decisionValid = decision?.result === 'waived' ||
@@ -149,15 +160,33 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const context = contextOf(change);
     if (!context) return reply.code(409).send({ code: 'NO_REVIEW_CONTEXT', message: '尚无冻结基线，不能进入验收审阅。', requestId: request.id });
     const snapshot = snapshotOf(change, context);
-    const history = dispositionHistory(change.id, context.criteria);
+    const textAt = historicalText(change.id);
+    const history = dispositionHistory(change.id, context.criteria, textAt);
     const state = await reviewState(change, context);
     const criteria = state.criteria.map((item, index) => ({ ...item, dispositions: history.criteria[index].dispositions }));
+    // 与门禁共用同一批已核对的证据。每项列出最近的合格历史样本，已有复用决定时按其实际引用展示。
+    const rechecks: EvidenceRecheck[] = [];
+    for (const { criterionId, index, text, evidence, decision } of criteria) {
+      if (!context.target || decision?.result === 'waived') continue;
+      const eligible = evidence.filter(item => item.formal && item.healthy);
+      const historical = eligible.filter(item => !item.matchesBaseline || !item.matchesTarget);
+      const reused = decision?.valid && historical.find(item => decision.evidenceIds.includes(item.id));
+      const source = reused || historical[0];
+      if (!source) continue;
+      rechecks.push({
+        criterionId, index, testKeys: linkedTests(text) ?? [],
+        previousText: source.matchesBaseline ? text : textAt(source.baselineId, criterionId),
+        status: reused ? 'reused' : eligible.length > historical.length ? 'current' : 'required',
+        evidenceId: source.id, actualCommit: source.actualCommit, targetCommit: context.target.commitSha,
+        baselineId: source.baselineId, targetBaselineId: context.baselineId,
+      });
+    }
     const observation = context.target ? db.prepare('SELECT path, binding_version AS bindingVersion, created_at AS createdAt, data_json AS dataJson FROM workspace_observations WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 1').get(context.target.workspaceId) as { path: string; bindingVersion: number; createdAt: string; dataJson: string } | undefined : undefined;
     const observationData = observation ? JSON.parse(observation.dataJson) as { head: string | null; dirty: boolean; stable: boolean } : null;
     const latest = getChange(change.id);
     const latestContext = latest && contextOf(latest);
     if (!latest || !latestContext || !sameSnapshot(snapshot, snapshotOf(latest, latestContext))) return reply.code(409).send({ code: 'REVIEW_CHANGED', message: '审阅状态在读取期间发生变化，请重试。', requestId: request.id });
-    return { context: { cycle: change.cycle, baselineId: context.baselineId, criterionRevisionId: context.criterionRevisionId, target: context.target, targetOrderUncertain: context.targetOrderUncertain, phase: change.phase }, snapshot, observation: observation && observationData ? { path: observation.path, bindingVersion: observation.bindingVersion, createdAt: observation.createdAt, head: observationData.head, dirty: observationData.dirty, stable: observationData.stable } : null, criteria, gate: state.gate, retiredDispositions: history.retiredDispositions, accepted: change.phase === 'Accepted' };
+    return { context: { cycle: change.cycle, baselineId: context.baselineId, criterionRevisionId: context.criterionRevisionId, target: context.target, targetOrderUncertain: context.targetOrderUncertain, phase: change.phase }, snapshot, observation: observation && observationData ? { path: observation.path, bindingVersion: observation.bindingVersion, createdAt: observation.createdAt, head: observationData.head, dirty: observationData.dirty, stable: observationData.stable } : null, criteria, rechecks, gate: state.gate, retiredDispositions: history.retiredDispositions, accepted: change.phase === 'Accepted' };
   });
 
   app.post<{ Params: { changeId: string }; Body: { requestId: string; expectedSnapshot?: ReviewSnapshot; payload: { selections: Selection[] } } & WriterGrant }>('/api/v1/changes/:changeId/review/preview', {

@@ -58,6 +58,53 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
 }
 
 describe('execution evidence and acceptance targets', () => {
+  it.runIf(process.env.SPECMILL_TEST_PYTHON)('collects JUnit XML by exact Python identity and retains the report and mapping digests', async () => {
+    const criteria = ['[test:window] 最近 40 条', '[test:empty] 空查询', '[test:missing] 排除来源'];
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);
+    const path = `/api/v1/changes/${changeId}`;
+    const frozen = await app.inject({ method: 'POST', url: path + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'junit-freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
+    expect(frozen.statusCode).toBe(201);
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, ['--import', 'tsx', resolve('src/cli/main.ts'), ...args,
+      '--change', changeId, '--workspace', workspaceId, '--grant-file', join(dataDir, 'writer'), '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'], { timeout: 20000 })).stdout);
+    await cli('session', 'start', '--version', '2', '--binding-version', '1', '--tool', 'unittest', '--request-id', 'junit-start');
+    const xml = '<testsuites><testsuite tests="3" failures="0" errors="0" skipped="1">' +
+      '<testcase classname="private.Profile" name="test_recent" file="private/test_profile.py"/>' +
+      '<testcase classname="private.Other" name="test_recent"/>' +
+      '<testcase name="[empty] case"><skipped message="private"/></testcase><system-out>private</system-out></testsuite></testsuites>';
+    const mapping = JSON.stringify([{ key: 'window', test: 'private.Profile.test_recent' }, { key: 'missing', test: 'private.Profile.test_exclude' }]);
+    const reportFile = join(dataDir, 'result.xml');
+    const mappingFile = join(dataDir, 'mapping.json');
+    await writeFile(reportFile, xml);
+    await writeFile(mappingFile, mapping);
+    const collect = (id: string) => cli('evidence', 'collect', '--request-id', id, '--baseline', frozen.json().resourceId,
+      '--report', reportFile, '--python', process.env.SPECMILL_TEST_PYTHON!, '--test-map', mappingFile,
+      '--claimed-commit', headSha, '--claimed-clean', 'true', '--exit-status', '0');
+    const receipt = await collect('junit-1');
+    expect(receipt.collection).toMatchObject({ framework: 'junit', sha256: createHash('sha256').update(xml).digest('hex'),
+      mappingSha256: createHash('sha256').update(mapping).digest('hex'),
+      outcomes: [{ result: 'passed', tests: [{ key: 'window', file: 'test_profile.py' }] }, { result: 'skipped' }, { result: 'missing' }] });
+    expect(await collect('junit-1')).toEqual(receipt);
+    await writeFile(mappingFile, mapping.replace('private.Profile.test_recent', 'private.Other.test_recent'));
+    await expect(collect('junit-1')).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('REQUEST_ID_CONFLICT') });
+    await writeFile(reportFile, xml.replace('name="test_recent"/>', 'name="test_recent"><error>private</error></testcase>').replace('errors="0"', 'errors="1"'));
+    const failed = await collect('junit-2');
+    expect(failed.collection.outcomes[0].result).toBe('failed');
+    const review = (await app.inject({ url: path + '/review', headers: ownerHeaders })).json();
+    expect(review.criteria[0].evidence).toMatchObject([{ formal: true, notes: expect.stringContaining(receipt.collection.mappingSha256) }]);
+    expect(review.criteria[0].blockingFailures).toHaveLength(1);
+    expect(review.criteria[1].evidence).toEqual([]);
+    expect(review.snapshot.decisionCount).toBe(0);
+    expect(JSON.stringify([receipt, failed, review])).not.toContain('private');
+    await writeFile(reportFile, xml.replace('tests="3"', 'tests="11"'));
+    const inconsistent = await collect('junit-counts');
+    expect(inconsistent.collection.outcomes[0].result).toBe('inconclusive');
+    expect(inconsistent.collection.warning).toContain('套件计数或状态');
+    const runs = (await app.inject({ url: path + '/executions', headers: ownerHeaders })).json().executions;
+    expect(runs.at(-1).notes).toContain('套件计数或状态');
+  }, 60000);
+
   it('collects only explicitly linked tests against the frozen baseline in one retryable CLI request', async () => {
     const criteria = ['[test:sort] 排序', '[test:trim] 清理', '[test:a,b] 两项都要通过', '人工复核'];
     const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);

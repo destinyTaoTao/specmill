@@ -14,6 +14,8 @@
     "dist",
     "dist-server",
     "dist-cli",
+    "python/read_junit.py",
+    "python/specmill_unittest.py",
     "README.md"
   ],
   "scripts": {

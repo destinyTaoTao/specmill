@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, readJson } from './api';
+import { SpecQualityHints } from './SpecQualityHints';
 
 type Workspace = { id: string; path: string; version: number };
 type Change = { id: string; version: number; baselineId: string | null; goal: string; scope: string; nonGoals: string; criteria: string[] };
@@ -87,6 +88,7 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
     {canAdopt && preview && <><p>{preview.committed === true ? '来源与当前提交一致' : preview.committed === false ? '来源尚未提交' : '来源提交状态未知'}</p><pre>{preview.content}</pre>
       <label>选定的规格摘录<textarea disabled={busy || needsReload} value={selection} onChange={event => { setSelection(event.target.value); requestId.current = crypto.randomUUID(); }} /></label>
       <p>当前草案：目标 {change.goal || '无'}；范围 {change.scope || '无'}；非目标 {change.nonGoals || '无'}</p>
+      <SpecQualityHints draft={change} />
       <label>规格条目关联<select disabled={busy || needsReload} value={sourceRevision} onChange={event => { setSourceRevision(event.target.value); requestId.current = crypto.randomUUID(); }}><option value="">作为新规格条目</option>{specRevisions.map(item => <option key={item.sourceRevisionId} value={item.sourceRevisionId}>{item.path} · {item.selection.slice(0, 80)}</option>)}</select></label>
       {change.criteria.map((text, index) => <div key={index}><p>验收条件：{text}</p>{knownCriteria.length > 0 && <label>关联历史条件 {index + 1}<select disabled={busy || needsReload} value={links[index] ?? ''} onChange={event => { setLinks({ ...links, [index]: event.target.value }); requestId.current = crypto.randomUUID(); }}><option value="">作为新条件</option>{knownCriteria.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}</select></label>}</div>)}
       {current && <div><h6>与当前基线比较</h6><p>目标：{current.goal || '无'} → {change.goal || '无'}</p><p>范围：{current.scope || '无'} → {change.scope || '无'}</p><p>非目标：{current.nonGoals || '无'} → {change.nonGoals || '无'}</p>

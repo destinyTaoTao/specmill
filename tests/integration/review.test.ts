@@ -20,7 +20,7 @@ afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
-async function setup(maxProjectRecordsBytes?: number) {
+async function setup(maxProjectRecordsBytes?: number, criteria = ['功能通过', '文档齐全']) {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-review-data-')); dirs.push(dataDir);
   const repoDir = await mkdtemp(join(tmpdir(), 'specmill-review-repo-')); dirs.push(repoDir);
   const git = (args: string[]) => {
@@ -45,7 +45,7 @@ async function setup(maxProjectRecordsBytes?: number) {
     payload: { requestId: 'review-workspace', expectedVersion: null, payload: { workspaceId: null, path: repoDir } } });
   const workspaceId = workspace.json().resourceId as string;
   const change = await app.inject({ method: 'POST', url: `/api/v1/projects/${projectId}/changes`, headers: ownerHeaders,
-    payload: { requestId: 'review-change', expectedVersion: null, payload: { title: '审阅变更', goal: '', scope: '', nonGoals: '', criteria: ['功能通过', '文档齐全'] } } });
+    payload: { requestId: 'review-change', expectedVersion: null, payload: { title: '审阅变更', goal: '', scope: '', nonGoals: '', criteria } } });
   const changeId = change.json().resourceId as string;
   return { app, dataDir, repoDir, projectId, workspaceId, changeId, ownerHeaders, git, headSha, specContent };
 }
@@ -578,8 +578,8 @@ describe('review confirmation and acceptance', () => {
     expect(takeover.statusCode).toBe(201);
     expect((await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/failure-dispositions/preview`, headers: agent, payload: { ...body, requestId: 'gap-new-session-disposition', writerSessionId: newSession.resourceId, generation: newSession.generation, expectedVersion: newSession.recordVersion } })).json().code).toBe('SESSION_EXPIRED');
   }, 60000);
-  it('distinguishes historical evidence from a missing test and requires explicit reuse after changing target', async () => {
-    const { app, workspaceId, changeId, ownerHeaders, headSha, specContent, git } = await setup();
+  it('[review.recheck] distinguishes historical evidence from a missing test and requires explicit reuse after changing target', async () => {
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specContent, git } = await setup(undefined, ['[test:flow.happy,flow.error] 功能通过', '文档齐全']);
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const base = `/api/v1/changes/${changeId}`;
     const review = async () => (await app.inject({ url: base + '/review', headers: ownerHeaders })).json();
@@ -587,19 +587,77 @@ describe('review confirmation and acceptance', () => {
     const initial = await review();
     expect(initial.gate).toMatchObject({ canComplete: false, gaps: [{ reason: 'target_required' }, { reason: 'target_required' }] });
     const criterionId = initial.criteria[0].criterionId;
-    const evidenceId = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'old-sha', 1, criterionId, baselineId, headSha);
+    const run = await post('/executions', { requestId: 'old-sha', workspaceId, payload: {
+      method: 'vitest JSON', result: 'passed', exitStatus: '0', claimedCommit: headSha, claimedClean: true,
+      report: { framework: 'vitest', baselineId, sha256: 'a'.repeat(64), tests: [
+        { key: 'flow.happy', file: 'flow.test.ts', result: 'passed' }, { key: 'flow.error', file: 'flow.test.ts', result: 'passed' },
+      ] },
+    } });
+    expect(run.statusCode).toBe(201);
+    const evidenceId = (await review()).criteria[0].evidence[0].id;
     git(['commit', '-q', '--allow-empty', '-m', 'next']);
     const nextHead = git(['rev-parse', 'HEAD']).trim();
     const targetId = (await post('/acceptance-targets', { requestId: 'next-target', payload: { commit: nextHead } })).json().resourceId;
     expect((await post('/acceptance-proposals', { requestId: 'next-proposal', expectedVersion: 2, payload: { reason: '核对新版本', targetId } })).statusCode).toBe(201);
+    expect((await review()).rechecks).toEqual([]);
     expect((await post(`/acceptance-targets/${targetId}/confirm`, { requestId: 'next-confirm' })).statusCode).toBe(200);
+    git(['commit', '-q', '--allow-empty', '-m', 'unadopted']);
     const state = await review();
     expect(state.gate).toMatchObject({ canComplete: false, gaps: [{ reason: 'historical_only' }, { reason: 'missing_evidence' }] });
     expect(state.criteria[0].evidence[0]).toMatchObject({ actualCommit: headSha, matchesTarget: false, matchesBaseline: true });
+    expect(state.rechecks).toMatchObject([{
+      criterionId, index: 1, status: 'required', testKeys: ['flow.happy', 'flow.error'],
+      evidenceId, actualCommit: headSha, targetCommit: nextHead, baselineId, targetBaselineId: baselineId,
+    }]);
+    const invalid = await post('/review/preview', { requestId: 'wrong-target', payload: { selections: [
+      { criterionId, mode: 'new', evidenceIds: [evidenceId] },
+    ] } });
+    expect(invalid.json().code).toBe('EVIDENCE_VERSION_MISMATCH');
     const preview = await post('/review/preview', { requestId: 'next-preview', payload: { selections: [
       { criterionId, mode: 'reuse', evidenceIds: [evidenceId], reuseReason: '核对后确认新提交没有修改实现' },
     ] } });
     expect(preview.json().gate).toMatchObject({ canComplete: false, gaps: [{ index: 2, reason: 'missing_evidence' }] });
+    expect((await review()).rechecks[0].status).toBe('required');
+    const confirmed = await post('/review/confirm', { requestId: 'next-commit', payload: { previewId: preview.json().resourceId, complete: false } });
+    expect(confirmed.statusCode).toBe(200);
+    expect((await review()).rechecks).toMatchObject([{ status: 'reused', evidenceId, actualCommit: headSha, targetCommit: nextHead }]);
+  }, 30000);
+  it('rechecks changed criteria on the same commit and keeps new evidence separate from approval', async () => {
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
+    const base = `/api/v1/changes/${changeId}`;
+    const review = async () => (await app.inject({ url: base + '/review', headers: ownerHeaders })).json();
+    const post = (path: string, payload: unknown) => app.inject({ method: 'POST', url: base + path, headers: ownerHeaders, payload });
+    const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
+    const criterionId = (await review()).criteria[0].criterionId;
+    const evidenceId = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'old-base', 1, criterionId, baselineId, headSha);
+    const updated = await app.inject({ method: 'PATCH', url: base, headers: ownerHeaders, payload: {
+      requestId: 'edit-spec', expectedVersion: 2, payload: { title: '审阅变更', goal: '', scope: '', nonGoals: '', criteria: ['[test:window40] 核对前 40 条顺序'] },
+    } });
+    expect(updated.statusCode).toBe(200);
+    const adopted = await post('/baselines', { requestId: 'new-base', expectedVersion: 3, payload: {
+      workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: createHash('sha256').update(specContent).digest('hex'),
+      selection: '# 验收规格', criterionLinks: [criterionId], previousSourceItemId: null,
+    } });
+    expect(adopted.statusCode).toBe(201);
+    const targetBaselineId = adopted.json().resourceId;
+    const targetId = (await post('/acceptance-targets', { requestId: 'same-sha', payload: { commit: headSha } })).json().resourceId;
+    expect((await post('/acceptance-proposals', { requestId: 'same-proposal', expectedVersion: 4, payload: { reason: '复核新条件', targetId } })).statusCode).toBe(201);
+    expect((await post(`/acceptance-targets/${targetId}/confirm`, { requestId: 'same-confirm' })).statusCode).toBe(200);
+    const prior = await review();
+    expect(prior.rechecks).toMatchObject([{
+      criterionId, status: 'required', testKeys: ['window40'], previousText: '功能通过',
+      evidenceId, actualCommit: headSha, targetCommit: headSha, baselineId, targetBaselineId,
+    }]);
+    expect(prior.gate.gaps).toMatchObject([{ reason: 'historical_only' }]);
+    const run = await post('/executions', { requestId: 'retest', workspaceId, payload: {
+      method: 'vitest JSON', result: 'passed', exitStatus: '0', claimedCommit: headSha, claimedClean: true,
+      report: { framework: 'vitest', baselineId: targetBaselineId, sha256: 'b'.repeat(64), tests: [{ key: 'window40', file: 'profiles.test.ts', result: 'passed' }] },
+    } });
+    expect(run.statusCode).toBe(201);
+    const checked = await review();
+    expect(checked.rechecks).toMatchObject([{ status: 'current', evidenceId }]);
+    expect(checked.gate).toMatchObject({ canComplete: false, gaps: [{ reason: 'unselected' }] });
+    expect(checked.snapshot.decisionCount).toBe(0);
   }, 30000);
   it('[review.stale] previews, confirms per criterion, rejects stale previews and completes the final acceptance', async () => {
     const { app, dataDir, projectId, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();

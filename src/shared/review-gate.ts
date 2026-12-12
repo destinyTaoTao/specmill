@@ -9,3 +9,16 @@ export const gapActions = {
 
 export type ReviewGap = { criterionId: string; index: number; text: string; reason: keyof typeof gapActions };
 export type ReviewGate = { canComplete: boolean; gaps: ReviewGap[] };
+
+export type EvidenceRecheck = {
+  criterionId: string;
+  index: number;
+  status: 'required' | 'current' | 'reused';
+  testKeys: string[];
+  previousText: string | null;
+  evidenceId: string;
+  actualCommit: string | null;
+  targetCommit: string;
+  baselineId: string | null;
+  targetBaselineId: string;
+};

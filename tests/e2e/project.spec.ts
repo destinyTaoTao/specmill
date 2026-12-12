@@ -456,7 +456,7 @@ test('a delayed initial change list cannot hide a newly created change', async (
   }
 });
 
-test('user previews Markdown and freezes a baseline', async ({ page }) => {
+test('[spec.draft] user previews Markdown and freezes a baseline with advisory hints', async ({ page }) => {
   test.setTimeout(60000);
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
   const repoDir = await mkdtemp(join(tmpdir(), 'specmill-spec-e2e-'));
@@ -476,7 +476,15 @@ test('user previews Markdown and freezes a baseline', async ({ page }) => {
     await page.getByRole('button', { name: '登记工作区' }).click();
     const create = page.getByRole('form', { name: '新建变更' });
     await create.getByLabel('变更标题').fill('规格变更');
-    await create.getByLabel('验收条件（每行一项）').fill('可保存进度');
+    const input = create.getByLabel('验收条件（每行一项）');
+    const checks = create.getByRole('group', { name: '规格自查' });
+    await input.fill('[test:save,save] 可保存进度');
+    await checks.locator('summary').click();
+    await expect(checks).toContainText('测试标识无效');
+    await expect(checks).toContainText('异常路径');
+    await input.fill('[test:save] 可保存进度\n[test:retry] 保存失败后可以重试');
+    await expect(checks).toHaveCount(0);
+    await input.fill('可保存进度');
     await create.getByRole('button', { name: '创建变更' }).click();
     await expect(page.getByRole('button', { name: '规格 规格变更' })).toBeVisible({ timeout: 1000 });
     await page.getByRole('button', { name: '规格 规格变更' }).click();
@@ -485,6 +493,10 @@ test('user previews Markdown and freezes a baseline', async ({ page }) => {
     await page.getByRole('button', { name: '预览规格' }).click();
     await expect(page.locator('pre').filter({ hasText: 'window.specmillInjected' })).toBeVisible();
     expect(await page.evaluate(() => Object.prototype.hasOwnProperty.call(window, 'specmillInjected'))).toBe(false);
+    const previewChecks = page.getByRole('group', { name: '规格自查' });
+    await previewChecks.locator('summary').click();
+    await expect(previewChecks.getByText(/条件 1.*可手工登记证据/)).toBeVisible();
+    await expect(page.getByRole('button', { name: '确认规格基线' })).toBeEnabled();
     await page.getByLabel('选定的规格摘录').fill('# 目标\n允许续做。');
     await page.getByRole('button', { name: '确认规格基线' }).click();
     await expect(page.getByText(/开发中 · 周期 1/)).toBeVisible();

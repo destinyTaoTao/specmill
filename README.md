@@ -37,7 +37,7 @@ npm run cli -- project list --json
 
 ## 从规格到验收
 
-在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把当前必要源码复制到独立临时 Git 仓库，建立样本提交，冻结四项条件，运行 Vitest 与 Playwright 并用编译后的 CLI 采集两份报告。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
+在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把当前必要源码复制到独立临时 Git 仓库，建立样本提交，冻结六项条件，运行 Vitest 与 Playwright 并用编译后的 CLI 采集两份报告。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
 
 ### 在自己的项目中关联测试
 
@@ -54,7 +54,44 @@ specmill-cli review show --change $change --json
 
 源码目录可用 `npm run cli --` 代替已安装的 `specmill-cli`。自定义服务需同时传入 `--server` 和 `--data-dir`。一份报告用一个新请求标识，响应丢失时原样重试。CLI 退出 0 表示采集成功，测试结论需看 `collection.outcomes`。执行与逐项证据在同一事务中保存。单份报告最多 16 MiB，最多 1,000 个带标识的用例。服务保存测试标识、文件名、结果、测试时的版本声明及报告 SHA-256，原始日志与报告由调用方保管。
 
+### Python 与 JUnit XML
+
+Python 项目可以直接采集 JUnit XML。CLI 只在传入 `--python` 时用指定解释器的标准库读取报告，按隔离模式禁用项目导入和 site 初始化。测试仍由你在项目环境中运行，服务端无需 Python。已验证 Python 3.11 和 3.14 的 unittest 输出，pytest 验证使用 9.2.0。
+
+例如冻结条件为 `[test:profile.limit] 最新 40 条可见记录按时间倒序`。保留现有测试名称，在项目中维护一份 UTF-8 的 `test-map.json`，建议与测试一起做版本管理。
+
+```json
+[
+  { "key": "profile.limit", "test": "test_profile.ProfileTest.test_recent" }
+]
+```
+
+`test` 必须与 XML 的 `classname` 和 `name` 用点连接后的全文一致。没有类名时只填用例名。pytest 可能带上 `tests.` 前缀和参数后缀，请按报告核对。每个标识和完整名称只能映射一次。映射不超过 1 MiB、1,000 项。若 XML 用例名已经以 `[profile.limit]` 开头，可省略映射文件及参数。服务只保存原报告和映射的摘要、已关联标识、文件名与结果。完整映射由调用方保管，确认时仍需核对它是否指向正确的断言。
+
+在目标仓库根目录执行。以下命令假定已全局安装 SpecMill，并使用项目虚拟环境的 Python。请沿用上节的会话、基线、提交及干净状态参数，报告放在仓库外，每次运行用新路径和新请求标识。
+
+```powershell
+$python = (Resolve-Path .venv/Scripts/python.exe).Path
+$report = Join-Path ([IO.Path]::GetTempPath()) ("tests-" + [guid]::NewGuid() + ".xml")
+$runner = Join-Path (npm root -g) "specmill/python/specmill_unittest.py"
+& $python -B $runner $report discover -s tests -p "test_*.py"
+$exitCode = $LASTEXITCODE
+if (-not (Test-Path -LiteralPath $report)) { throw "本轮没有生成报告" }
+specmill-cli evidence collect --change $change --workspace $workspace --baseline $baseline `
+  --grant-file $grant --request-id $requestId --report $report --python $python `
+  --test-map ./test-map.json --claimed-commit $commit --claimed-clean $clean --exit-status $exitCode --json
+```
+
+- 从源码使用时，`$runner` 指向 SpecMill 仓库的 `python/specmill_unittest.py`。脚本不覆盖已有报告。失败或错误保留失败结果，子测试按父用例合并，预期失败记为跳过，意外成功记为失败。零用例或中断时不生成可采集报告。
+- pytest 项目可将运行测试的一行换成 `& $python -B -m pytest -o xfail_strict=true --junitxml $report`。仍要立即记录退出码。请检查显式非严格 xfail、重试等选项，报告未保留的历史无法还原。
+- 支持常见的 `testsuites` 或 `testsuite` 根节点，单套件须提供 `tests`。用例结果按 `failure`、`error`、`skipped` 区分。拒绝 DTD、不支持的状态或属性、同一标识多次出现等含糊报告。套件计数或状态矛盾时查看 `collection.warning`，整轮不产生通过证据。实测 pytest 9.2.0 运行含 `subTest` 的 unittest 时，汇总可能包含子测试而明细只列父项，此时可用随包 unittest 脚本复验。
+- 运行集成测试和安装包检查时，可将 `SPECMILL_TEST_PYTHON` 设为解释器绝对路径以启用 Python 相关用例。输出器本身的测试用 `& $python -B -m unittest discover -s tests/python`。
+
 ### 如何看缺口
+
+创建、编辑草案和冻结预览时可展开“规格自查”。它按中文关键词提示边界、异常和权限场景，并指出没有预期结果、未关联测试或同一测试被多条条件共用等情况。这些建议不会修改条件或新增门禁。已标注但语法无效的关联仍需修正。
+
+切换已确认的目标或基线后，Web 审阅页的“版本复验清单”和 `review show` 的 `rechecks` 按本周期同一条件核对合格的历史证据。可查看实际提交、目标提交、原基线与所需测试。待复验为 `required`，已有当前版本证据为 `current`，用户已明确确认复用为 `reused`。未采纳的 HEAD 变化不会切换目标。没有历史证据的条件请看缺口列表。当前版本有通过证据仍可能有未处理失败或缺少人工决定。
 
 采集按单份报告判断。缺测、跳过、报告整体失败或进程非零退出均不生成通过依据。命中的失败会单独登记，后续补测不会自动处置。测试时工作树不干净或提交无法核对时，通过记录仅作参考。工具负责如实报告执行环境，建议关闭重试，特别是 Vitest 的 JSON 不一定保留重试历史。报告摘要可用于核对文件，不能证明断言充分或执行环境可信。
 

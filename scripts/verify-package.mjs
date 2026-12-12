@@ -37,7 +37,8 @@ try {
   log(`安装包 SHA-256：${createHash('sha256').update(await readFile(tgzPath)).digest('hex')}`);
   const names = packed.files.map(file => file.path);
   // 2. 内容检查：必需产物在；个人数据与开发产物不在
-  const required = ['package.json', 'README.md', 'dist/index.html', 'dist-server/server/main.js', 'dist-cli/cli/main.js'];
+  const required = ['package.json', 'README.md', 'dist/index.html', 'dist-server/server/main.js', 'dist-cli/cli/main.js',
+    'python/read_junit.py', 'python/specmill_unittest.py'];
   for (const item of required) if (!names.includes(item)) throw new Error(`安装包缺少必需文件：${item}`);
   const forbiddenPatterns = [/^tests\//, /^src\//, /^scripts\//, /^docs\//, /\.db$/, /^attachments\//, /cli-token/, /^playwright\.config/, /^tsconfig/];
   const forbidden = names.filter(name => forbiddenPatterns.some(pattern => pattern.test(name)));
@@ -125,6 +126,34 @@ try {
   log('CLI 目标候选工作区选择与查询通过。');
   cli(['session', 'release', '--grant-file', grantFile, '--version', '3', '--request-id', 'verify-release']);
   log(`CLI 闭环通过：会话 ${session.resourceId.slice(0, 8)}…、观察、保存点、交接快照 ${handoff.resourceId.slice(0, 8)}…、释放全部成功。`);
+
+  // 安装包只在显式提供解释器时额外验证 Python 接入。样本测试在工作台之外执行。
+  const python = process.env.SPECMILL_TEST_PYTHON;
+  if (python) {
+    const xml = join(workDir, 'unittest.xml');
+    const map = join(workDir, 'mapping.json');
+    await writeFile(join(workDir, 'test_example.py'), 'import unittest\nclass Example(unittest.TestCase):\n    def test_ok(self): self.assertEqual(2 + 2, 4)\n');
+    await writeFile(map, JSON.stringify([{ key: 'example', test: 'test_example.Example.test_ok' }]));
+    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_unittest.py'), xml, 'test_example'], {
+      cwd: workDir, timeout: 30000, windowsHide: true, stdio: 'pipe',
+    });
+    const sample = await post(`/api/v1/projects/${project.resourceId}/changes`, {
+      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] 示例通过'] },
+    });
+    const baseline = await post(`/api/v1/changes/${sample.resourceId}/baselines`, {
+      requestId: 'sample-freeze', expectedVersion: sample.recordVersion, payload: {
+        workspaceId: workspace.resourceId, expectedBindingVersion: 1, path: 'README.md',
+        expectedSha256: createHash('sha256').update(await readFile(join(repoDir, 'README.md'))).digest('hex'),
+        selection: '# 安装验证样本', criterionLinks: [null], previousSourceItemId: null,
+      },
+    });
+    const common = ['--change', sample.resourceId, '--workspace', workspace.resourceId, '--grant-file', join(dataDir, 'sample-grant')];
+    cli(['session', 'start', ...common, '--binding-version', '1', '--version', String(baseline.recordVersion), '--tool', 'Python', '--request-id', 'sample-start']);
+    const run = cli(['evidence', 'collect', ...common, '--baseline', baseline.resourceId, '--request-id', 'sample-collect',
+      '--python', python, '--test-map', map, '--report', xml, '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head]);
+    if (run.collection?.framework !== 'junit' || run.collection.outcomes[0]?.result !== 'passed') throw new Error('安装包未采集 Python 样本');
+    log('安装包 Python 报告采集通过。');
+  } else log('未提供 SPECMILL_TEST_PYTHON，跳过可选 Python 运行验证。');
 
   // 8. 静态页面从安装产物可访问
   const page = await fetch(`${base}/`);
