@@ -1,10 +1,28 @@
 import { linkedTests } from './test-links.js';
+import type { TestSuggestion } from './test-advice.js';
 
 export const fieldPattern = '^[A-Za-z_][A-Za-z0-9_]{0,63}$';
 const fieldName = new RegExp(fieldPattern);
-export type FieldCheck = { field: string; status: 'direct' | 'missing' | 'unknown'; line?: number };
-export type AssertionFinding = { key: string; field: string; status: FieldCheck['status'] | 'unchecked'; file?: string; line?: number };
+export const assertionIssues = ['self_comparison', 'fixture_only', 'presence_only', 'truthiness_only'] as const;
+export type AssertionIssue = typeof assertionIssues[number];
+export type FieldCheck = { field: string; status: 'direct' | 'missing' | 'unknown'; line?: number; issue?: AssertionIssue };
+export type AssertionFinding = { key: string; field: string; status: FieldCheck['status'] | 'unchecked'; file?: string; line?: number; issue?: AssertionIssue; suggestion?: TestSuggestion };
 export type SourceChecks = { file: string; sha256: string; checks: FieldCheck[] };
+
+export function assertionIssueText(issue: AssertionIssue) {
+  return {
+    self_comparison: '无效断言 · 字段与自身比较，缺少独立的预期值',
+    fixture_only: '无效断言 · 只检查了写死的样本，请改查实际返回值',
+    presence_only: '仅检查存在性或非空。若规格要求具体值，请补充比较',
+    truthiness_only: '仅检查真值。若规格要求具体值，请补充比较',
+  }[issue];
+}
+
+// Preserve the existing wire states. A diagnostic is never a direct check or evidence of a missing test.
+export function validIssue(item: { issue?: unknown; status?: unknown; line?: unknown }): boolean {
+  return item.issue === undefined || (item.status === 'unknown' && Number.isSafeInteger(item.line) &&
+    Number(item.line) > 0 && Number(item.line) <= 1048576 && assertionIssues.some(issue => issue === item.issue));
+}
 
 // undefined means no declaration. An invalid explicit declaration must be fixed before freezing.
 export function assertionSpec(text: string) {
@@ -30,6 +48,6 @@ export function requestedAssertions(criteria: { text: string }[]) {
 
 export function validChecks(value: unknown, expected: Set<string>): value is FieldCheck[] {
   return Array.isArray(value) && value.length === expected.size && new Set(value.map(item => item?.field)).size === expected.size &&
-    value.every(item => expected.has(item?.field) && ['direct', 'missing', 'unknown'].includes(item.status) &&
+    value.every(item => expected.has(item?.field) && ['direct', 'missing', 'unknown'].includes(item.status) && validIssue(item) &&
       (item.line === undefined ? item.status !== 'direct' : Number.isSafeInteger(item.line) && item.line > 0 && item.line <= 1048576));
 }

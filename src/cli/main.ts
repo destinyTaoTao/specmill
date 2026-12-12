@@ -11,6 +11,7 @@ import { bindings, suggestMappings } from './test-mapping.js';
 import { inspectSources, inventorySources, type Inspection } from './assertion-sources.js';
 import { compareField, type CoverageSnapshot } from '../shared/field-coverage.js';
 import { suggestFields } from '../shared/field-suggestions.js';
+import { renderTestSuggestion } from '../shared/test-advice.js';
 import { renderCheck, summarizeCheck } from './evidence-check.js';
 
 class CliError extends Error {
@@ -399,7 +400,7 @@ async function main() {
     rawMarkdown = [
       `已比对 ${tests.length} 个关联用例 · ${commit.slice(0, 12)} · ${coverage.passed ? '测试通过' : '整次测试未通过'}`,
       ...fields.map(item => `条件 ${item.index} · ${item.key} · ${item.field} · ${labels[item.status]} · ${item.reason}` +
-        (item.file ? ` · ${item.file}${item.line ? ':' + item.line : ''}` : '')),
+        (item.file ? ` · ${item.file}${item.line ? ':' + item.line : ''}` : '') + renderTestSuggestion(item.suggestion)),
       '可在 Web 选择规格摘录查看更多候选字段。比对不会修改规格或记录验收证据。',
     ].join('\n');
   } else if (group === 'evidence' && (action === 'collect' || action === 'check')) {

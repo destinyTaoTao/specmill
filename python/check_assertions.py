@@ -20,6 +20,11 @@ FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 SEQUENCES = (ast.Tuple, ast.List, ast.ListComp)
 ASSERTIONS = UNARY | BINARY
 MAX_INVENTORY_FIELDS = 128
+REFLEXIVE = {
+    "assertEqual", "assertIs", "assertTupleEqual", "assertListEqual", "assertSequenceEqual",
+    "assertAlmostEqual", "assertCountEqual", "assertSetEqual", "assertDictEqual", "assertMultiLineEqual",
+    "assertGreaterEqual", "assertLessEqual",
+}
 
 
 def operands(statement):
@@ -51,6 +56,126 @@ def accesses(expr):
             yield from accesses(value)
     elif isinstance(expr, ast.ListComp):
         yield from accesses(expr.elt)
+
+
+def fixed_index(node):
+    if isinstance(node, ast.Constant):
+        return type(node.value), node.value
+    if (isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd))
+            and isinstance(node.operand, ast.Constant) and type(node.operand.value) is int):
+        value = node.operand.value
+        return int, -value if isinstance(node.op, ast.USub) else value
+    return None
+
+
+def same_path(left, right):
+    # Only names, attributes and literal indices are stable. Two calls, computed
+    # keys or different variable names may resolve to different objects.
+    while type(left) is type(right):
+        if isinstance(left, ast.Name):
+            return left.id == right.id
+        if isinstance(left, ast.Attribute) and left.attr == right.attr:
+            left, right = left.value, right.value
+        elif (isinstance(left, ast.Subscript) and (index := fixed_index(left.slice)) is not None
+              and index == fixed_index(right.slice)):
+            left, right = left.value, right.value
+        else:
+            return False
+    return False
+
+
+def literal_record(expr):
+    if not isinstance(expr, ast.Dict):
+        return {}
+    record = {}
+    for key, value in zip(expr.keys, expr.values):
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(value, ast.Constant)):
+            return {}
+        record[key.value] = (type(value.value), value.value)
+    return record
+
+
+def forget_modified(fixtures, statement):
+    # Only a fixed-key read of a scalar can safely preserve the original preset.
+    # Forget bindings on assignment, escape to a helper, aliasing or any other use.
+    pending = [statement]
+    while fixtures and pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            fixtures.pop(node.id, None)
+        elif not (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
+                  and isinstance(node.value, ast.Name) and isinstance(node.slice, ast.Constant)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def equality_checks(left, right, fixtures):
+    if isinstance(left, (ast.Tuple, ast.List)) and type(left) is type(right) and len(left.elts) == len(right.elts):
+        for actual, expected in zip(left.elts, right.elts):
+            yield from equality_checks(actual, expected, fixtures)
+        return
+    if isinstance(left, ast.Dict) and isinstance(right, ast.Dict):
+        record = literal_record(left)
+        if record == literal_record(right):
+            for field in record:
+                yield field, "fixture_only"
+        return
+    for actual, expected in ((left, right), (right, left)):
+        if (isinstance(actual, ast.Subscript) and isinstance(actual.slice, ast.Constant)
+                and isinstance(expected, ast.Constant)):
+            obj = actual.value
+            record = fixtures.get(obj.id, {}) if isinstance(obj, ast.Name) else literal_record(obj)
+            if record.get(actual.slice.value) == (type(expected.value), expected.value):
+                yield actual.slice.value, "fixture_only"
+                return
+    issue = "self_comparison" if same_path(left, right) else None
+    for value in (left, right):
+        for field in accesses(value):
+            yield field, issue
+
+
+def field_checks(statement, fixtures):
+    args = operands(statement)
+    if not args:
+        return
+    name = "assertTrue" if isinstance(statement, ast.Assert) else statement.value.func.attr
+    if name in ("assertTrue", "assertFalse"):
+        value = args[0]
+        positive = name == "assertTrue"
+        while isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not):
+            positive = not positive
+            value = value.operand
+        if (positive and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "hasattr" and len(value.args) == 2 and isinstance(value.args[1], ast.Constant)):
+            yield value.args[1].value, "presence_only"
+            return
+        if isinstance(value, (ast.Attribute, ast.Subscript)):
+            for field in accesses(value):
+                yield field, "truthiness_only"
+            return
+        if isinstance(value, ast.Compare) and len(value.ops) == 1:
+            op = value.ops[0]
+            args = [value.left, value.comparators[0]]
+            if isinstance(op, (ast.Eq, ast.Is, ast.NotEq, ast.IsNot)):
+                equal = isinstance(op, (ast.Eq, ast.Is)) == positive
+                name = "assertEqual" if equal else "assertNotEqual"
+            elif positive and isinstance(op, (ast.GtE, ast.LtE)):
+                name = "assertGreaterEqual" if isinstance(op, ast.GtE) else "assertLessEqual"
+            elif positive and isinstance(op, ast.In):
+                name = "assertIn"
+    # Bare membership can also test a substring. Infer a key only for .keys().
+    if (name == "assertIn" and isinstance(args[0], ast.Constant) and isinstance(args[1], ast.Call)
+            and isinstance(args[1].func, ast.Attribute) and args[1].func.attr == "keys"):
+        yield args[0].value, "presence_only"
+        return
+    if name in REFLEXIVE:
+        yield from equality_checks(*args, fixtures)
+        return
+    presence = name == "assertIsNotNone" or (
+        name in ("assertNotEqual", "assertIsNot") and any(isinstance(arg, ast.Constant) and arg.value is None for arg in args)
+    )
+    for operand in args:
+        for field in accesses(operand):
+            yield field, "presence_only" if presence else None
 
 
 def bindings(scope):
@@ -125,7 +250,8 @@ def references(expr, aliases):
             elif isinstance(node.func, ast.Name) and node.func.id in ("getattr", "hasattr") and len(node.args) > 1:
                 key = node.args[1]
         if key is not None and not isinstance(key, ast.Slice):
-            yield key.value if isinstance(key, ast.Constant) else None, node.lineno
+            index = fixed_index(key)
+            yield index[1] if index is not None else None, node.lineno
         pending.extend(ast.iter_child_nodes(node))
 
 
@@ -134,28 +260,33 @@ def inspect_method(method):
     local = bindings(method)
     if "self" in local or any(("self", name) in local for name in ASSERTIONS):
         return None
-    direct, indirect, aliases = {}, {}, {}
+    direct, issues, indirect, aliases, fixtures = {}, {}, {}, {}, {}
     for statement in method.body:
         if isinstance(statement, (ast.Return, ast.Raise)):
             break
+        forget_modified(fixtures, statement)
         if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value:
             targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
             for target in targets:
                 if isinstance(target, ast.Name):
                     aliases[target.id] = statement.value
+                    if len(targets) == 1 and (record := literal_record(statement.value)):
+                        fixtures[target.id] = record
         for expr in checks(statement):
             for field, line in references(expr, aliases):
                 indirect.setdefault(field, line)
-        for operand in operands(statement):
-            for field in accesses(operand):
+        for field, issue in field_checks(statement, fixtures):
+            if issue:
+                issues.setdefault(field, (issue, statement.lineno))
+            else:
                 direct.setdefault(field, statement.lineno)
-    return direct, indirect
+    return direct, issues, indirect
 
 
-def inventory_fields(direct, indirect):
+def inventory_fields(direct, issues, indirect):
     # A dynamic key or a truncated list prevents inferring that other fields are missing.
     fields = {}
-    for group in (direct, indirect):
+    for group in (direct, issues, indirect):
         for field in group:
             if isinstance(field, str) and len(field) <= 64 and field.isascii() and field.isidentifier():
                 if field in fields:
@@ -174,15 +305,18 @@ def inspect_test(index, test, inventory):
         if inventory:
             return dict(complete=False, fields=[])
         return [dict(field=field, status="unknown") for field in test["fields"]]
-    direct, indirect = checked
+    direct, issues, indirect = checked
     if inventory:
-        fields, complete = inventory_fields(direct, indirect)
+        fields, complete = inventory_fields(direct, issues, indirect)
     else:
         fields = test["fields"]
     findings = []
     for field in fields:
         if field in direct:
             findings.append(dict(field=field, status="direct", line=direct[field]))
+        elif field in issues:
+            issue, line = issues[field]
+            findings.append(dict(field=field, status="unknown", issue=issue, line=line))
         elif field in indirect or None in indirect:
             findings.append(dict(field=field, status="unknown", line=indirect.get(field, indirect.get(None))))
         else:

@@ -69,7 +69,21 @@ try {
   // 4. 准备最小 Git 仓库（供会话/观察/保存使用）
   runGit(['init', '-q']);
   await writeFile(join(repoDir, 'README.md'), '# 安装验证样本\n');
-  await writeFile(join(repoDir, 'test_example.py'), 'import unittest\nclass Example(unittest.TestCase):\n    def test_example(self):\n        hit = {"role": "reader"}\n        self.assertEqual(hit["role"], "reader")\n');
+  await writeFile(join(repoDir, 'test_example.py'), [
+    'import unittest',
+    'class Example(unittest.TestCase):',
+    '    def test_example(self):',
+    '        hit = parse("reader:1:3")',
+    '        self.assertEqual(hit["role"], "reader")',
+    '        self.assertEqual(hit["start"], hit["start"])',
+    '        self.assertIsNotNone(hit["end"])',
+    '        self.assertTrue(hit["author"])',
+    '',
+    'def parse(text):',
+    '    role, start, end = text.split(":")',
+    '    return {"role": role, "start": int(start), "end": int(end), "author": role}',
+    '',
+  ].join('\n'));
   runGit(['add', 'README.md', 'test_example.py']);
   runGit(['commit', '-q', '-m', 'init']);
 
@@ -134,7 +148,7 @@ try {
     const xml = join(workDir, 'unittest.xml');
     const map = join(workDir, 'mapping.json');
     const sample = await post(`/api/v1/projects/${project.resourceId}/changes`, {
-      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] [assert:role,occurred_at] 核对角色和时间、起止位置'] },
+      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] [assert:role,occurred_at,author] 核对角色和时间、起止位置以及 source_id'] },
     });
     const baseline = await post(`/api/v1/changes/${sample.resourceId}/baselines`, {
       requestId: 'sample-freeze', expectedVersion: sample.recordVersion, payload: {
@@ -157,7 +171,9 @@ try {
     }
     const sourceArgs = ['--test-map', map, '--test-source', 'test_example.py', '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head];
     const compared = cli(['evidence', 'compare', ...common, '--python', python, '--report', xml, ...sourceArgs]);
-    if (compared.fields.map(item => item.field + '/' + item.status).join(',') !== 'start/missing,end/missing' ||
+    if (compared.fields.map(item => item.field + '/' + item.status).join(',') !== 'start/missing,end/unknown,source_id/missing' ||
+        compared.fields[0].issue !== 'self_comparison' || compared.fields[1].issue !== 'presence_only' ||
+        compared.fields[2].suggestion?.example !== 'self.assertEqual(actual["source_id"], expected_source_id)' ||
         !compared.tests[0].inventory.fields.some(item => item.field === 'role' && item.status === 'direct' && item.line === 5)) {
       throw new Error('安装包未正确区分已声明的字段和待确认的建议。');
     }
@@ -166,8 +182,11 @@ try {
     await post(`/api/v1/changes/${sample.resourceId}/acceptance-targets/${candidate.resourceId}/confirm`, { requestId: 'sample-confirm' });
     const run = cli(['evidence', 'check', ...common, ...reportArgs, '--request-id', 'sample-collect', ...sourceArgs]);
     const findings = run.summary?.assertions;
-    if (findings?.length !== 2 || findings[0].status !== 'direct' || findings[0].line !== 5 ||
-        findings[1].status !== 'missing' || findings[1].field !== 'occurred_at') throw new Error('安装包没有区分已断言字段与缺失字段。');
+    if (findings?.length !== 3 || findings[0].status !== 'direct' || findings[0].line !== 5 ||
+        findings[1].status !== 'missing' || findings[1].field !== 'occurred_at' || !findings[1].suggestion?.expectedSource ||
+        findings[2].issue !== 'truthiness_only' || findings[2].status !== 'unknown' || findings[2].line !== 8) {
+      throw new Error('安装包没有区分直接断言、缺漏与只检查真值的断言。');
+    }
     if (run.collection?.framework !== 'junit' || run.collection.outcomes[0]?.result !== 'passed') throw new Error('安装包未采集 Python 样本');
     if (run.summary?.currentPasses !== 1 || run.summary.targetCommit !== head || run.summary.gaps.length !== 1 ||
         run.summary.gaps[0].reason !== 'unselected' || run.summary.canComplete !== false) throw new Error('安装包证据核对未正确区分通过证据和待确认条件。');

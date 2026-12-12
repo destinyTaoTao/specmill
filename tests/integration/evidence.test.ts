@@ -61,10 +61,10 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
 
 describe('execution evidence and acceptance targets', () => {
   it('[assertions.review] checks only the mapped test at the claimed commit and keeps advice separate from decisions', async () => {
-    const criteria = ['[test:excerpt] [assert:role,occurred_at] 摘录可追溯', '[test:excerpt] [assert:role] 发言人'];
+    const criteria = ['[test:excerpt] [assert:role,occurred_at] 摘录可追溯', '[test:excerpt] [assert:role,start,end] 发言人及引文范围'];
     const { app, workspaceId, changeId, ownerHeaders, specSha, repoDir, git, dataDir } = await setup(undefined, criteria);
     const source = join(repoDir, 'excerpt.test.ts');
-    await writeFile(source, "it('[excerpt] excerpt', () => {\n  expect(hit.role).toBe('private-test-value');\n});\nit('another', () => expect(hit.occurred_at).toBe(2));\n");
+    await writeFile(source, "it('[excerpt] excerpt', () => {\n  expect(hit.role).toBe('private-test-value');\n  expect(hit.start).toBe(hit.start);\n  expect(hit.end).not.toBeNull();\n});\nit('another', () => expect(hit.occurred_at).toBe(2));\n");
     git(['add', 'excerpt.test.ts']);
     git(['commit', '-qm', 'test source']);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -99,12 +99,26 @@ describe('execution evidence and acceptance targets', () => {
     expect(result.summary).toMatchObject({ currentPasses: 2, gapCount: 2, canComplete: false, assertions: [
       { index: 1, key: 'excerpt', field: 'role', status: 'direct', file: 'excerpt.test.ts', line: 2 },
       { index: 1, field: 'occurred_at', status: 'missing' }, { index: 2, field: 'role', status: 'direct' },
+      { index: 2, field: 'start', status: 'unknown', issue: 'self_comparison', line: 3, suggestion: { expectedSource: expect.stringContaining('起点') } },
+      { index: 2, field: 'end', status: 'unknown', issue: 'presence_only', line: 4, suggestion: { expectedSource: expect.stringContaining('终点') } },
     ] });
+    expect(result.summary.assertions[0].suggestion).toBeUndefined();
+    expect(result.summary.assertions[1].suggestion).toMatchObject({
+      expectedSource: expect.stringContaining('固定时间'), example: 'expect(actual.occurred_at).toEqual(expected_occurred_at)',
+    });
     expect(JSON.stringify(result)).not.toContain('private-test-value');
     expect(JSON.stringify(result)).not.toContain(repoDir.replaceAll('\\', '\\\\'));
     expect((await check('scan', ...args)).resourceId).toBe(result.resourceId);
     await expect(check('bad', ...args, '--test-source', '../excerpt.test.ts')).rejects.toMatchObject({ stderr: expect.stringContaining('INVALID_TEST_SOURCE') });
     const recorded = result.collection.outcomes[0].tests[0];
+    expect(JSON.stringify(recorded)).not.toContain('expectedSource');
+    const contradictory = structuredClone(recorded);
+    contradictory.assertions.checks.find((c: { field: string }) => c.field === 'start').status = 'direct';
+    const rejected = await app.inject({ method: 'POST', url: '/api/v1/changes/' + changeId + '/executions', headers: ownerHeaders,
+      payload: { requestId: 'inconsistent-check', workspaceId, payload: { method: 'Vitest', result: 'passed', exitStatus: '0',
+        claimedCommit: commit, claimedClean: true, report: { framework: 'vitest', sha256: result.collection.sha256,
+          baselineId: baseline.resourceId, tests: [contradictory] } } } });
+    expect(rejected.statusCode).toBe(422);
     const mismatched = await app.inject({ method: 'POST', url: '/api/v1/changes/' + changeId + '/executions', headers: ownerHeaders,
       payload: { requestId: 'different-spec', workspaceId, payload: { method: 'Vitest', result: 'passed', exitStatus: '0',
         claimedCommit: commit, claimedClean: true, report: { framework: 'vitest', sha256: result.collection.sha256,
@@ -115,7 +129,12 @@ describe('execution evidence and acceptance targets', () => {
     const review = await cli('review', 'show');
     expect(review.snapshot).toMatchObject({ evidenceCount: 2, decisionCount: 0 });
     expect(review.criteria[0].assertions.map((f: { status: string }) => f.status)).toEqual(['direct', 'missing']);
-    expect((await check('no-source')).summary.assertions.map((f: { status: string }) => f.status)).toEqual(['unchecked', 'unchecked', 'unchecked']);
+    expect(review.criteria[0].assertions[1].suggestion).toEqual(result.summary.assertions[1].suggestion);
+    expect(review.criteria[1].assertions[1]).toMatchObject({ issue: 'self_comparison', line: 3 });
+    expect(review.criteria[1].assertions[2]).toMatchObject({ issue: 'presence_only', line: 4 });
+    const unchecked = (await check('no-source')).summary.assertions;
+    expect(unchecked.map((f: { status: string }) => f.status)).toEqual(Array(5).fill('unchecked'));
+    expect(JSON.stringify(unchecked)).not.toMatch(/issue|suggestion/);
   }, 60000);
 
   it('[mapping.suggest] proposes a separate reusable map against frozen criteria without writing evidence or overwriting files', async () => {

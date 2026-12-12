@@ -84,7 +84,7 @@ section section { padding-top: 1rem; border-top: 1px solid #ececf1; }
 .field-options, .field-preview { max-height: min(20rem, 40vh); overflow: auto; }
 .field-options fieldset { min-width: 0; margin: .5rem 0; padding: .3rem .5rem; border: 0; border-top: 1px solid #d9e8e2; }
 .field-options legend { padding: 0 .4rem 0 0; font-weight: 600; font-size: .95rem; }
-.field-options p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.field-options fieldset > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .field-options label[data-field] { min-width: 0; align-items: flex-start; padding-block: .4rem; }
 .field-options input { flex: none; margin-top: .23rem; }
 .field-options small { margin-left: .3rem; font-size: .86rem; font-weight: 400; color: #565f64; }
@@ -96,6 +96,12 @@ section section { padding-top: 1rem; border-top: 1px solid #ececf1; }
 .field-preview code { display: block; white-space: pre-wrap; color: #075642; }
 .field-suggestions button { margin: .6rem .65rem 0 0; }
 .field-suggestions > small { display: inline-block; margin-top: .4rem; color: #565f64; }
+.test-advice { margin: .15rem 0 .5rem; font-size: .9rem; overflow-wrap: anywhere; }
+.field-options .test-advice { margin: 0 0 .4rem 1.9rem; }
+.test-advice summary { color: #075642; width: fit-content; max-width: 100%; padding-block: .15rem; }
+.test-advice > div { margin-top: .25rem; padding: .45rem .75rem; border-left: .2rem solid #95c5b4; background: #fff; }
+.test-advice p { font-size: .9rem; margin: .15rem 0 .35rem; }
+.test-example { display: block; white-space: pre-wrap; padding: .4rem .55rem; border-radius: .35rem; background: #f3f5f7; }
 form { display: grid; gap: .9rem; margin: 1.25rem 0; max-width: 48rem; }
 label { display: grid; gap: .35rem; font-weight: 600; font-size: .94rem; }
 label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: .5rem; }

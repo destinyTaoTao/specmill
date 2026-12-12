@@ -9,6 +9,32 @@ const coverage: CoverageSnapshot = {
   } }],
 };
 describe('field comparison without adopting a suggestion', () => {
+  it('distinguishes ineffective checks from partial checks without upgrading or adopting them', () => {
+    for (const issue of ['self_comparison', 'fixture_only', 'presence_only', 'truthiness_only'] as const) {
+      const snapshot = { ...coverage, tests: [{ ...coverage.tests[0], inventory: { line: 4, complete: true,
+        fields: [{ field: 'role', status: 'unknown' as const, issue, line: 11 }] } }] };
+      const field = compareField(snapshot, 'quote', 'role');
+      expect(field).toMatchObject({ status: issue === 'self_comparison' || issue === 'fixture_only' ? 'missing' : 'unknown',
+        issue, line: 11, suggestion: { example: 'expect(actual.role).toEqual(expected_role)' } });
+      expect(field.reason).toContain(field.status === 'missing' ? '无效' : '仅');
+      expect(compareField({ ...snapshot, passed: false }, 'quote', 'role').suggestion).toBeUndefined();
+    }
+  });
+  it('suggests a field-specific independent check only for a located gap in the mapped passing test', () => {
+    const role = compareField(coverage, 'quote', 'role');
+    expect(role).toMatchObject({ status: 'missing', file: 'quote.test.ts', line: 7, suggestion: {
+      expectedSource: expect.stringContaining('角色'), example: 'expect(actual.role).toEqual(expected_role)',
+    } });
+    const python = { ...coverage, framework: 'junit' as const, tests: [{ ...coverage.tests[0], file: 'test_quotes.py' }] };
+    expect(compareField(python, 'quote', 'occurred_at').suggestion).toMatchObject({
+      expectedSource: expect.stringContaining('时间'), example: 'self.assertEqual(actual["occurred_at"], expected_occurred_at)',
+    });
+    expect(compareField(python, 'quote', 'end_offset').suggestion?.expectedSource).toContain('独立');
+    for (const result of [compareField(coverage, 'quote', 'start'), compareField(coverage, 'quote', 'end'),
+      compareField({ ...coverage, passed: false }, 'quote', 'role'), compareField(coverage, 'other', 'role')]) {
+      expect(result.suggestion).toBeUndefined();
+    }
+  });
   it('uses only the requested test and distinguishes direct, absent, indirect and unassessed', () => {
     expect(compareField(coverage, 'quote', 'start')).toMatchObject({ status: 'covered', line: 12, file: 'quote.test.ts' });
     expect(compareField(coverage, 'quote', 'role')).toMatchObject({ status: 'missing', line: 7 });

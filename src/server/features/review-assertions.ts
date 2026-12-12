@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { assertionSpec, requestedAssertions, validChecks, type AssertionFinding, type SourceChecks } from '../../shared/assertions.js';
 import type { Report } from './test-collection.js';
+import { withTestAdvice } from '../../shared/test-advice.js';
 
 type Candidate = { executionId: string; formal: boolean; healthy: boolean; matchesBaseline: boolean; matchesTarget: boolean };
 
@@ -12,11 +13,14 @@ function sourceChecks(fingerprint: string, changeId: string, baselineId: string,
   try { command = JSON.parse(fingerprint); } catch { return checks; }
   if (!Array.isArray(command) || command[0] !== 'run' || command[1] !== changeId) return checks;
   const report = command[2]?.report as Report | undefined;
-  if (report?.baselineId !== baselineId || !Array.isArray(report.tests)) return checks;
+  if (report?.baselineId !== baselineId || !Array.isArray(report.tests) ||
+      !['vitest', 'junit'].includes(report.framework) || new Set(report.tests.map(test => test?.key)).size !== report.tests.length) return checks;
   for (const test of report.tests) {
     const source = test?.assertions;
     const expected = requested.get(test?.key);
-    if (!source || !expected || !validChecks(source.checks, expected) || typeof source.file !== 'string' ||
+    if (!source || !expected || test.result !== 'passed' || !validChecks(source.checks, expected) || typeof source.file !== 'string' ||
+        (report.framework === 'junit' && !source.file.endsWith('.py')) ||
+        (test.file !== source.file && !(report.framework === 'junit' && test.file === 'junit.xml')) ||
         !/^[^/\\:\x00-\x1f]{1,255}$/.test(source.file) || !/^[a-f0-9]{64}$/.test(source.sha256)) continue;
     checks.set(test.key, source);
   }
@@ -37,7 +41,7 @@ export function reviewAssertions(db: Database.Database, changeId: string, baseli
     const source = latest && cache.get(latest.executionId)?.get(spec.key);
     return spec.fields.map(field => {
       const check = source?.checks.find(item => item.field === field);
-      return source && check ? { key: spec.key, field, status: check.status, file: source.file, line: check.line }
+      return source && check ? withTestAdvice({ key: spec.key, field, status: check.status, issue: check.issue, file: source.file, line: check.line })
         : { key: spec.key, field, status: 'unchecked' };
     });
   };

@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import { compareField, type CoveragePreview } from '../shared/field-coverage';
 import { applyFields, suggestFields } from '../shared/field-suggestions';
 import { readJson } from './api';
+import { TestAdvice } from './TestAdvice';
 
 type Props = {
   criteria: string;
@@ -90,28 +91,31 @@ function Choices({ rows, criteria, excerpt, excerptLine, disabled, onApply }: Pr
 
   return <>
     <div className="field-options">
-      {rows.map(({ line, index, text: original, candidates }) =>
+      {rows.map(({ line, index, key: testKey, text: original, candidates }) =>
         <fieldset key={line} disabled={disabled}>
           <legend>条件 {index}</legend>
           <p>{original}</p>
           {candidates.map(({ field, reason, source, comparison }) => {
             const key = `${line}:${field}`;
             const description = `${id}-${key}`;
-            return <label key={key} data-coverage={comparison.status} data-field={field}>
-              <input type="checkbox" aria-label={`条件 ${index} · ${field}`} aria-describedby={`${description} ${description}-status`}
-                checked={checked.has(key)} onChange={event => {
-                  const next = new Set(checked);
-                  if (event.target.checked) next.add(key);
-                  else next.delete(key);
-                  setChecked(next);
-                }} />
-              <span><code>{field}</code> <small id={description}>{source === 'excerpt' ? '规格摘录' : '条件原文'} · {reason}</small>
-                <span className="field-status" id={`${description}-status`}>
-                  <strong>{statusText[comparison.status]}</strong> · {comparison.reason}
-                  {comparison.file && <> · <code>{comparison.file}{comparison.line && `:${comparison.line}`}</code></>}
+            return <Fragment key={key}>
+              <label data-coverage={comparison.status} data-field={field}>
+                <input type="checkbox" aria-label={`条件 ${index} · ${field}`} aria-describedby={`${description} ${description}-status`}
+                  checked={checked.has(key)} onChange={event => {
+                    const next = new Set(checked);
+                    if (event.target.checked) next.add(key);
+                    else next.delete(key);
+                    setChecked(next);
+                  }} />
+                <span><code>{field}</code> <small id={description}>{source === 'excerpt' ? '规格摘录' : '条件原文'} · {reason}</small>
+                  <span className="field-status" id={`${description}-status`}>
+                    <strong>{statusText[comparison.status]}</strong> · {comparison.reason}
+                    {comparison.file && <> · <code>{comparison.file}{comparison.line && `:${comparison.line}`}</code></>}
+                  </span>
                 </span>
-              </span>
-            </label>;
+              </label>
+              <TestAdvice testKey={testKey} field={field} file={comparison.file} line={comparison.line} suggestion={comparison.suggestion} />
+            </Fragment>;
           })}
         </fieldset>)}
     </div>

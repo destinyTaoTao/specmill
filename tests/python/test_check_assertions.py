@@ -10,6 +10,30 @@ CHECKER = Path(__file__).resolve().parents[2] / "python" / "check_assertions.py"
 
 
 class CheckAssertionsTest(unittest.TestCase):
+    def test_same_path_in_specialized_equality_checks_and_signed_indexes(self):
+        source = """
+            class Records:
+                def test_quote(self):
+                    self.assertAlmostEqual(hit.price, hit.price, places=2)
+                    self.assertCountEqual(hit.tags, hit.tags)
+                    self.assertSetEqual(hit.items, hit.items)
+                    self.assertDictEqual(hit.info, hit.info)
+                    self.assertEqual(hit.rows[-1].role, hit.rows[-1].role)
+                    self.assertEqual(hit.rows[-1].time, hit.rows[1].time)
+                    self.assertGreaterEqual(hit.size, hit.size)
+        """
+        case = "m.Records.test_quote"
+        fields = ["price", "tags", "items", "info", "role", "time", "size"]
+        expected = [
+            {"field": field, "line": line, **({"status": "direct"} if field == "time"
+             else {"status": "unknown", "issue": "self_comparison"})}
+            for line, field in enumerate(fields, start=3)
+        ]
+        self.assertEqual(self.check(source, (case, fields)), [expected])
+        inventory = self.inventory(source, case)[0]
+        self.assertTrue(inventory["complete"])
+        self.assertCountEqual(inventory["fields"], [*expected, {"field": "rows", "status": "unknown", "line": 7}])
+
     def check(self, source, *cases):
         return self.run_checker(source, tests=[{"id": name, "fields": fields} for name, fields in cases])
 
@@ -26,6 +50,137 @@ class CheckAssertionsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout)
+
+    def test_same_path_comparisons_need_an_independent_expectation(self):
+        source = """
+            class Rows:
+                def test_one(self):
+                    self.assertEqual(row.role, row.role)
+                    self.assertIs(rows[0]["time"], rows[0]["time"])
+                    assert row["id"] == row["id"]
+                    self.assertEqual((row.start, row.end), (row.start, other.end))
+                    self.assertTrue(row.kind == row.kind)
+                def test_other(self):
+                    self.assertEqual((hit["start"], hit["end"]), (source["start"], source["end"]))
+                    self.assertEqual(rows[0].role, rows[1].role)
+                    self.assertIs(view().id, view().id)
+                    self.assertEqual(rows[key].kind, rows[key].kind)
+                    self.assertEqual(row.time, row.time)
+                    self.assertEqual(row.time, now)
+        """
+        one, other = "m.Rows.test_one", "m.Rows.test_other"
+        checks = self.check(source, (one, ["role", "time", "id", "start", "end", "kind"]),
+                            (other, ["start", "end", "role", "id", "kind", "time"]))
+        self.assertEqual(checks, [
+            [
+                {"field": "role", "status": "unknown", "issue": "self_comparison", "line": 3},
+                {"field": "time", "status": "unknown", "issue": "self_comparison", "line": 4},
+                {"field": "id", "status": "unknown", "issue": "self_comparison", "line": 5},
+                {"field": "start", "status": "unknown", "issue": "self_comparison", "line": 6},
+                {"field": "end", "status": "direct", "line": 6},
+                {"field": "kind", "status": "unknown", "issue": "self_comparison", "line": 7},
+            ],
+            [
+                {"field": "start", "status": "direct", "line": 9},
+                {"field": "end", "status": "direct", "line": 9},
+                {"field": "role", "status": "direct", "line": 10},
+                {"field": "id", "status": "direct", "line": 11},
+                {"field": "kind", "status": "direct", "line": 12},
+                {"field": "time", "status": "direct", "line": 14},
+            ],
+        ])
+        for explicit, inventory in zip(checks, self.inventory(source, one, other)):
+            self.assertCountEqual(inventory["fields"], explicit)
+
+    def test_presence_truthiness_and_explicit_value_checks_are_distinct(self):
+        source = """
+            class Rows:
+                def test_values(self):
+                    self.assertIsNotNone(row.role)
+                    assert row["time"] is not None
+                    self.assertNotEqual(None, row.source)
+                    self.assertTrue(row.title)
+                    self.assertFalse(row.hidden)
+                    assert not row["deleted"]
+                    assert row.label
+                    self.assertIsNone(row.parent)
+                    self.assertEqual(row.pending, False)
+                    assert row.tag == None
+                    assert row.enabled is False
+                    self.assertTrue(row.start < row.end)
+                    self.assertIsNotNone(row.kind)
+                    self.assertEqual(row.kind, "user")
+                    self.assertTrue(row.kind)
+        """
+        case = "m.Rows.test_values"
+        expected = [
+            {"field": "role", "status": "unknown", "issue": "presence_only", "line": 3},
+            {"field": "time", "status": "unknown", "issue": "presence_only", "line": 4},
+            {"field": "source", "status": "unknown", "issue": "presence_only", "line": 5},
+            {"field": "title", "status": "unknown", "issue": "truthiness_only", "line": 6},
+            {"field": "hidden", "status": "unknown", "issue": "truthiness_only", "line": 7},
+            {"field": "deleted", "status": "unknown", "issue": "truthiness_only", "line": 8},
+            {"field": "label", "status": "unknown", "issue": "truthiness_only", "line": 9},
+            {"field": "parent", "status": "direct", "line": 10},
+            {"field": "pending", "status": "direct", "line": 11},
+            {"field": "tag", "status": "direct", "line": 12},
+            {"field": "enabled", "status": "direct", "line": 13},
+            {"field": "start", "status": "direct", "line": 14},
+            {"field": "end", "status": "direct", "line": 14},
+            {"field": "kind", "status": "direct", "line": 16},
+        ]
+        self.assertEqual(self.check(source, (case, [item["field"] for item in expected])), [expected])
+        self.assertCountEqual(self.inventory(source, case)[0]["fields"], expected)
+
+    def test_existence_checks_do_not_promote_literal_substrings_to_field_names(self):
+        source = """
+            class Rows:
+                def test_exists(self):
+                    assert hasattr(row, "role")
+                    self.assertIn("time", record.keys())
+                    assert "id" in record.keys()
+                    self.assertIn("label", row.text)
+                    self.assertIsNot(row.source, None)
+                    self.assertFalse(row.writer is None)
+        """
+        case = "m.Rows.test_exists"
+        self.assertEqual(self.check(source, (case, ["role", "time", "id", "label", "text", "source", "writer"])), [[
+            {"field": "role", "status": "unknown", "issue": "presence_only", "line": 3},
+            {"field": "time", "status": "unknown", "issue": "presence_only", "line": 4},
+            {"field": "id", "status": "unknown", "issue": "presence_only", "line": 5},
+            {"field": "label", "status": "missing", "line": 2},
+            {"field": "text", "status": "direct", "line": 6},
+            {"field": "source", "status": "unknown", "issue": "presence_only", "line": 7},
+            {"field": "writer", "status": "unknown", "issue": "presence_only", "line": 8},
+        ]])
+
+    def test_literal_fixture_only_when_the_field_is_compared_to_its_own_preset(self):
+        source = """
+            class Rows:
+                def test_literal(self):
+                    self.assertEqual({"role": "author"}["role"], "author")
+                    assert False == {"hidden": False}["hidden"]
+                    sample = {"start": 2, "end": 4}
+                    self.assertEqual(sample["start"], 2)
+                    self.assertEqual(hit["end"], sample["end"])
+                    self.assertEqual({"flag": None}, {"flag": None})
+                    self.assertEqual({"score": fetch()}["score"], 1)
+                    row = {"name": "base"}
+                    row["name"] = load()
+                    self.assertEqual(row["name"], "base")
+        """
+        case = "m.Rows.test_literal"
+        expected = [
+            {"field": "role", "status": "unknown", "issue": "fixture_only", "line": 3},
+            {"field": "hidden", "status": "unknown", "issue": "fixture_only", "line": 4},
+            {"field": "start", "status": "unknown", "issue": "fixture_only", "line": 6},
+            {"field": "end", "status": "direct", "line": 7},
+            {"field": "flag", "status": "unknown", "issue": "fixture_only", "line": 8},
+            {"field": "score", "status": "unknown", "line": 9},
+            {"field": "name", "status": "direct", "line": 12},
+        ]
+        self.assertEqual(self.check(source, (case, [item["field"] for item in expected])), [expected])
+        self.assertCountEqual(self.inventory(source, case)[0]["fields"], expected)
 
     def test_inventory_preserves_case_order_and_only_lists_identifier_findings(self):
         source = """
@@ -61,7 +216,7 @@ class CheckAssertionsTest(unittest.TestCase):
             class Rows:
                 def test_read(self):
                     assert row[key]
-                    assert row.role
+                    assert row.role == "author"
                 def test_conflict(self): assert row.role
                 def test_conflict(self): pass
         """
@@ -83,7 +238,7 @@ class CheckAssertionsTest(unittest.TestCase):
         [full] = self.inventory(source, case)
         self.assertTrue(full["complete"])
         self.assertEqual(len(full["fields"]), 128)
-        [partial] = self.inventory(source + "        assert row.role\n", case)
+        [partial] = self.inventory(source + "        assert row.role == 'author'\n", case)
         self.assertFalse(partial["complete"])
         self.assertEqual(len(partial["fields"]), 128)
         self.assertEqual(partial["fields"][0], {"field": "role", "status": "direct", "line": 131})
@@ -141,9 +296,9 @@ class CheckAssertionsTest(unittest.TestCase):
             [
                 {"field": "start", "status": "direct", "line": 9},
                 {"field": "end", "status": "direct", "line": 9},
-                {"field": "active", "status": "direct", "line": 12},
+                {"field": "active", "status": "unknown", "issue": "truthiness_only", "line": 12},
                 {"field": "lang", "status": "direct", "line": 13},
-                {"field": "source", "status": "direct", "line": 14},
+                {"field": "source", "status": "unknown", "issue": "presence_only", "line": 14},
                 {"field": "hidden", "status": "missing", "line": 8},
             ],
         ])
@@ -205,11 +360,11 @@ class CheckAssertionsTest(unittest.TestCase):
                 {"field": "state", "status": "missing", "line": 2},
                 {"field": "name", "status": "missing", "line": 2},
                 {"field": "label", "status": "missing", "line": 2},
-                {"field": "slug", "status": "direct", "line": 17},
+                {"field": "slug", "status": "unknown", "issue": "truthiness_only", "line": 17},
             ],
             [
                 {"field": "unknown_key", "status": "unknown", "line": 19},
-                {"field": "slug", "status": "direct", "line": 20},
+                {"field": "slug", "status": "unknown", "issue": "truthiness_only", "line": 20},
             ],
         ])
 
@@ -237,7 +392,7 @@ class CheckAssertionsTest(unittest.TestCase):
              ("m.Rebind.test_override", ["role"])), [
             [{"field": "role", "status": "missing", "line": 2}],
             [
-                {"field": "role", "status": "unknown", "line": 6},
+                {"field": "role", "status": "unknown", "issue": "fixture_only", "line": 6},
                 {"field": "name", "status": "unknown", "line": 7},
                 {"field": "id", "status": "unknown", "line": 8},
             ],

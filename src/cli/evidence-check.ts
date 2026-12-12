@@ -1,6 +1,7 @@
 import { gapActions, type ReviewGap } from '../shared/review-gate.js';
 import { linkedTests } from '../shared/test-links.js';
-import { assertionSpec, type AssertionFinding } from '../shared/assertions.js';
+import { assertionIssueText, assertionSpec, validIssue, type AssertionFinding } from '../shared/assertions.js';
+import { renderTestSuggestion, withTestAdvice } from '../shared/test-advice.js';
 
 type Run = { executionId: string; baselineId: string; claimedCommit: string; claimedClean: boolean; result: string };
 const statuses = ['passed', 'failed', 'skipped', 'missing', 'inconclusive'] as const;
@@ -68,11 +69,11 @@ export function summarizeCheck(run: Run, outcomes: unknown[], review: Record<str
       for (const [n, field] of spec.fields.entries()) {
         const item = findings[n];
         if (item && (item.key !== spec.key || item.field !== field ||
-            !['direct', 'missing', 'unknown', 'unchecked'].includes(id(item.status)) ||
+            !['direct', 'missing', 'unknown', 'unchecked'].includes(id(item.status)) || !validIssue(item) ||
             (item.file !== undefined && !/^[^/\\:\x00-\x1f]{1,255}$/.test(id(item.file))) ||
             (item.line !== undefined && (!Number.isSafeInteger(item.line) || Number(item.line) < 1)))) invalid();
-        assertions.push({ index: i + 1, key: spec.key, field, status: (item?.status ?? 'unchecked') as AssertionFinding['status'],
-          file: item?.file as string | undefined, line: item?.line as number | undefined });
+        assertions.push({ index: i + 1, ...withTestAdvice({ key: spec.key, field, status: (item?.status ?? 'unchecked') as AssertionFinding['status'],
+          issue: item?.issue as AssertionFinding['issue'], file: item?.file as string | undefined, line: item?.line as number | undefined }) });
       }
     }
     const evidence = rows(criterion.evidence);
@@ -116,8 +117,9 @@ export function renderCheck(summary: ReturnType<typeof summarizeCheck>, warning?
     '当前基线 ' + summary.activeBaselineId + (summary.baselineMatches ? '' : ' · 采集基线已变化，旧报告不能证明当前条件'),
     '本次匹配当前版本的正式通过证据 ' + summary.currentPasses + ' 项 · 未处置失败 ' + summary.blockingFailures + ' 项',
     ...(summary.assertions.length ? ['当前目标最近合格证据的字段核对（仅提示，不替代验收）',
-      ...summary.assertions.map(item => '  ' + item.index + '. [' + item.key + '] ' + item.field + ' · ' + advice[item.status] +
-        (item.file ? ' · ' + item.file + (item.line ? ':' + item.line : '') : ''))] : []),
+      ...summary.assertions.map(item => '  ' + item.index + '. [' + item.key + '] ' + item.field + ' · ' +
+        (item.issue ? assertionIssueText(item.issue) : advice[item.status]) +
+        (item.file ? ' · ' + item.file + (item.line ? ':' + item.line : '') : '') + renderTestSuggestion(item.suggestion))] : []),
     '当前验收缺口 ' + gapCount + ' 项',
     ...summary.gaps.map(gap => '  ' + gap.index + '. ' + gap.text.replace(/\s+/g, ' ') +
       (gap.reportResult ? ' · 本次' + labels[gap.reportResult] : '') +

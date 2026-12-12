@@ -1,11 +1,12 @@
 import type TS from 'typescript';
-import { fieldPattern, type FieldCheck } from '../shared/assertions.js';
+import { fieldPattern, type AssertionIssue, type FieldCheck } from '../shared/assertions.js';
 import type { AssertionInventory } from '../shared/field-coverage.js';
 
 type TestLocation = { title: string; ancestors?: string[] };
 type Requested = TestLocation & { fields: string[] };
 type Definition = { ancestors: string[]; line: number; body?: TS.ConciseBody };
-type Scan = { line: number; direct: Map<string, number>; incomplete: boolean };
+type CheckedField = AssertionInventory['fields'][number];
+type Scan = { line: number; checks: Map<string, CheckedField>; incomplete: boolean };
 
 const unary = new Set(['toBeNull', 'toBeTruthy', 'toBeFalsy', 'toBeDefined', 'toBeUndefined', 'toBeNaN']);
 const equality = new Set(['toEqual', 'toStrictEqual', 'toMatchObject']);
@@ -32,36 +33,114 @@ function shadowsVitest(ts: typeof TS, statements: readonly TS.Statement[]) {
   });
 }
 
+function unwrap(ts: typeof TS, value: TS.Expression) {
+  while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isNonNullExpression(value) ||
+    ts.isTypeAssertionExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+  return value;
+}
+
+// Keep segments separate: obj['a.b'] is different from obj.a.b. Never equate two calls, aliases or dynamic keys.
+function reference(ts: typeof TS, expression: TS.Expression) {
+  let base = unwrap(ts, expression);
+  const leaf = base;
+  const parts: string[] = [];
+  let stable = true;
+  let field: string | undefined;
+  while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) {
+    const name = ts.isPropertyAccessExpression(base) ? base.name.text :
+      ts.isStringLiteralLike(base.argumentExpression) ? base.argumentExpression.text : undefined;
+    if (name !== undefined) {
+      if (base === leaf) field = name;
+      parts.push(name);
+    } else if (ts.isElementAccessExpression(base) && ts.isNumericLiteral(base.argumentExpression)) parts.push(base.argumentExpression.text);
+    else stable = false;
+    base = unwrap(ts, base.expression);
+  }
+  const path = stable && ts.isIdentifier(base) ? [base.text, ...parts.reverse()] : undefined;
+  return { base, field, path };
+}
+
+function literalData(ts: typeof TS, value: TS.Expression): boolean {
+  const node = unwrap(ts, value);
+  if (ts.isObjectLiteralExpression(node)) return node.properties.every(property => ts.isPropertyAssignment(property) &&
+    !ts.isComputedPropertyName(property.name) && literalData(ts, property.initializer));
+  if (ts.isArrayLiteralExpression(node)) return node.elements.every(item => literalData(ts, item));
+  if (ts.isPrefixUnaryExpression(node)) return (node.operator === ts.SyntaxKind.MinusToken ||
+    node.operator === ts.SyntaxKind.PlusToken) && (ts.isNumericLiteral(node.operand) || ts.isBigIntLiteral(node.operand));
+  return ts.isStringLiteralLike(node) || ts.isNumericLiteral(node) || ts.isBigIntLiteral(node) ||
+    node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
+}
+
+function fixtureName(ts: typeof TS, statement: TS.VariableStatement) {
+  const list = statement.declarationList;
+  if (!(list.flags & ts.NodeFlags.Const) || list.declarations.length !== 1) return;
+  const [declaration] = list.declarations;
+  if (!ts.isIdentifier(declaration.name) || !declaration.initializer) return;
+  const value = unwrap(ts, declaration.initializer);
+  if ((ts.isObjectLiteralExpression(value) || ts.isArrayLiteralExpression(value)) && literalData(ts, value)) {
+    return declaration.name.text;
+  }
+}
+
 // Only trust a called matcher and its actual value. Its message and expected values can mention unrelated fields.
-function assertedFields(ts: typeof TS, call: TS.CallExpression): string[] | undefined {
+function assertedFields(ts: typeof TS, call: TS.CallExpression, fixtures: Set<string>): { field: string; issue?: AssertionIssue }[] | undefined {
   if (!ts.isPropertyAccessExpression(call.expression) || call.flags & ts.NodeFlags.OptionalChain) return;
   const matcher = call.expression.name.text;
   const [expected] = call.arguments;
   if (!(unary.has(matcher) || (binary.has(matcher) && expected && !ts.isSpreadElement(expected)))) return;
   let check = call.expression.expression;
+  let negated = false;
+  let asyncValue = false;
   while (ts.isPropertyAccessExpression(check) && ['not', 'resolves', 'rejects'].includes(check.name.text)) {
+    if (check.name.text === 'not') negated = true;
+    else asyncValue = true;
     check = check.expression;
   }
   if (!ts.isCallExpression(check) || !ts.isIdentifier(check.expression) || check.expression.text !== 'expect') return;
   const [actual] = check.arguments;
   if (!actual || ts.isSpreadElement(actual)) return;
-  let base = actual;
-  while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base) || ts.isParenthesizedExpression(base)) {
-    base = base.expression;
+  const { base, field, path } = reference(ts, actual);
+  const literal = ts.isObjectLiteralExpression(base) || ts.isArrayLiteralExpression(base);
+  if (literal && !literalData(ts, base)) return;
+  const fixture = (literal || (path && fixtures.has(path[0]))) &&
+    (check.arguments.length === 1 || (check.arguments.length === 2 && ts.isStringLiteralLike(check.arguments[1]))) &&
+    call.arguments.every(arg => literalData(ts, arg));
+  if (literal && !fixture) return;
+  const compare = matcher === 'toBe' || equality.has(matcher);
+  const hasProperty = matcher === 'toHaveProperty';
+  function issue(value?: TS.Expression, property?: string): AssertionIssue | undefined {
+    if (fixture) return 'fixture_only';
+    if (matcher === 'toBeTruthy' || matcher === 'toBeFalsy') return 'truthiness_only';
+    if (negated) {
+      if (value) value = unwrap(ts, value);
+      if (matcher === 'toBeNull' || matcher === 'toBeUndefined' || (compare && value &&
+        (value.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(value) && value.text === 'undefined')))) return 'presence_only';
+      return;
+    }
+    if (matcher === 'toBeDefined' || (hasProperty && !value)) return 'presence_only';
+    const reflexive = compare || hasProperty || matcher === 'toBeCloseTo' ||
+      matcher === 'toBeGreaterThanOrEqual' || matcher === 'toBeLessThanOrEqual';
+    if (!path || !value || asyncValue || !reflexive) return;
+    const other = reference(ts, value).path;
+    if (other && other.length === path.length + Number(property !== undefined) &&
+        (property === undefined || property === other.at(-1)) && path.every((part, i) => other[i] === part)) return 'self_comparison';
   }
-  if (ts.isObjectLiteralExpression(base)) return;
-  const keys: string[] = [];
-  if (ts.isPropertyAccessExpression(actual)) keys.push(actual.name.text);
-  if (ts.isElementAccessExpression(actual) && ts.isStringLiteralLike(actual.argumentExpression)) {
-    keys.push(actual.argumentExpression.text);
-  }
-  if (matcher === 'toHaveProperty') return ts.isStringLiteralLike(expected) ? [...keys, expected.text] : undefined;
-  if (equality.has(matcher) && ts.isObjectLiteralExpression(expected)) {
+  const keys: { field: string; issue?: AssertionIssue }[] = [];
+  if (hasProperty) {
+    const value = call.arguments[1];
+    if (!ts.isStringLiteralLike(expected) || (value && ts.isSpreadElement(value))) return;
+    keys.push({ field: expected.text, issue: issue(value, expected.text) });
+  } else if (equality.has(matcher) && ts.isObjectLiteralExpression(expected)) {
     for (const property of expected.properties) {
       if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) return;
       if (!ts.isIdentifier(property.name) && !ts.isStringLiteralLike(property.name)) return;
-      keys.push(property.name.text);
+      const name = property.name.text;
+      keys.push({ field: name, issue: issue(ts.isPropertyAssignment(property) ? property.initializer : property.name, name) });
     }
+  }
+  if (field !== undefined) {
+    const reason = keys.length ? (keys.every(key => key.issue) ? keys[0].issue : undefined) : issue(expected);
+    keys.unshift({ field, issue: reason });
   }
   return keys.length ? keys : undefined;
 }
@@ -98,8 +177,9 @@ function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Sca
   }
 
   function scan(body: TS.ConciseBody) {
-    const direct = new Map<string, number>();
-    if (ts.isBlock(body) && shadowsVitest(ts, body.statements)) return { direct, incomplete: true };
+    const checks = new Map<string, CheckedField>();
+    const fixtures = new Set<string>();
+    if (ts.isBlock(body) && shadowsVitest(ts, body.statements)) return { checks, incomplete: true };
     let incomplete = false;
     const statements = ts.isBlock(body) ? body.statements : [body];
     for (const statement of statements) {
@@ -110,19 +190,30 @@ function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Sca
       let call = ts.isExpressionStatement(statement) ? statement.expression : statement;
       if (ts.isAwaitExpression(call)) call = call.expression;
       if (ts.isEmptyStatement(call)) continue;
+      // Keep only consecutive constant records and literal assertions. A call, alias or mutation may change them.
       if (ts.isVariableStatement(call) || ts.isPropertyAccessExpression(call) || ts.isElementAccessExpression(call)) {
+        const fixture = ts.isVariableStatement(call) && fixtureName(ts, call);
+        if (fixture) fixtures.add(fixture);
+        else fixtures.clear();
         incomplete ||= containsExpect(call);
         continue;
       }
-      const keys = ts.isCallExpression(call) && assertedFields(ts, call);
+      const keys = ts.isCallExpression(call) && assertedFields(ts, call, fixtures);
+      if (!keys || keys.some(key => key.issue !== 'fixture_only')) fixtures.clear();
       if (keys) {
-        for (const key of keys) if (!direct.has(key)) direct.set(key, line(call));
+        const at = line(call);
+        for (const { field, issue } of keys) {
+          const previous = checks.get(field);
+          if (!previous || (previous.issue && !issue)) checks.set(field, issue
+            ? { field, status: 'unknown', issue, line: at }
+            : { field, status: 'direct', line: at });
+        }
       } else {
         // An opaque helper or conditional can check any field. Keep known direct checks but defer the rest.
         incomplete = true;
       }
     }
-    return { direct, incomplete };
+    return { checks, incomplete };
   }
 
   // The parser can recover plausible-looking calls even from a truncated test.
@@ -155,9 +246,8 @@ export function inspectVitest(ts: typeof TS, source: string, tests: Requested[])
   return scanVitest(ts, source, tests).map((test, index) => {
     const { fields } = tests[index];
     if (!test) return fields.map(field => ({ field, status: 'unknown' }));
-    return fields.map(field => test.direct.has(field)
-      ? { field, status: 'direct', line: test.direct.get(field) }
-      : { field, status: test.incomplete ? 'unknown' : 'missing', line: test.line });
+    return fields.map(field => test.checks.get(field) ??
+      { field, status: test.incomplete ? 'unknown' : 'missing', line: test.line });
   });
 }
 
@@ -166,11 +256,13 @@ export function inventoryVitest(ts: typeof TS, source: string, tests: TestLocati
   return scanVitest(ts, source, tests).map(test => {
     if (!test) return { complete: false, fields: [] };
     const fields: AssertionInventory['fields'] = [];
-    for (const [field, line] of test.direct) {
-      if (fieldName.test(field)) fields.push({ field, status: 'direct', line });
-      if (fields.length === 128) break;
+    for (const status of ['direct', 'unknown']) {
+      for (const check of test.checks.values()) {
+        if (fields.length === 128) break;
+        if (check.status === status && fieldName.test(check.field)) fields.push(check);
+      }
     }
     // Indirect assertions can refer to any field. Only a complete inventory proves absence.
-    return { line: test.line, complete: !test.incomplete && fields.length === test.direct.size, fields };
+    return { line: test.line, complete: !test.incomplete && fields.length === test.checks.size, fields };
   });
 }

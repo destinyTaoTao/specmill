@@ -1,6 +1,9 @@
-import type { AssertionFinding } from '../shared/assertions';
+import { Fragment } from 'react';
+import { assertionIssueText, type AssertionFinding } from '../shared/assertions';
 import type { ReviewGate } from '../shared/review-gate';
+import { withTestAdvice } from '../shared/test-advice';
 import { linkedTests } from '../shared/test-links';
+import { TestAdvice } from './TestAdvice';
 
 type Criterion = {
   criterionId: string;
@@ -40,20 +43,28 @@ function requirement(text: string) {
 
 export function AssertionList({ findings, compact = false }: { findings?: AssertionFinding[]; compact?: boolean }) {
   if (!findings?.length) return null;
-  const rows = new Map<string, AssertionFinding>();
+  const rows = new Map<string, AssertionFinding[]>();
   for (const item of findings) {
-    const group = [item.key, item.file, item.line, item.status].join(':');
-    const previous = rows.get(group);
-    rows.set(group, previous ? { ...item, field: previous.field + '、' + item.field } : item);
+    const group = [item.key, item.file, item.line, item.status, item.issue].join(':');
+    const groupItems = rows.get(group) ?? [];
+    groupItems.push(item);
+    rows.set(group, groupItems);
   }
   return <div className="review-assertions">
     {!compact && <p>当前提交最近的合格通过证据 · 仅提示字段覆盖</p>}
-    {[...rows.values()].map(({ key, field, status, file, line }) =>
-    <p key={`${key}:${field}`} className={status === 'direct' ? undefined : 'review-hint'}>
-      <code>{field}</code> · {assertionStatus[status]}{!compact && <> · <code>{key}</code></>}
-      {file && <> · <code>{file}{line && `:${line}`}</code></>}
-    </p>
-  )}</div>;
+    {[...rows].map(([group, items]) => {
+      const { key, status, file, line, issue } = items[0];
+      return <Fragment key={group}>
+        <p className={status === 'direct' ? undefined : 'review-hint'}>
+          <code>{items.map(item => item.field).join('、')}</code> · {issue ? assertionIssueText(issue) : assertionStatus[status]}
+          {!compact && <> · <code>{key}</code></>}
+          {file && <> · <code>{file}{line && `:${line}`}</code></>}
+        </p>
+        {items.map(item => <TestAdvice key={item.field} testKey={key} field={item.field} file={file} line={line}
+          suggestion={item.suggestion ?? withTestAdvice(item).suggestion} />)}
+      </Fragment>;
+    })}
+  </div>;
 }
 
 type Props = {

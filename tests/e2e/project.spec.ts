@@ -642,7 +642,7 @@ test('[fields.compare] compares a draft against tested sources without adopting 
   try {
     await git('init', '-q');
     const file = '引文 fields.test.ts';
-    await writeFile(join(repo, file), "it('[quote] quote', () => {\n  expect(value.start).toBe('never-upload-this');\n});\nit('[other] other', () => expect(value.end).toBe(9));");
+    await writeFile(join(repo, file), "it('[quote] quote', () => {\n  expect(value.start).toBe('never-upload-this');\n  expect(value.role).toBe(value.role);\n  expect(value.occurred_at).toBeDefined();\n});\nit('[other] other', () => expect(value.end).toBe(9));");
     await writeFile(join(repo, 'spec.md'), '引文保留起止位置');
     await git('add', '.');
     await git('commit', '-qm', 'first');
@@ -661,7 +661,7 @@ test('[fields.compare] compares a draft against tested sources without adopting 
     await page.getByRole('button', { name: '登记工作区' }).click();
     expect((await bound).ok()).toBe(true);
     const draft = page.getByRole('form', { name: '新建变更' });
-    const criterion = '[test:quote] 引文起止位置';
+    const criterion = '[test:quote] 引文起止位置、角色和发生时间';
     await draft.getByLabel('变更标题').fill('引文核对');
     await draft.getByLabel('验收条件（每行一项）').fill(criterion);
     await draft.getByRole('button', { name: '创建变更' }).click();
@@ -687,7 +687,10 @@ test('[fields.compare] compares a draft against tested sources without adopting 
     await expect(compare('false')).rejects.toMatchObject({ stderr: expect.stringContaining('INVALID_TEST_SOURCE') });
     expect((await get(ref + '/field-coverage')).status).toBe('absent');
     const result = JSON.parse((await compare()).stdout);
-    expect(result.fields.map((item: { status: string }) => item.status)).toEqual(['covered', 'missing']);
+    expect(result.fields.map((item: { status: string }) => item.status)).toEqual(['covered', 'missing', 'missing', 'unknown']);
+    expect(result.fields[1].suggestion.example).toBe('expect(actual.end).toEqual(expected_end)');
+    expect(result.fields[2].issue).toBe('self_comparison');
+    expect(result.fields[3].issue).toBe('presence_only');
     const snapshot = await get(ref + '/field-coverage');
     expect(snapshot).toMatchObject({ status: 'ready', coverage: { commit: head, changeId: change, version: original.version } });
     expect(JSON.stringify(snapshot)).not.toContain('never-upload-this');
@@ -702,6 +705,13 @@ test('[fields.compare] compares a draft against tested sources without adopting 
     await expect(region.locator('[data-field="start"][data-coverage="covered"]')).toContainText('已覆盖');
     await expect(region.locator('[data-field="end"][data-coverage="missing"]')).toContainText('需补测');
     await expect(region).toContainText('引文 fields.test.ts:2');
+    await expect(region.locator('[data-field="role"][data-coverage="missing"]')).toContainText('自身比较');
+    await expect(region.locator('[data-field="occurred_at"][data-coverage="unknown"]')).toContainText('仅检查存在性');
+    await expect(region.locator('summary')).toHaveCount(3);
+    await region.getByText('补测建议 · end', { exact: true }).click();
+    await expect(region.getByText('expect(actual.end).toEqual(expected_end)', { exact: true })).toBeVisible();
+    await expect(region).toContainText('按规格的开闭边界');
+    await expect(region.getByRole('button', { name: '确认加入草案' })).toBeDisabled();
     await expect(region.locator('input:checked')).toHaveCount(0);
     await page.getByRole('button', { name: '编辑 引文核对' }).click();
     await expect(region.locator('[data-field="end"][data-coverage="missing"]')).toBeVisible();
@@ -711,12 +721,13 @@ test('[fields.compare] compares a draft against tested sources without adopting 
     const refresh = region.getByRole('button', { name: '刷新覆盖' });
     await refresh.click();
     await expect(region).toContainText('跳过');
+    await expect(region.locator('summary')).toHaveCount(0);
     await expect(region.locator('input:checked')).toHaveCount(0);
     await expect(region.locator('[data-coverage="covered"]')).toHaveCount(0);
     await writeReport('passed');
     const failed = JSON.parse((await compare('true', '1')).stdout);
     expect(failed.passed).toBe(false);
-    expect(failed.fields.map((item: { status: string }) => item.status)).toEqual(['unchecked', 'unchecked']);
+    expect(failed.fields.map((item: { status: string }) => item.status)).toEqual(Array(4).fill('unchecked'));
     await refresh.click();
     await expect(region).toContainText('整次测试未通过');
     await expect(region.locator('[data-coverage="covered"]')).toHaveCount(0);
@@ -725,7 +736,8 @@ test('[fields.compare] compares a draft against tested sources without adopting 
     await expect(region.locator('[data-field="start"][data-coverage="covered"]')).toBeVisible();
     await git('commit', '--allow-empty', '-qm', 'new HEAD');
     await refresh.click();
-    await expect(region.locator('[data-coverage="unchecked"]')).toHaveCount(2);
+    await expect(region.locator('[data-coverage="unchecked"]')).toHaveCount(4);
+    await expect(region.locator('summary')).toHaveCount(0);
     expect((await get(ref + '/field-coverage')).status).toBe('stale');
     await expect(compare()).rejects.toMatchObject({ stderr: expect.stringContaining('COVERAGE_STALE') });
     expect(await get(ref)).toEqual(original);

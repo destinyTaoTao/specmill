@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
-import { fieldPattern } from '../../shared/assertions.js';
+import { assertionIssues, fieldPattern, validIssue } from '../../shared/assertions.js';
 import type { CoveragePreview, CoverageSnapshot } from '../../shared/field-coverage.js';
 import { linkedTests, testKeyPattern } from '../../shared/test-links.js';
 import { gitHead, identifyWorkspace, pathKey } from '../workspace/git.js';
@@ -17,6 +17,7 @@ const inventory = {
     fields: { type: 'array', maxItems: 128, items: {
       type: 'object', additionalProperties: false, required: ['field', 'status', 'line'], properties: {
         field: { type: 'string', pattern: fieldPattern }, status: { type: 'string', enum: ['direct', 'unknown'] }, line,
+        issue: { type: 'string', enum: assertionIssues },
       },
     } },
   },
@@ -48,7 +49,7 @@ function validTests(snapshot: CoverageSnapshot, criteria: string[]) {
     if (!file || !sha256 || !filename.test(file)) return false;
     const { line, complete, fields } = inventory;
     if (!line) return !complete && !fields.length;
-    return fields.every(item => item.line >= line) && new Set(fields.map(item => item.field)).size === fields.length;
+    return fields.every(item => item.line >= line && validIssue(item)) && new Set(fields.map(item => item.field)).size === fields.length;
   });
 }
 

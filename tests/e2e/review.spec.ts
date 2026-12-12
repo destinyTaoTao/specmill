@@ -5,19 +5,25 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildApp } from '../../src/server/app.js';
+import { assertionIssueText } from '../../src/shared/assertions.js';
+import { suggestTest } from '../../src/shared/test-advice.js';
 import Database from 'better-sqlite3';
 import { rm } from './cleanup.js';
 
 // 只补充一次只读报告，验收门禁和预览仍来自隔离服务。
-async function showAssertionFindings(page: Page) {
+async function showAssertionFindings(page: Page, includeIssues = false) {
   await page.route('**/review', async route => {
     const response = await route.fetch();
     const data = await response.json();
     data.criteria[0].assertions = [
-      { key: 'excerpt', field: 'role', status: 'missing', file: 'tests/test_excerpt.py', line: 21 },
+      { key: 'excerpt', field: 'role', status: 'missing', file: 'tests/test_excerpt.py', line: 21, suggestion: suggestTest('role', 'test_excerpt.py') },
       { key: 'excerpt', field: 'occurred_at', status: 'unknown', file: 'tests/test_excerpt.py', line: 26 },
       { key: 'excerpt', field: 'source', status: 'unchecked' },
       { key: 'excerpt', field: 'content', status: 'direct', file: 'tests/test_excerpt.py', line: 23 },
+      ...(includeIssues ? [
+        { key: 'excerpt', field: 'start', status: 'unknown', issue: 'self_comparison', file: 'tests/test_excerpt.py', line: 26, suggestion: suggestTest('start', 'test_excerpt.py') },
+        { key: 'excerpt', field: 'end', status: 'unknown', issue: 'presence_only', file: 'tests/test_excerpt.py', line: 26, suggestion: suggestTest('end', 'test_excerpt.py') },
+      ] : []),
     ];
     await route.fulfill({ response, json: data });
   }, { times: 1 });
@@ -394,6 +400,15 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await expect(overview).toContainText('source · 未检查');
     await expect(overview).toContainText('content · 已发现直接断言');
     await expect(overview).toContainText('tests/test_excerpt.py:23');
+    const advice = overview.locator('details').filter({ has: page.locator('summary', { hasText: /^补测建议 · role$/ }) });
+    await expect(overview.locator('summary').filter({ hasText: /^补测建议/ })).toHaveCount(1);
+    await advice.locator('summary').click();
+    await expect(advice).toContainText('excerpt · tests/test_excerpt.py:21');
+    await expect(advice).toContainText('两个角色不同的样本');
+    await expect(advice).toContainText('占位符');
+    await expect(advice.getByText('self.assertEqual(actual["role"], expected_role)', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('选择证据').first()).toHaveValue('');
+    await expect(page.getByRole('button', { name: '生成确认预览' })).toBeDisabled();
     await overview.getByRole('button', { name: '核对条件 1 的断言' }).click();
     await expect(page.getByLabel('选择证据').first()).toBeFocused();
     await expect(page.getByLabel('选择证据').first()).toHaveValue('');
@@ -617,7 +632,15 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await expect(overview).toContainText('可以生成确认预览');
     await overview.getByRole('button', { name: '前往预览入口' }).click();
     await expect(previewButton).toBeFocused();
-    await showAssertionFindings(page);
+    await showAssertionFindings(page, true);
+    // 同一位置有自身比较、仅非空和无法判断三种发现，原因和补测建议需逐项保留。
+    await expect(overview).toContainText('start · ' + assertionIssueText('self_comparison'));
+    await expect(overview).toContainText('end · ' + assertionIssueText('presence_only'));
+    await expect(overview).toContainText('occurred_at · 无法判断');
+    await expect(overview.locator('summary').filter({ hasText: /^补测建议/ })).toHaveCount(3);
+    await overview.locator('summary').filter({ hasText: /^补测建议 · end$/ }).click();
+    await expect(overview.getByText('self.assertEqual(actual["end"], expected_end)', { exact: true })).toBeVisible();
+    await expect(previewButton).toBeEnabled();
     await expect(overview).toContainText('建议先核对字段断言');
     await expect(rows).toHaveCount(0);
     await overview.getByRole('button', { name: '核对条件 1 的断言' }).click();
@@ -639,6 +662,8 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await overview.getByRole('button', { name: '查看本次预览' }).click();
     await expect(preview).toBeFocused();
     await expect(preview).toContainText('role · 未发现直接断言');
+    await expect(preview).toContainText('start · ' + assertionIssueText('self_comparison'));
+    await expect(preview).toContainText('end · ' + assertionIssueText('presence_only'));
     await expect(page.getByText(/仍需生成预览并完成最终验收/)).toHaveCount(0);
     await expect(preview.getByRole('button', { name: /完成最终验收/ })).toBeEnabled();
     await expect(preview.getByRole('button', { name: '仅确认所选条件' })).toBeDisabled();

@@ -1,5 +1,5 @@
 import { linkedTests, testKeyPattern } from '../../shared/test-links.js';
-import { fieldPattern, requestedAssertions, validChecks, type SourceChecks } from '../../shared/assertions.js';
+import { assertionIssues, fieldPattern, requestedAssertions, validChecks, type SourceChecks } from '../../shared/assertions.js';
 
 type Test = { key: string; file: string; result: 'passed' | 'failed' | 'skipped'; assertions?: SourceChecks };
 export type Report = {
@@ -28,6 +28,7 @@ export const reportSchema = {
             type: 'object', additionalProperties: false, required: ['field', 'status'], properties: {
               field: { type: 'string', pattern: fieldPattern },
               status: { type: 'string', enum: ['direct', 'missing', 'unknown'] },
+              issue: { type: 'string', enum: assertionIssues },
               line: { type: 'integer', minimum: 1, maximum: 1048576 },
             },
           } },

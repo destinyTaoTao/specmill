@@ -103,6 +103,17 @@ async function setup() {
 }
 
 describe('draft field coverage API', () => {
+  it('accepts specific warnings only on located uncertain checks and derives suggestions outside the cache', async () => {
+    const { coverage, publish, read } = await setup();
+    const row = coverage.tests[0];
+    const inventory = row.inventory!;
+    const field = { ...inventory.fields[0], status: 'unknown' as const, issue: 'self_comparison' as const };
+    const snapshot = { ...coverage, tests: [{ ...row, inventory: { ...inventory, fields: [field] } }] };
+    expect((await publish(snapshot)).statusCode).toBe(200);
+    const bad = { ...field, status: 'direct' as const };
+    expect((await publish({ ...coverage, tests: [{ ...row, inventory: { ...inventory, fields: [bad] } }] })).statusCode).toBe(422);
+    expect(await read()).toEqual({ status: 'ready', coverage: snapshot });
+  });
   it('requires an agent and a live writer grant for the exact change', async () => {
     const { owner, grant, coverage, read, publish, create, write } = await setup();
     const other = await create('other');
