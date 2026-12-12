@@ -37,7 +37,7 @@ npm run cli -- project list --json
 
 ## 从规格到验收
 
-在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把当前必要源码复制到独立临时 Git 仓库，建立样本提交，冻结六项条件，运行 Vitest 与 Playwright 并用编译后的 CLI 采集两份报告。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
+在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结八项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
 
 ### 在自己的项目中关联测试
 
@@ -46,13 +46,29 @@ npm run cli -- project list --json
 3. 在已授权的写会话中，运行项目现有测试，输出 Vitest 或 Playwright 的原生 JSON 报告。测试前记录基线、完整提交和 Git 状态，测试后复核版本与干净状态。以下示例使用 PowerShell，变量由调用方提供，`$exitCode` 为测试结束后立即保存的 `$LASTEXITCODE`，`$clean` 为 `true` 或 `false` 的小写字符串。
 
 ```powershell
-specmill-cli evidence collect --change $change --workspace $workspace --baseline $baseline `
+specmill-cli evidence check --change $change --workspace $workspace --baseline $baseline `
   --grant-file $grant --request-id $requestId --report $report `
-  --claimed-commit $commit --claimed-clean $clean --exit-status $exitCode --json
-specmill-cli review show --change $change --json
+  --claimed-commit $commit --claimed-clean $clean --exit-status $exitCode
 ```
 
-源码目录可用 `npm run cli --` 代替已安装的 `specmill-cli`。自定义服务需同时传入 `--server` 和 `--data-dir`。一份报告用一个新请求标识，响应丢失时原样重试。CLI 退出 0 表示采集成功，测试结论需看 `collection.outcomes`。执行与逐项证据在同一事务中保存。单份报告最多 16 MiB，最多 1,000 个带标识的用例。服务保存测试标识、文件名、结果、测试时的版本声明及报告 SHA-256，原始日志与报告由调用方保管。
+`evidence check` 先采集，再读取当前审阅状态，列出本次报告结果、版本是否匹配、未处置失败和每项缺口的处理办法。加 `--json` 可同时获取采集回执和 `summary`。退出 0 表示两步执行成功，即使报告有失败或验收仍有缺口也会返回 0。请分别检查 `collection.outcomes`、`summary.currentPasses`（本次执行匹配当前基线与目标的正式通过条件数）和 `summary.gaps`。命令不会处置失败、生成预览或确认验收。
+
+每份报告用一个新请求编号。若返回 `COLLECTED_REVIEW_UNAVAILABLE`（退出 6），采集已落库，错误中保留执行编号、请求编号和报告摘要。用原授权、原编号和相同输入重试会重新核对，不会重复登记。也可以单独用 `review show --change $change --json` 查看最新状态。仅需采集时用同参数的 `evidence collect`。
+
+源码目录可用 `npm run cli --` 代替已安装的 `specmill-cli`。自定义服务需同时传入 `--server` 和 `--data-dir`。执行与逐项证据在同一事务中保存。单份报告最多 16 MiB，最多 1,000 个带标识的用例。服务保存测试标识、文件名、结果、测试时的版本声明及报告 SHA-256，原始日志与报告由调用方保管。
+
+### 给已有测试生成映射建议
+
+用例没有标识时，先用已有报告生成建议。以下 PowerShell 示例把草稿放在仓库外，JUnit XML 另加 `--python $python`。已有映射可传 `--test-map` 一起核对。
+
+```powershell
+$draft = Join-Path ([IO.Path]::GetTempPath()) ("mapping-" + [guid]::NewGuid() + ".json")
+specmill-cli evidence suggest --change $change --baseline $baseline --report $report --draft $draft --json
+```
+
+该命令只读取冻结条件和本地报告。先按标准化的完整名称匹配，再尝试标识末段的完整单词。已关联的标识显示为 `linked`，找不到候选为 `missing`，同名、多义或参数化候选为 `ambiguous`，原映射未命中为 `stale`。只有单一建议 `suggested` 才会追加到草稿，原映射保留。无新增时不创建文件，已有文件不会被覆盖。省略 `--draft` 可只看建议。
+
+请打开草稿，核对候选的实际断言，修正失效映射，再给 `evidence check` 或 `evidence collect` 显式传入 `--test-map $draft`。Vitest 和 Playwright 的本地标识为 `文件名#标题@摘要`，摘要区分报告中的文件路径、套件和项目。切换目录或项目后如有失效，请重新核对。草稿可能含测试名称，请妥善保管。名称匹配无法判断覆盖是否充分。
 
 ### Python 与 JUnit XML
 
@@ -94,6 +110,8 @@ specmill-cli evidence collect --change $change --workspace $workspace --baseline
 切换已确认的目标或基线后，Web 审阅页的“版本复验清单”和 `review show` 的 `rechecks` 按本周期同一条件核对合格的历史证据。可查看实际提交、目标提交、原基线与所需测试。待复验为 `required`，已有当前版本证据为 `current`，用户已明确确认复用为 `reused`。未采纳的 HEAD 变化不会切换目标。没有历史证据的条件请看缺口列表。当前版本有通过证据仍可能有未处理失败或缺少人工决定。
 
 采集按单份报告判断。缺测、跳过、报告整体失败或进程非零退出均不生成通过依据。命中的失败会单独登记，后续补测不会自动处置。测试时工作树不干净或提交无法核对时，通过记录仅作参考。工具负责如实报告执行环境，建议关闭重试，特别是 Vitest 的 JSON 不一定保留重试历史。报告摘要可用于核对文件，不能证明断言充分或执行环境可信。
+
+进入 Web 审阅页默认“仅看缺口”，按已保存的决定筛选条件和版本复验清单。切换到“全部条件”可以核对已通过和已豁免项。切换筛选会保留当前选择、复用理由和预览。即使缺口为零，仍需本人确认最终验收。
 
 `review show` 和确认预览均返回 `gate.canComplete` 与逐项 `gate.gaps`。前者展示已保存的决定，预览还计入用户本次选择。Web 中可从缺口返回相应条件，核对当前或历史证据、处理失败，或只确认选中的部分。预览过期后需要重新核对。最终验收和风险豁免始终由用户明确操作。
 
@@ -252,7 +270,7 @@ flowchart TD
 <details>
 <summary>CLI 写授权、审阅预览和请求回执</summary>
 
-构建后可通过 `npm run cli -- project list --json` 查看项目，再使用 `workspace list --project <项目ID>`、`change list --project <项目ID>`、`change show --change <变更ID>`、`checkpoint list --change <变更ID>`、`handoff show --snapshot <快照ID>` 查询交接材料。`handoff create`、`attachment add`、`review preview`、`review disposition-preview`、`run add`、`evidence add`、`evidence collect`、`target add` 和 `proposal submit` 需要传入当前写会话的 `--grant-file <授权文件>`；附件上传的会话必须属于目标项目，审阅阶段也可以开始或接管写会话。`target add` 不指定工作区时使用授权会话绑定的工作区。CLI 的会话、观察、保存点、回执命令及其当前限制见交接文档。CLI 只访问本机服务；新服务写出的 CLI 凭据绑定其监听端口，数据目录与 `--server` 端口不一致时会在发送请求前拒绝。旧格式凭据仍可读取，但没有端口绑定；请同时更新服务与 CLI。端口绑定不能认证占用该端口的进程。Windows 下凭据及 CLI 的标准输入暂存使用当前 Windows 用户的系统加密。
+构建后可通过 `npm run cli -- project list --json` 查看项目，再使用 `workspace list --project <项目ID>`、`change list --project <项目ID>`、`change show --change <变更ID>`、`checkpoint list --change <变更ID>`、`handoff show --snapshot <快照ID>` 查询交接材料。`handoff create`、`attachment add`、`review preview`、`review disposition-preview`、`run add`、`evidence add`、`evidence collect`、`evidence check`、`target add` 和 `proposal submit` 需要传入当前写会话的 `--grant-file <授权文件>`；附件上传的会话必须属于目标项目，审阅阶段也可以开始或接管写会话。`target add` 不指定工作区时使用授权会话绑定的工作区。CLI 的会话、观察、保存点、回执命令及其当前限制见交接文档。CLI 只访问本机服务；新服务写出的 CLI 凭据绑定其监听端口，数据目录与 `--server` 端口不一致时会在发送请求前拒绝。旧格式凭据仍可读取，但没有端口绑定；请同时更新服务与 CLI。端口绑定不能认证占用该端口的进程。Windows 下凭据及 CLI 的标准输入暂存使用当前 Windows 用户的系统加密。
 
 CLI 生成审阅预览前，可先把 `review show --change <变更ID> --json` 的输出保存为文件，再以 `review preview --change <变更ID> --grant-file <授权文件> --file <选择文件> --review-file <审阅状态文件> --request-id <请求ID>` 提交。服务会核对保存的审阅快照；状态变化时须重新查看并生成预览。`--review-file` 可以省略，但无法获得此跨请求校验；写操作仍需 `--grant-file`。审阅状态文件可能包含工作区路径和证据内容，应按本地工作台数据保护。
 

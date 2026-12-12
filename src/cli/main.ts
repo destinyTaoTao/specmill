@@ -6,8 +6,9 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { decodeSecret, encodeSecret } from '../shared/credentials.js';
 import { readTestReport } from './test-reports.js';
-import { readJUnitReport } from './junit.js';
-import { testKeyFromTitle } from '../shared/test-links.js';
+import { readJUnitCases, readJUnitReport } from './junit.js';
+import { mappedTests, suggestMappings } from './test-mapping.js';
+import { renderCheck, summarizeCheck } from './evidence-check.js';
 
 class CliError extends Error {
   constructor(readonly code: string, message: string, readonly exitCode: number, readonly details: Record<string, unknown> = {}) { super(message); }
@@ -38,33 +39,37 @@ async function reportBytes(path: string, limit: number, label: string) {
   }
 }
 
-function readJsonTests(bytes: Buffer) {
-  const parsed = readTestReport(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
-  // 只上传显式标识、文件名、结果和原始字节摘要，不发送测试输出、堆栈或完整路径。
-  const tests = parsed.cases.flatMap(({ title, file, result }) => {
-    const key = testKeyFromTitle(title);
-    return key ? [{ key, file, result }] : [];
-  });
-  return { framework: parsed.framework, tests, success: parsed.success };
+function readJsonCases(bytes: Buffer) {
+  return readTestReport(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+}
+
+function readJsonTests(bytes: Buffer, mapping?: Buffer) {
+  const { cases, ...report } = readJsonCases(bytes);
+  return { ...report, tests: mappedTests(cases, mapping) };
+}
+
+async function reportInput(path: string, python?: string, mapPath?: string) {
+  if ((python !== undefined && !isAbsolute(python)) || mapPath === '') {
+    throw new CliError('INVALID_ARGUMENT', '请检查映射文件路径和 Python 解释器绝对路径。', 2);
+  }
+  const bytes = await reportBytes(path, 16, '单份测试报告');
+  const mapping = mapPath ? await reportBytes(mapPath, 1, '测试映射文件') : undefined;
+  return { bytes, mapping };
 }
 
 async function collectReport(path: string, baselineId: string, exitStatus: string, python?: string, mapPath?: string) {
   if (!/^(0|[1-9]\d{0,9})$/.test(exitStatus)) throw new CliError('INVALID_ARGUMENT', '--exit-status 必须是测试进程的非负整数退出码。', 2);
-  if ((python !== undefined && !isAbsolute(python)) || (mapPath !== undefined && (!python || !mapPath))) {
-    throw new CliError('INVALID_ARGUMENT', '采集 JUnit XML 请传入 --python 解释器绝对路径，--test-map 可选。', 2);
-  }
-  const bytes = await reportBytes(path, 16, '单份测试报告');
-  const mapping = mapPath ? await reportBytes(mapPath, 1, '测试映射文件') : undefined;
+  const { bytes, mapping } = await reportInput(path, python, mapPath);
   let parsed;
-  try { parsed = python ? readJUnitReport(bytes, python, mapping) : readJsonTests(bytes); }
+  try { parsed = python ? readJUnitReport(bytes, python, mapping) : readJsonTests(bytes, mapping); }
   catch {
     throw new CliError('INVALID_TEST_REPORT', python
       ? '无法采集 JUnit XML，请检查 Python 解释器、报告格式、用例标识和映射是否唯一。'
-      : '请提供 Vitest 或 Playwright 原生 JSON 报告。JUnit XML 需加 --python 解释器绝对路径。', 5);
+      : '请检查 Vitest 或 Playwright JSON、测试标识和映射是否唯一。JUnit XML 需加 --python 解释器绝对路径。', 5);
   }
   if (!parsed.tests.length) throw new CliError('NO_TEST_LINKS', python
     ? '没有命中测试标识，请按 XML 中的 classname.name 完整匹配，检查模块前缀和参数后缀。'
-    : '报告中没有以 [测试标识] 开头的用例。', 5);
+    : '没有命中测试标识，请核对用例标题或用 evidence suggest 生成映射建议。', 5);
   return {
     method: python ? 'JUnit XML' : `${parsed.framework} JSON`, result: parsed.success && exitStatus === '0' ? 'passed' : 'failed', exitStatus,
     report: { baselineId, framework: parsed.framework, sha256: createHash('sha256').update(bytes).digest('hex'), tests: parsed.tests,
@@ -114,8 +119,9 @@ async function main() {
             : group === 'handoff' && action === 'show' ? ['--change', '--snapshot', '--file']
           : group === 'run' && action === 'add' ? ['--change', '--workspace', '--grant-file', '--method', '--result', '--exit-status', '--claimed-commit', '--claimed-clean', '--notes', '--request-id']
             : group === 'run' && action === 'list' ? ['--change']
+            : group === 'evidence' && action === 'suggest' ? ['--change', '--baseline', '--report', '--python', '--test-map', '--draft']
           : group === 'evidence' && action === 'add' ? ['--change', '--grant-file', '--execution', '--criterion-baseline', '--criterion-id', '--criterion-revision', '--criterion-index', '--result', '--actual-commit', '--notes', '--attachment', '--request-id']
-            : group === 'evidence' && action === 'collect' ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--python', '--test-map', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
+            : group === 'evidence' && (action === 'collect' || action === 'check') ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--python', '--test-map', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
             : group === 'evidence' && action === 'list' ? ['--change']
           : group === 'target' && action === 'add' ? ['--change', '--grant-file', '--commit', '--workspace', '--notes', '--request-id']
             : group === 'target' && action === 'list' ? ['--change']
@@ -134,7 +140,8 @@ async function main() {
   if (!allowed || [...flags.keys()].some(key => !allowedCommon.includes(key) && !allowed.includes(key))) throw new CliError('INVALID_ARGUMENT', '命令或参数无效。', 2);
   const optionalFlags = ['--untracked-file', '--file', '--pending-file'];
   const optionalFor: Record<string, string[]> = { 'run add': ['--exit-status', '--claimed-commit', '--claimed-clean', '--notes'], 'evidence add': ['--actual-commit', '--notes', '--attachment', '--criterion-baseline', '--criterion-revision'], 'target add': ['--workspace', '--notes'], 'proposal submit': ['--target', '--evidence'], 'attachment add': ['--filename', '--content-type'], 'review preview': ['--review-file'] };
-  optionalFor['evidence collect'] = ['--python', '--test-map'];
+  optionalFor['evidence collect'] = optionalFor['evidence check'] = ['--python', '--test-map'];
+  optionalFor['evidence suggest'] = ['--python', '--test-map', '--draft', '--baseline'];
   const optionalHere = optionalFor[`${group} ${action}`] ?? [];
   for (const key of allowed.filter(key => !optionalFlags.includes(key) && !optionalHere.includes(key) && !(group === 'handoff' && action === 'show' && (key === '--change' || key === '--snapshot')))) required(key);
   if (group === 'handoff' && action === 'show') {
@@ -281,7 +288,39 @@ async function main() {
     } }, grant.writerToken);
   } else if (group === 'run' && action === 'list') {
     result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`);
-  } else if (group === 'evidence' && action === 'collect') {
+  } else if (group === 'evidence' && action === 'suggest') {
+    const review = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/review`);
+    const context = review.context;
+    if (!context || typeof context !== 'object' || !('baselineId' in context) || typeof context.baselineId !== 'string' ||
+        !Array.isArray(review.criteria) || review.criteria.some(row => typeof row?.text !== 'string' || !Number.isInteger(row.index))) {
+      throw new CliError('INVALID_RESPONSE', '未能核对冻结条件，请检查服务版本。', 6);
+    }
+    if (flags.has('--baseline') && required('--baseline') !== context.baselineId) {
+      throw new CliError('BASELINE_CHANGED', '冻结基线已变化，请核对后重新生成建议。', 3);
+    }
+    const python = flags.get('--python');
+    const { bytes, mapping } = await reportInput(required('--report'), python, flags.get('--test-map'));
+    let proposal;
+    try {
+      const { cases } = python ? readJUnitCases(bytes, python) : readJsonCases(bytes);
+      proposal = suggestMappings(review.criteria, cases, mapping);
+    } catch {
+      throw new CliError('INVALID_TEST_REPORT', '请检查报告、重复的标识和已有映射。JUnit XML 需指定 --python 绝对路径。', 5);
+    }
+    const { suggestions, draft, added } = proposal;
+    const draftFile = flags.has('--draft') && added ? resolve(required('--draft')) : null;
+    if (draftFile) {
+      const content = JSON.stringify(draft, null, 2) + '\n';
+      if (draft.length > 1000 || Buffer.byteLength(content) > 1024 * 1024) throw new CliError('INPUT_TOO_LARGE', '建议映射超出 1,000 项或 1 MiB，请分批核对。', 2);
+      try { await writeFile(draftFile, content, { flag: 'wx', mode: 0o600 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new CliError('DRAFT_EXISTS', '草稿路径已存在，请指定新文件。', 6);
+        throw new CliError('DRAFT_WRITE_FAILED', '写入建议草稿失败，请核对目标路径。', 6);
+      }
+    }
+    result = { baselineId: context.baselineId, reportSha256: createHash('sha256').update(bytes).digest('hex'),
+      suggestions, added, draftFile, notice: '仅按名称建议，未写入工作台。请核对真实断言后再用 --test-map 采集。' };
+  } else if (group === 'evidence' && (action === 'collect' || action === 'check')) {
     const grant = await readGrant();
     const collected = await collectReport(required('--report'), required('--baseline'), required('--exit-status'), flags.get('--python'), flags.get('--test-map'));
     result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`, {
@@ -295,6 +334,22 @@ async function main() {
         ('mappingSha256' in receipt ? receipt.mappingSha256 : undefined) !== collected.report.mappingSha256 ||
         !('outcomes' in receipt) || !Array.isArray(receipt.outcomes) || !receipt.outcomes.length) {
       throw new CliError('INVALID_RESPONSE', '未收到匹配的采集回执，请核对服务版本并使用原请求标识重试。', 6);
+    }
+    if (action === 'check') {
+      try {
+        const review = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/review`);
+        const summary = summarizeCheck({
+          executionId: result.resourceId, baselineId: collected.report.baselineId, claimedCommit: required('--claimed-commit'),
+          claimedClean: required('--claimed-clean') === 'true', result: collected.result,
+        }, receipt.outcomes, review);
+        result.summary = summary;
+        if (!json) rawMarkdown = renderCheck(summary, 'warning' in receipt && typeof receipt.warning === 'string' ? receipt.warning : undefined);
+      } catch (error) {
+        throw new CliError('COLLECTED_REVIEW_UNAVAILABLE', '报告已采集，尚未核对当前缺口。可用原授权和原请求编号重试，或用 review show 重新读取。', 6, {
+          requestId: result.requestId, resourceId: result.resourceId, committedAt: result.committedAt, sha256: collected.report.sha256,
+          reviewError: error instanceof CliError ? error.code : 'INVALID_RESPONSE',
+        });
+      }
     }
   } else if (group === 'evidence' && action === 'add') {
     const grant = await readGrant();

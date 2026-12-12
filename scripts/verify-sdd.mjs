@@ -31,7 +31,8 @@ async function prepareSample() {
     .split('\0').filter(path => /^src\/[\w/-]+\.(tsx?|css)$/.test(path));
   const files = [...sources, '.gitignore', 'package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
     'tsconfig.json', 'tsconfig.server.json', 'tsconfig.cli.json', 'vitest.config.ts', 'playwright.config.ts',
-    'tests/integration/review.test.ts', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/cleanup.ts', spec];
+    'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
+    'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/cleanup.ts', spec];
   for (const path of files) {
     const file = join(source, path);
     assert.equal(relative(source, await realpath(file)), relative(source, file), '样本不跟随外部链接');
@@ -82,7 +83,7 @@ try {
 
   const selection = await readFile(join(repo, spec), 'utf8');
   const criteria = selection.split(/\r?\n/).filter(line => line.startsWith('- [test:')).map(line => line.slice(2));
-  assert.equal(criteria.length, 6, '请核对 Web 验收规格的六条冻结条件');
+  assert.equal(criteria.length, 8, '请核对 Web 验收规格的八条冻结条件');
   const project = await api('projects', { name: 'SDD 验证样本' });
   const projectPath = 'projects/' + project.resourceId;
   const { resourceId: workspaceId } = await api(projectPath + '/workspaces', { expectedVersion: null, payload: { workspaceId: null, path: repo } });
@@ -104,7 +105,8 @@ try {
     assert.equal(git('status', '--porcelain'), '', '测试工作树存在改动');
   }
   for (const [name, runner, ...args] of [
-    ['Vitest', 'vitest/vitest.mjs', 'run', 'tests/integration/review.test.ts', '-t', '\\[review\\.', '--retry=0'],
+    ['Vitest', 'vitest/vitest.mjs', 'run', 'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
+      '-t', '\\[(review\\.(complete|stale|failure|recheck)|mapping\\.suggest|evidence\\.check)\\]', '--retry=0'],
     ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts',
       '-g', '\\[(review\\.partial|spec\\.draft)\\]', '--retries=0'],
   ]) {
@@ -122,9 +124,17 @@ try {
       exitStatus = error.code;
     }
     checkSample();
-    await cli('evidence', 'collect', '--workspace', workspaceId, '--baseline', baseline.resourceId, '--report', report,
+    const { summary } = await cli('evidence', 'check', '--workspace', workspaceId, '--baseline', baseline.resourceId, '--report', report,
       '--claimed-commit', head, '--claimed-clean', 'true', '--exit-status', String(exitStatus));
     assert.equal(exitStatus, 0, `${name} 验证失败，请单独运行审阅测试查看原因`);
+    assert.equal(summary.counts.passed, name === 'Vitest' ? 6 : 2);
+    assert.equal(summary.baselineMatches, true);
+    assert.equal(summary.targetStatus, 'missing');
+    assert.equal(summary.currentPasses, 0);
+    assert.equal(summary.canComplete, false);
+    assert.equal(summary.gapCount, criteria.length);
+    assert.deepEqual(summary.gaps.map(item => item.reason), criteria.map(() => 'target_required'));
+    console.log(`${name} 报告通过 ${summary.counts.passed} 项，目标尚未确认，仍有 ${summary.gapCount} 项验收缺口。`);
     checkSample();
   }
   const target = await cli('target', 'add', '--workspace', workspaceId, '--commit', head);
@@ -151,6 +161,9 @@ try {
     await page.getByLabel('本次登录口令').fill(ownerToken);
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByRole('button', { name: '打开 SDD 验证样本' }).click();
+    const filter = page.getByRole('group', { name: '验收条件筛选' });
+    const gapsOnly = filter.getByRole('button', { name: `仅看缺口（${criteria.length}）` });
+    await expect(gapsOnly).toHaveAttribute('aria-pressed', 'true');
     const choices = page.getByLabel('选择证据');
     await expect(choices).toHaveCount(criteria.length);
     const preview = async () => {
@@ -162,6 +175,10 @@ try {
     const partial = await preview();
     assert.equal(partial.canComplete, false);
     assert.deepEqual(partial.gaps.map(item => item.criterionId), [selections[0].criterionId]);
+    await filter.getByRole('button', { name: `全部条件（${criteria.length}）` }).click();
+    await expect(gapsOnly).toHaveAttribute('aria-pressed', 'false');
+    await gapsOnly.click();
+    await expect(choices.nth(1)).toHaveValue(selections[1].evidenceIds[0]);
     const panel = page.getByRole('region', { name: '验收确认预览' });
     const complete = panel.getByRole('button', { name: `完成最终验收（冻结提交 ${head}）`, exact: true });
     await expect(complete).toBeDisabled();

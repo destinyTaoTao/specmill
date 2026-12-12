@@ -132,11 +132,7 @@ try {
   if (python) {
     const xml = join(workDir, 'unittest.xml');
     const map = join(workDir, 'mapping.json');
-    await writeFile(join(workDir, 'test_example.py'), 'import unittest\nclass Example(unittest.TestCase):\n    def test_ok(self): self.assertEqual(2 + 2, 4)\n');
-    await writeFile(map, JSON.stringify([{ key: 'example', test: 'test_example.Example.test_ok' }]));
-    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_unittest.py'), xml, 'test_example'], {
-      cwd: workDir, timeout: 30000, windowsHide: true, stdio: 'pipe',
-    });
+    await writeFile(join(workDir, 'test_example.py'), 'import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): self.assertEqual(2 + 2, 4)\n');
     const sample = await post(`/api/v1/projects/${project.resourceId}/changes`, {
       requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] 示例通过'] },
     });
@@ -147,11 +143,30 @@ try {
         selection: '# 安装验证样本', criterionLinks: [null], previousSourceItemId: null,
       },
     });
-    const common = ['--change', sample.resourceId, '--workspace', workspace.resourceId, '--grant-file', join(dataDir, 'sample-grant')];
-    cli(['session', 'start', ...common, '--binding-version', '1', '--version', String(baseline.recordVersion), '--tool', 'Python', '--request-id', 'sample-start']);
-    const run = cli(['evidence', 'collect', ...common, '--baseline', baseline.resourceId, '--request-id', 'sample-collect',
-      '--python', python, '--test-map', map, '--report', xml, '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head]);
+    const writer = ['--change', sample.resourceId, '--grant-file', join(dataDir, 'sample-grant')];
+    const common = [...writer, '--workspace', workspace.resourceId];
+    const started = cli(['session', 'start', ...common, '--binding-version', '1', '--version', String(baseline.recordVersion), '--tool', 'Python', '--request-id', 'sample-start']);
+    const candidate = cli(['target', 'add', ...common, '--commit', head, '--request-id', 'sample-target']);
+    cli(['proposal', 'submit', ...writer, '--target', candidate.resourceId, '--version', String(started.recordVersion), '--reason', '安装包样本复核', '--request-id', 'sample-propose']);
+    await post(`/api/v1/changes/${sample.resourceId}/acceptance-targets/${candidate.resourceId}/confirm`, { requestId: 'sample-confirm' });
+    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_unittest.py'), xml, 'test_example'], {
+      cwd: workDir, timeout: 30000, windowsHide: true, stdio: 'pipe',
+    });
+    const reportArgs = ['--baseline', baseline.resourceId, '--python', python, '--report', xml];
+    const suggested = cli(['evidence', 'suggest', '--change', sample.resourceId, ...reportArgs, '--draft', map]);
+    const draft = JSON.parse(await readFile(map, 'utf8'));
+    if (suggested.added !== 1 || draft.length !== 1 || draft[0].key !== 'example' || draft[0].test !== 'test_example.Example.test_example') {
+      throw new Error('安装包生成的 Python 测试映射与样本不符。');
+    }
+    const run = cli(['evidence', 'check', ...common, ...reportArgs, '--request-id', 'sample-collect',
+      '--test-map', map, '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head]);
     if (run.collection?.framework !== 'junit' || run.collection.outcomes[0]?.result !== 'passed') throw new Error('安装包未采集 Python 样本');
+    if (run.summary?.currentPasses !== 1 || run.summary.targetCommit !== head || run.summary.gaps.length !== 1 ||
+        run.summary.gaps[0].reason !== 'unselected' || run.summary.canComplete !== false) throw new Error('安装包证据核对未正确区分通过证据和待确认条件。');
+    const review = cli(['review', 'show', '--change', sample.resourceId]);
+    if (review.context.phase !== 'Reviewing' || review.snapshot.evidenceCount !== 1 || review.snapshot.decisionCount !== 0) {
+      throw new Error('安装包样本应仅保留一条证据，仍待人工验收。');
+    }
     log('安装包 Python 报告采集通过。');
   } else log('未提供 SPECMILL_TEST_PYTHON，跳过可选 Python 运行验证。');
 

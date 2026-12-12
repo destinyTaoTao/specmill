@@ -6,12 +6,14 @@
 
 每行是一条可直接用于工作台的条件。方括号中的测试标识对应下表用例标题开头的标识。
 
-- [test:review.partial] 漏选时显示缺口数量、条件名称和处理入口，禁止最终验收，允许仅确认所选条件。
+- [test:review.partial] 默认只展示已保存的验收缺口，切换全部条件时保留选择、复用理由和确认预览。漏选时显示缺口数量、条件名称和处理入口，禁止最终验收，允许仅确认所选条件。
 - [test:review.complete] 有效决定、显式豁免和本次合格选择覆盖全部条件，且无阻塞失败时，允许用户完成最终验收。
 - [test:review.failure] 未处置失败阻塞验收，补测不自动消除失败，用户处置后仍须确认条件。
 - [test:review.stale] 预览后相关数据变化，拒绝过期确认，不写入本批决定或完成快照。
 - [test:spec.draft] 草案和冻结预览可自查边界、异常、权限与测试关联。提示不代替验证，也不禁止保留手工条件。
 - [test:review.recheck] 切换冻结目标时，列明需复验的条件与实际验证版本。预览不会复用旧证据，用户明确确认后才能记为复用。
+- [test:mapping.suggest] 根据冻结条件与报告建议测试映射，标出缺测和失效映射。可另存草案供人工核对，不覆盖已有文件，不写入证据。
+- [test:evidence.check] 一条命令采集显式关联的结果并核对当前验收缺口。目标未确认时保留全部缺口，重试同一请求时重新核对且不重复登记执行。
 
 | 测试标识 | 验证入口 |
 | --- | --- |
@@ -19,6 +21,7 @@
 | `[review.complete]`、`[review.failure]`、`[review.stale]` | [审阅 API 与事务](../../tests/integration/review.test.ts) |
 | `[spec.draft]` | [草案和冻结提示](../../tests/e2e/project.spec.ts) |
 | `[review.recheck]` | [历史证据与复验](../../tests/integration/review.test.ts) |
+| `[mapping.suggest]`、`[evidence.check]` | [映射建议与采集核对](../../tests/integration/evidence.test.ts) |
 
 ## 交付约束
 

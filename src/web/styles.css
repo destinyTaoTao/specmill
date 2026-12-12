@@ -42,6 +42,9 @@ section section { padding-top: 1rem; border-top: 1px solid #ececf1; }
 .review-preview h6 { margin: 0 0 1rem; font-size: 1.05rem; line-height: 1.35; }
 .review-preview li + li { margin-top: 1rem; }
 .review-hint { color: #865117; font-size: .94rem; }
+.review-filter { display: flex; flex-wrap: wrap; align-items: center; font-size: .94rem; }
+.review-filter button[aria-pressed="true"] { background: #e7f6f0; border-color: #0b8065; color: #075642; font-weight: 600; }
+.review-filter span { color: #595d68; }
 .review-gaps { padding: .9rem 1rem; border-left: .25rem solid #bb731a; border-radius: .3rem; background: #fff7e6; color: #73400c; }
 .review-gaps button { display: block; background: transparent; border: 0; color: inherit; text-decoration: underline; text-underline-offset: .2em; text-align: left; padding: .4rem 0; }
 .review-gaps p { margin: 0; font-size: .94rem; }

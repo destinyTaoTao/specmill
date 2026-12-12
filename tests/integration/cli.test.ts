@@ -19,6 +19,52 @@ afterEach(async () => {
 });
 
 describe('thin CLI', () => {
+  it('retains the collection receipt if reading the review fails and never sends writer credentials on the subsequent read', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'specmill-check-')); dirs.push(dataDir);
+    const grant = join(dataDir, 'grant');
+    const report = join(dataDir, 'run.json');
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    await writeFile(grant, await encodeSecret(JSON.stringify({ sessionId: 's', generation: 1, writerToken: 'a'.repeat(64) })));
+    await writeFile(report, JSON.stringify({ success: true, numTotalTests: 1, numFailedTests: 0, numFailedTestSuites: 0,
+      testResults: [{ name: 'cases.ts', status: 'passed', assertionResults: [{ title: '[sort] order', status: 'passed', failureMessages: [] }] }] }));
+    const sent: string[] = [];
+    let failure = 409;
+    const listener = createServer(async (request, response) => {
+      const writer = request.headers['x-specmill-writer-token'];
+      sent.push(`${request.method} ${request.url} ${writer ? 'writer' : 'reader'}`);
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      if (request.method === 'GET') {
+        response.writeHead(failure, { 'content-type': 'application/json' }).end(JSON.stringify(failure === 409
+          ? { code: 'REVIEW_CHANGED', message: 'changed' } : { gate: { canComplete: true, gaps: [] } }));
+        return;
+      }
+      const { requestId, payload } = JSON.parse(body);
+      response.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({
+        requestId, resourceId: 'run', recordVersion: 2, committedAt: '2026-12-12T00:00:00.000Z',
+        collection: { ...payload.report, outcomes: [{ criterionId: 'sort', index: 1, result: 'passed' }] },
+      }));
+    });
+    await new Promise<void>(ready => listener.listen(0, '127.0.0.1', ready));
+    try {
+      const port = (listener.address() as AddressInfo).port;
+      const check = () => runFile(process.execPath, ['--import', 'tsx', resolve('src/cli/main.ts'), 'evidence', 'check',
+        '--data-dir', dataDir, '--server', 'http://127.0.0.1:' + port, '--request-id', 'same', '--grant-file', grant,
+        '--report', report, '--baseline', 'base', '--workspace', 'workspace', '--change', 'change', '--claimed-commit',
+        'b'.repeat(40), '--claimed-clean', 'true', '--exit-status', '0', '--json'], { timeout: 20000 });
+      for (failure of [409, 200]) {
+        const error = await check().catch((cause: { code: number; stderr: string }) => cause);
+        expect(error).toMatchObject({ code: 6, stdout: '' });
+        expect(JSON.parse(error.stderr)).toMatchObject({
+          code: 'COLLECTED_REVIEW_UNAVAILABLE', requestId: 'same', resourceId: 'run', sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+          reviewError: failure === 409 ? 'REVIEW_CHANGED' : 'INVALID_RESPONSE',
+        });
+      }
+      const pair = ['POST /api/v1/changes/change/executions writer', 'GET /api/v1/changes/change/review reader'];
+      expect(sent).toEqual([...pair, ...pair]);
+    } finally { await new Promise<void>(closed => listener.close(() => closed())); }
+  }, 45000);
+
   it('refuses to send either credential to a port outside the credential binding', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'specmill-cli-port-')); dirs.push(dataDir);
     const writerToken = 'b'.repeat(64);

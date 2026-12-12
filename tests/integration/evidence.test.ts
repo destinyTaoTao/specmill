@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -58,6 +58,48 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
 }
 
 describe('execution evidence and acceptance targets', () => {
+  it('[mapping.suggest] proposes a separate reusable map against frozen criteria without writing evidence or overwriting files', async () => {
+    const criteria = ['[test:profile.limit] 最近 40 条', '[test:sort] 顺序', '[test:profile.limit,sort] 共同核对', '[test:extra] 补充'];
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);
+    const path = `/api/v1/changes/${changeId}`;
+    const frozen = await app.inject({ method: 'POST', url: path + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'map-freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
+    expect(frozen.statusCode).toBe(201);
+    const baseline = frozen.json().resourceId;
+    const file = join(dataDir, 'cases.json');
+    const draft = join(dataDir, 'draft.json');
+    const grant = join(dataDir, 'writer');
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    await writeFile(file, JSON.stringify({ success: true, numTotalTests: 3, numFailedTestSuites: 0, numFailedTests: 0,
+      testResults: [{ name: 'private/cases.ts', status: 'passed', assertionResults: ['test_profile_limit', '[sort] order', 'unrelated'].map(title =>
+        ({ title, status: 'passed', failureMessages: [] })) }] }));
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, ['--import', 'tsx', resolve('src/cli/main.ts'), ...args,
+      '--change', changeId, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'], { timeout: 20000 })).stdout);
+    const suggest = (id = baseline) => cli('evidence', 'suggest', '--baseline', id, '--report', file, '--draft', draft);
+    await expect(suggest('old')).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('BASELINE_CHANGED') });
+    const result = await suggest();
+    expect(result).toMatchObject({ baselineId: baseline, suggestions: [
+      { key: 'profile.limit', conditions: [1, 3], status: 'suggested' },
+      { key: 'sort', status: 'linked' }, { key: 'extra', status: 'missing' },
+    ] });
+    expect(JSON.stringify(result)).not.toContain('private/');
+    const saved = await readFile(draft, 'utf8');
+    expect(JSON.parse(saved)).toEqual([{ key: 'profile.limit', test: expect.stringMatching(/^cases\.ts#test_profile_limit@[a-f0-9]{64}$/) }]);
+    const moved = join(dataDir, 'other.json');
+    await writeFile(moved, (await readFile(file, 'utf8')).replace('private/', 'moved/'));
+    const stale = await cli('evidence', 'suggest', '--report', moved, '--test-map', draft);
+    expect(stale.suggestions[0].status).toBe('stale');
+    expect(stale.added).toBe(0);
+    await expect(suggest()).rejects.toMatchObject({ code: 6, stderr: expect.stringContaining('DRAFT_EXISTS') });
+    expect(await readFile(draft, 'utf8')).toBe(saved);
+    expect((await cli('review', 'show')).snapshot.evidenceCount).toBe(0);
+    await cli('session', 'start', '--workspace', workspaceId, '--grant-file', grant, '--version', '2', '--binding-version', '1', '--tool', 'SDD', '--request-id', 'map-start');
+    const receipt = await cli('evidence', 'collect', '--baseline', baseline, '--report', file, '--test-map', draft,
+      '--request-id', 'map-collect', '--claimed-commit', headSha, '--claimed-clean', 'true', '--exit-status', '0',
+      '--workspace', workspaceId, '--grant-file', grant);
+    expect(receipt.collection.outcomes.map((o: { result: string }) => o.result)).toEqual(['passed', 'passed', 'passed', 'missing']);
+  }, 60000);
+
   it.runIf(process.env.SPECMILL_TEST_PYTHON)('collects JUnit XML by exact Python identity and retains the report and mapping digests', async () => {
     const criteria = ['[test:window] 最近 40 条', '[test:empty] 空查询', '[test:missing] 排除来源'];
     const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);
@@ -105,7 +147,7 @@ describe('execution evidence and acceptance targets', () => {
     expect(runs.at(-1).notes).toContain('套件计数或状态');
   }, 60000);
 
-  it('collects only explicitly linked tests against the frozen baseline in one retryable CLI request', async () => {
+  it('[evidence.check] collects only explicitly linked tests and rechecks saved gaps without repeating the execution', async () => {
     const criteria = ['[test:sort] 排序', '[test:trim] 清理', '[test:a,b] 两项都要通过', '人工复核'];
     const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);
     const path = `/api/v1/changes/${changeId}`;
@@ -122,6 +164,8 @@ describe('execution evidence and acceptance targets', () => {
     await cli('session', 'start', '--version', '2', '--binding-version', '1', '--tool', 'SDD', '--request-id', 'collect-start');
     const collect = (request: string, clean = true, exit = 0, baseline = baselineId) => cli('evidence', 'collect', '--baseline', baseline, '--report', file,
       '--request-id', request, '--claimed-commit', headSha, '--claimed-clean', String(clean), '--exit-status', String(exit));
+    const check = (request: string, clean = true) => cli('evidence', 'check', '--baseline', baselineId, '--report', file,
+      '--request-id', request, '--claimed-commit', headSha, '--claimed-clean', String(clean), '--exit-status', '0');
     const report = async (tests: [string, string][]) => {
       const failures = tests.filter(([, status]) => status === 'failed').length;
       const json = JSON.stringify({ success: !failures, numTotalTests: tests.length, numFailedTestSuites: failures ? 1 : 0, numFailedTests: failures,
@@ -135,6 +179,13 @@ describe('execution evidence and acceptance targets', () => {
     expect(receipt.collection).toMatchObject({ sha256: sha, framework: 'vitest', baselineId,
       outcomes: [{ index: 1, result: 'passed' }, { index: 2, result: 'skipped' }, { index: 3, result: 'missing' }] });
     expect(await collect('collect-1')).toEqual(receipt);
+    const first = await check('collect-1');
+    expect(first.resourceId).toBe(receipt.resourceId);
+    expect(first.summary).toMatchObject({
+      counts: { passed: 1, skipped: 1, missing: 1 }, baselineMatches: true, targetStatus: 'missing',
+      currentPasses: 0, gapCount: 4, canComplete: false,
+    });
+    expect(first.summary.gaps.every((gap: { reason: string }) => gap.reason === 'target_required')).toBe(true);
     const after = await read('review');
     expect(after.snapshot).toMatchObject({ evidenceCount: 1, decisionCount: 0, dispositionCount: 0 });
     expect(after.criteria[0].evidence[0]).toMatchObject({ actualCommit: headSha, formal: true, notes: expect.stringContaining('[sort]') });
@@ -155,8 +206,11 @@ describe('execution evidence and acceptance targets', () => {
     await collect('collect-2', true, 1);
     await report([['[trim] check', 'passed']]);
     await collect('dirty', false);
+    expect((await check('dirty', false)).summary).toMatchObject({ claimedClean: false, currentPasses: 0 });
     await collect('nonzero', true, 1);
     await collect('retest');
+    const rechecked = await check('retest');
+    expect(rechecked.summary).toMatchObject({ counts: { passed: 1, missing: 2 }, blockingFailures: 1, canComplete: false });
     const latest = await read('review');
     expect(latest.criteria[1].blockingFailures).toHaveLength(1);
     expect(latest.criteria[1].evidence.filter((row: { formal: boolean }) => row.formal)).toHaveLength(1);
@@ -170,7 +224,7 @@ describe('execution evidence and acceptance targets', () => {
     await report([['[sort.extra] order', 'passed']]);
     await expect(collect('unlinked')).rejects.toMatchObject({ code: 5 });
     expect((await read('executions')).executions).toHaveLength(5);
-  }, 60000);
+  }, 90000);
 
   it('atomically refuses an oversized collection without saving a run, evidence or receipt', async () => {
     const keys = Array.from({ length: 10 }, (_, i) => 'test' + i);

@@ -27,14 +27,14 @@ function DispositionHistory({ items, retired = false }: { items: Disposition[]; 
   return <details><summary>{retired ? '已不在当前条件中的失败处置' : '失败处置历史'}（{items.length}）</summary><p>处置只适用于记录的目标；旧记录未保存目标时须重新处置。</p><ul>{items.map(item => <li key={item.id}><p>历史条件：{item.criterionText ?? '无法核对'}（{item.criterionId}）</p><p>周期 {item.cycle} · 基线 {item.baselineId} · {item.createdAt} · {item.actor === 'user' ? '用户' : item.actor}</p><p>处置目标：{item.targetId ? `${item.targetCommit ?? '提交不可用'}（${item.targetId}）` : '旧记录未保存目标，需重新处置'}</p><p>失败证据：{item.failureEvidenceId} · 验证版本 {item.failureCommit ?? '未声明'}{item.failureNotes && ` · ${item.failureNotes}`}</p><p>处置：{item.outcome === 'resolved' ? '已解决' : item.outcome === 'not_applicable' ? '不适用' : item.outcome}；理由：{item.reason}</p><p>补测证据：{item.supportingEvidenceIds.length ? item.supportingEvidenceIds.join('、') : '无'}</p></li>)}</ul></details>;
 }
 
-function RecheckList({ data, locked, focus }: { data: ReviewData; locked: boolean; focus: (id: string) => void }) {
-  if (!data.rechecks?.length || !data.context.target) return null;
-  const pending = data.rechecks.filter(row => row.status === 'required').length;
+function RecheckList({ data, rows, locked, focus }: { data: ReviewData; rows: EvidenceRecheck[]; locked: boolean; focus: (id: string) => void }) {
+  if (!rows.length || !data.context.target) return null;
+  const pending = rows.filter(row => row.status === 'required').length;
   return <section className="review-preview" aria-label="版本复验清单">
     <h6>版本复验清单 · 待复验 {pending} 项</h6>
     <p>冻结目标 <code>{data.context.target.commitSha}</code> · 基线 <code>{data.context.baselineId}</code></p>
     {pending > 0 && <p>请在冻结提交上补测并登记结果。若旧证据仍适用，请逐项说明复用理由并确认。</p>}
-    <ul>{data.rechecks.map(row => {
+    <ul>{rows.map(row => {
       const criterion = data.criteria.find(item => item.criterionId === row.criterionId);
       if (!criterion) return null;
       const status = row.status === 'required' ? '待复验' : row.status === 'current' ? '已有当前版本证据' : '已确认复用历史证据';
@@ -53,6 +53,10 @@ function RecheckList({ data, locked, focus }: { data: ReviewData; locked: boolea
 
 export function ReviewPanel({ change, refresh }: { change: Change; refresh: () => Promise<void> }) {
   const [data, setData] = useState<ReviewData | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  // 只筛选已保存的缺口。预览中的选择仍可撤销，不能提前隐藏所选条件。
+  const savedGaps = new Map(data?.gate.gaps.map(gap => [gap.criterionId, gap]));
+  const visible = ({ criterionId }: { criterionId: string }) => change.phase !== 'Reviewing' || showAll || savedGaps.has(criterionId);
   const [history, setHistory] = useState<HistoryData | null>(null);
   const [selections, setSelections] = useState<SelectionMap>({});
   const [busy, setBusy] = useState(false);
@@ -149,6 +153,12 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
       requestId.current = crypto.randomUUID();
       if (sequence !== loadSequence.current) { setError('审阅状态已更新，请重新生成预览。'); return; }
       if (receipt.stale || !receipt.gate) { setReadError('审阅状态已变化，请重新读取后生成预览。'); return; }
+      // 附件可能在读取后损坏，已有决定随之失效。重新读取，避免跳转到被筛掉的行。
+      if (receipt.gate.gaps.some(gap => savedGaps.get(gap.criterionId)?.reason !== gap.reason)) {
+        setError('证据状态已变化，请重新核对缺口后生成预览。');
+        await reload().catch(() => {});
+        return;
+      }
       setPreviewId(receipt.resourceId);
       setPreviewDetails({ data, gate: receipt.gate, selections: Object.fromEntries(chosen.map(item => [item.criterionId, selections[item.criterionId]])) });
       setNotice(`确认预览已生成（选中 ${chosen.length} 项）；确认前如证据或失败处置发生变化，预览会过期。`);
@@ -251,7 +261,6 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
       setError(uncertain ? '继续实现结果未知，请重试原操作。' : err instanceof ApiError ? err.message : '继续实现失败。');
     } finally { setBusy(false); }
   }
-  const decidedOrWaived = (criterionId: string) => data?.criteria.find(item => item.criterionId === criterionId)?.decision;
   const readBlocked = reading || !!readError;
   const locked = busy || readBlocked || confirmUncertain || continueUncertain || waiveUncertain || dispositionUncertain || refreshFailed;
   const readFailure = readError && <><p role="alert">{readError}</p>{!refreshFailed && <button disabled={reading || busy} onClick={() => { void reload().catch(() => {}); }}>重试读取{change.phase === 'Working' ? '失败处置历史' : '审阅状态'}</button>}</>;
@@ -267,12 +276,20 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
       <p>审阅上下文：周期 {data.context.cycle} · 冻结基线 {data.context.baselineId.slice(0, 8)}… · 实现目标 {data.context.target ? `${data.context.target.commitSha.slice(0, 12)}…（${data.context.target.status === 'confirmed' ? '已确认' : '候选'}）` : '尚未确认'}</p>
       {data.context.targetOrderUncertain && <p role="alert">历史实现目标的确认顺序无法确定。{data.accepted ? '历史验收记录会保留；重新打开变更后可重新确认目标。' : '请到“证据与验收”的目标候选中重新生成并确认目标；历史验收记录不会改写。'}</p>}
       {change.phase === 'Reviewing' && !data.context.target && <p className="review-hint">请先在“实现目标候选”中核对并确认验收提交。</p>}
-      {change.phase === 'Reviewing' && <RecheckList data={data} locked={locked} focus={focusGap} />}
-      <ul>{data.criteria.map(criterion => {
+      {change.phase === 'Reviewing' && <>
+        <div className="review-filter" role="group" aria-label="验收条件筛选">
+          <button type="button" aria-pressed={!showAll} onClick={() => setShowAll(false)}>仅看缺口（{savedGaps.size}）</button>
+          <button type="button" aria-pressed={showAll} onClick={() => setShowAll(true)}>全部条件（{data.criteria.length}）</button>
+          <span>已记录 {data.criteria.filter(item => item.decision?.result === 'waived').length} 项风险豁免</span>
+        </div>
+        {!readBlocked && !previewId && data.gate.canComplete && <p>当前没有验收缺口，仍需生成预览并完成最终验收。</p>}
+        <RecheckList data={data} rows={data.rechecks?.filter(visible) ?? []} locked={locked} focus={focusGap} />
+      </>}
+      <ul aria-label="验收条件明细">{data.criteria.filter(visible).map(criterion => {
         const selection = selections[criterion.criterionId];
         const chosenEvidence = criterion.evidence.find(item => item.id === selection?.evidenceId);
-        const decision = decidedOrWaived(criterion.criterionId);
-        const gap = data.gate.gaps.find(item => item.criterionId === criterion.criterionId);
+        const decision = criterion.decision;
+        const gap = savedGaps.get(criterion.criterionId);
         return <li key={criterion.criterionId} tabIndex={-1} ref={node => {
           if (node) criterionRows.current.set(criterion.criterionId, node);
           else criterionRows.current.delete(criterion.criterionId);

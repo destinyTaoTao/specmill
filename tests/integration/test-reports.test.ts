@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readTestReport } from '../../src/cli/test-reports.js';
+import { mappedTests, suggestMappings } from '../../src/cli/test-mapping.js';
 
 function vitestReport() {
   return {
@@ -30,10 +31,57 @@ describe('test report collection', () => {
     expect(readTestReport(vitestReport())).toEqual({
       framework: 'vitest', success: true,
       cases: [
-        { file: 'review.test.ts', title: 'missing decision', result: 'passed' },
-        { file: 'review.test.ts', title: 'pending feature', result: 'skipped' },
+        { file: 'review.test.ts', title: 'missing decision', result: 'passed', id: expect.stringMatching(/^review\.test\.ts#missing decision@[a-f0-9]{64}$/) },
+        { file: 'review.test.ts', title: 'pending feature', result: 'skipped', id: expect.stringMatching(/^review\.test\.ts#pending feature@[a-f0-9]{64}$/) },
       ],
     });
+  });
+
+  it('keeps JSON mappings local to the original file, suite and project, independent of outcome', () => {
+    const v = vitestReport();
+    const key = () => readTestReport(v).cases[0].id;
+    const first = key();
+    const suite = v.testResults[0];
+    suite.assertionResults[0].status = 'failed';
+    expect(key()).toBe(first);
+    suite.name = 'other/review.test.ts';
+    expect(key()).not.toBe(first);
+    const next = key();
+    suite.assertionResults[0].ancestorTitles = ['other'];
+    expect(key()).not.toBe(next);
+    const p = playwrightReport();
+    const nested = p.suites[0].suites[0];
+    const identity = () => readTestReport(p).cases[0].id;
+    const original = identity();
+    Object.assign(nested, { title: 'different suite' });
+    expect(identity()).not.toBe(original);
+    const moved = identity();
+    Object.assign(nested.specs[0].tests[0], { projectId: 'webkit' });
+    expect(identity()).not.toBe(moved);
+    expect(identity()).not.toContain('private');
+  });
+
+  it('bounds expansion when a Playwright spec repeats a large title across projects', () => {
+    const p = playwrightReport();
+    const spec = p.suites[0].suites[0].specs[0];
+    spec.title = 'x'.repeat(1024 * 1024);
+    spec.tests = Array(20).fill(spec.tests[0]);
+    expect(() => readTestReport(p)).toThrow(/^测试报告/);
+  });
+
+  it('never credits a same-named Playwright test from another project for a reviewed mapping', () => {
+    const report = playwrightReport();
+    const spec = report.suites[0].suites[0].specs[0];
+    spec.title = 'test_decision';
+    Object.assign(spec.tests[0], { projectId: 'chromium' });
+    Object.assign(spec.tests[1], { projectId: 'webkit' });
+    const { cases } = readTestReport(report);
+    const criteria = [{ index: 1, text: '[test:decision] 选择' }];
+    expect(suggestMappings(criteria, cases).suggestions[0].status).toBe('ambiguous');
+    const map = Buffer.from(JSON.stringify([{ key: 'decision', test: cases[1].id }]));
+    expect(mappedTests(cases, map)).toEqual([{ key: 'decision', file: 'review.spec.ts', result: 'skipped' }]);
+    expect(mappedTests([cases[0]], map)).toEqual([]);
+    expect(suggestMappings(criteria, [cases[0]], map).suggestions[0].status).toBe('stale');
   });
 
   it('keeps failures and skips distinct even if the Vitest summary claims success', () => {
@@ -71,8 +119,8 @@ describe('test report collection', () => {
     expect(readTestReport(playwrightReport())).toEqual({
       framework: 'playwright', success: true,
       cases: [
-        { file: 'review.spec.ts', title: '[AC-1] decision', result: 'passed' },
-        { file: 'review.spec.ts', title: '[AC-1] decision', result: 'skipped' },
+        { file: 'review.spec.ts', title: '[AC-1] decision', result: 'passed', id: expect.stringMatching(/^review\.spec\.ts#\[AC-1\] decision@[a-f0-9]{64}$/) },
+        { file: 'review.spec.ts', title: '[AC-1] decision', result: 'skipped', id: expect.stringMatching(/^review\.spec\.ts#\[AC-1\] decision@[a-f0-9]{64}$/) },
       ],
     });
   });
