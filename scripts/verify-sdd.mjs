@@ -83,7 +83,7 @@ try {
 
   const selection = await readFile(join(repo, spec), 'utf8');
   const criteria = selection.split(/\r?\n/).filter(line => line.startsWith('- [test:')).map(line => line.slice(2));
-  assert.equal(criteria.length, 9, '请核对 Web 验收规格的九条冻结条件');
+  assert.equal(criteria.length, 10, '请核对 Web 验收规格的十条冻结条件');
   const project = await api('projects', { name: 'SDD 验证样本' });
   const projectPath = 'projects/' + project.resourceId;
   const { resourceId: workspaceId } = await api(projectPath + '/workspaces', { expectedVersion: null, payload: { workspaceId: null, path: repo } });
@@ -108,7 +108,7 @@ try {
     ['Vitest', 'vitest/vitest.mjs', 'run', 'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
       '-t', '\\[(review\\.(complete|stale|failure|recheck)|mapping\\.suggest|evidence\\.check|assertions\\.review)\\]', '--retry=0'],
     ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts',
-      '-g', '\\[(review\\.partial|spec\\.draft)\\]', '--retries=0'],
+      '-g', '\\[(review\\.partial|spec\\.draft|fields\\.suggest)\\]', '--retries=0'],
   ]) {
     const report = join(root, name + '.json');
     console.log(`正在执行 ${name} 并采集报告`);
@@ -128,7 +128,7 @@ try {
       ...(name === 'Vitest' ? ['--test-source', 'tests/integration/evidence.test.ts', '--typescript', join(modules, 'typescript/lib/typescript.js')] : []),
       '--claimed-commit', head, '--claimed-clean', 'true', '--exit-status', String(exitStatus));
     assert.equal(exitStatus, 0, `${name} 验证失败，请单独运行审阅测试查看原因`);
-    assert.equal(summary.counts.passed, name === 'Vitest' ? 7 : 2);
+    assert.equal(summary.counts.passed, name === 'Vitest' ? 7 : 3);
     assert.deepEqual(summary.assertions.map(item => item.status), ['unchecked', 'unchecked']);
     assert.equal(summary.baselineMatches, true);
     assert.equal(summary.targetStatus, 'missing');

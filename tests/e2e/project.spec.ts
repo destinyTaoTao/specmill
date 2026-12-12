@@ -532,6 +532,99 @@ test('[spec.draft] user previews Markdown and freezes a baseline with advisory h
   }
 });
 
+test('[fields.suggest] field suggestions stay local until the user chooses, saves and separately freezes', async ({ page }) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'specmill-fields-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'specmill-fields-repo-'));
+  const excerpt = '脱敏后的引文保留原文的起止位置。';
+  const original = '[test:quote] 引文脱敏\n[test:user] 保留说话人角色和发生时间';
+  const app = await buildApp({ dataDir, port: 43227, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  try {
+    expect(spawnSync('git', ['-C', repoDir, 'init', '-q'], { windowsHide: true }).status).toBe(0);
+    await writeFile(join(repoDir, 'spec.md'), '# 引文\n' + excerpt);
+    await app.listen({ host: '127.0.0.1', port: 43227 });
+    await page.goto('http://127.0.0.1:43227');
+    await page.getByLabel('本次登录口令').fill('test-owner');
+    await page.getByRole('button', { name: '登录' }).click();
+    await page.getByLabel('项目名称').fill('字段核对');
+    await page.getByRole('button', { name: '创建项目' }).click();
+    await page.getByRole('button', { name: '打开 字段核对' }).click();
+    await page.getByLabel('工作目录').fill(repoDir);
+    await page.getByRole('button', { name: '登记工作区' }).click();
+    const writes: string[] = [];
+    page.on('request', request => {
+      if (/\/changes(?:\/[^/]+(?:\/baselines)?)?$/.test(request.url()) && ['POST', 'PATCH'].includes(request.method())) writes.push(request.method());
+    });
+    const create = page.getByRole('form', { name: '新建变更' });
+    const input = create.getByLabel('验收条件（每行一项）');
+    await create.getByLabel('变更标题').fill('引文字段');
+    await input.fill(original);
+    const box = page.getByRole('region', { name: '关键字段建议' });
+    const role = box.getByRole('checkbox', { name: '条件 2 · role' });
+    const apply = box.getByRole('button', { name: '确认加入草案' });
+    await expect(role).not.toBeChecked();
+    await expect(apply).toBeDisabled();
+    await role.check();
+    await expect(input).toHaveValue(original);
+    await expect(box).toContainText('[assert:role]');
+    await input.fill(original + '。');
+    await expect(role).not.toBeChecked();
+    await role.check();
+    await apply.click();
+    const edited = original.replace('[test:user]', '[test:user] [assert:role]') + '。';
+    await expect(input).toHaveValue(edited);
+    await expect(role).toHaveCount(0);
+    expect(writes).toEqual([]);
+    await create.getByRole('button', { name: '创建变更' }).click();
+    await page.getByRole('button', { name: '规格 引文字段' }).click();
+    await page.getByLabel('规格工作区').selectOption({ index: 1 });
+    await page.getByLabel('Markdown 相对路径').fill('spec.md');
+    const preview = page.getByRole('button', { name: '预览规格' });
+    await preview.click();
+    const selection = page.getByLabel('选定的规格摘录');
+    await selection.fill(excerpt);
+    const start = box.getByRole('checkbox', { name: '条件 1 · start' });
+    await expect(start).toHaveCount(0);
+    const target = page.getByLabel('摘录对应的验收条件');
+    await target.selectOption({ label: '条件 1 · quote' });
+    await start.check();
+    await selection.fill('不存在于预览中的起止位置');
+    await expect(start).toHaveCount(0);
+    await selection.fill(excerpt);
+    await target.selectOption({ label: '条件 1 · quote' });
+    await expect(start).not.toBeChecked();
+    await start.check();
+    await box.getByRole('checkbox', { name: '条件 1 · end' }).check();
+    await expect(box.getByRole('checkbox', { name: '条件 2 · start' })).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await apply.click();
+    const edit = page.getByRole('form', { name: '编辑变更' });
+    const text = edit.getByLabel('验收条件（每行一项）');
+    await expect(text).toHaveValue(edited.replace('[test:quote]', '[test:quote] [assert:start,end]'));
+    const freeze = page.getByRole('button', { name: '确认规格基线' });
+    await expect(freeze).toBeDisabled();
+    expect(writes).toEqual(['POST']);
+    await edit.getByRole('checkbox', { name: '条件 2 · occurred_at' }).check();
+    await edit.getByRole('button', { name: '确认加入草案' }).click();
+    await expect(text).toHaveValue(/.*\[assert:role,occurred_at\]/s);
+    await edit.getByRole('button', { name: '保存草案' }).click();
+    await expect(page.getByText(/变更已更新，请重新预览/)).toBeVisible();
+    await expect(selection).toHaveValue(excerpt);
+    await expect(freeze).toBeDisabled();
+    expect(writes).toEqual(['POST', 'PATCH']);
+    await preview.click();
+    await freeze.click();
+    await expect(page.getByText(/开发中 · 周期 1/)).toBeVisible();
+    await expect(page.getByText('[test:quote] [assert:start,end] 引文脱敏', { exact: true })).toBeVisible();
+    expect(writes).toEqual(['POST', 'PATCH', 'POST']);
+  } finally {
+    await page.close();
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 test('an older draft form cannot overwrite a refreshed version', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
   const app = await buildApp({ dataDir, port: 43228, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });

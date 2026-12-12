@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, readJson } from './api';
 import { BaselinePanel } from './BaselinePanel';
 import { EvidencePanel } from './EvidencePanel';
+import { FieldSuggestions } from './FieldSuggestions';
 import { HandoffPanel } from './HandoffPanel';
 import { ReviewPanel } from './ReviewPanel';
 import { SpecQualityHints } from './SpecQualityHints';
@@ -21,8 +22,9 @@ function Fields({ value, onChange, disabled }: { value: DraftFields; onChange: (
     <label>目标<textarea disabled={disabled} value={value.goal} onChange={event => onChange({ ...value, goal: event.target.value })} /></label>
     <label>范围<textarea disabled={disabled} value={value.scope} onChange={event => onChange({ ...value, scope: event.target.value })} /></label>
     <label>非目标<textarea disabled={disabled} value={value.nonGoals} onChange={event => onChange({ ...value, nonGoals: event.target.value })} /></label>
-    <label>验收条件（每行一项）<textarea disabled={disabled} value={value.criteria} onChange={event => onChange({ ...value, criteria: event.target.value })} /></label>
+    <label>验收条件（每行一项）<textarea name="criteria" disabled={disabled} value={value.criteria} onChange={event => onChange({ ...value, criteria: event.target.value })} /></label>
     <small>可选关联测试。在条件开头写 <code>[test:sort]</code>，用例标题以 <code>[sort]</code> 开头并空一格。此类条件通过 <code>evidence collect</code> 采集测试报告。关联单个测试时可指定要核对的字段，如 <code>[test:excerpt] [assert:role,occurred_at]</code>。</small>
+    <FieldSuggestions criteria={value.criteria} disabled={disabled} onApply={criteria => onChange({ ...value, criteria })} />
     <SpecQualityHints draft={payload(value)} />
   </>;
 }
@@ -30,6 +32,8 @@ function Fields({ value, onChange, disabled }: { value: DraftFields; onChange: (
 function DraftCard({ projectId, change, workspaces, refresh }: { projectId: string; change: Change; workspaces: Workspace[]; refresh: () => Promise<void> }) {
   const [draft, setDraft] = useState(() => fromChange(change));
   const [editing, setEditing] = useState(false);
+  const editor = useRef<HTMLFormElement>(null);
+  const focusCriteria = useRef(false);
   const [editVersion, setEditVersion] = useState(change.version);
   const [canceling, setCanceling] = useState(false);
   const [cancelVersion, setCancelVersion] = useState(change.version);
@@ -43,6 +47,21 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
   const [transitions, setTransitions] = useState<Transition[]>([]);
   const editId = useRef(crypto.randomUUID());
   const transitionId = useRef(crypto.randomUUID());
+  const editable = change.phase === 'Draft' || change.phase === 'Working';
+  function editSuggestedCriteria(criteria: string, version: number) {
+    if (!editable || editing || busy || needsReload || version !== change.version) return;
+    setDraft({ ...fromChange(change), criteria });
+    setEditVersion(version);
+    editId.current = crypto.randomUUID();
+    focusCriteria.current = true;
+    setEditing(true);
+  }
+  useEffect(() => {
+    if (editing && focusCriteria.current) {
+      focusCriteria.current = false;
+      editor.current?.querySelector<HTMLTextAreaElement>('textarea[name="criteria"]')?.focus();
+    }
+  }, [editing]);
   useEffect(() => {
     let active = true;
     void fetch(`/api/v1/changes/${change.id}/transitions`).then(response => readJson<{ transitions: Transition[] }>(response, '读取状态历史失败。'))
@@ -76,7 +95,7 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
     <p>{change.goal || '尚未填写目标'}</p>
     {transitions.length > 0 && <details><summary>状态历史</summary><ul>{transitions.map(item => <li key={item.id}>{item.createdAt} · 周期 {item.cycle} · {item.from} → {item.to}{item.reason ? ` · 原因：${item.reason}` : ''}</li>)}</ul></details>}
     {change.phase !== 'Canceled' && !editing && <button disabled={busy || needsReload} onClick={() => { setDraft(fromChange(change)); setEditVersion(change.version); setEditing(true); }}>编辑 {change.title}</button>}
-    {editing && <form aria-label="编辑变更" onSubmit={save}><Fields value={draft} disabled={busy || needsReload} onChange={value => { setDraft(value); editId.current = crypto.randomUUID(); }} /><button disabled={busy || needsReload}>保存草案</button></form>}
+    {editing && <form ref={editor} aria-label="编辑变更" onSubmit={save}><Fields value={draft} disabled={busy || needsReload} onChange={value => { setDraft(value); editId.current = crypto.randomUUID(); }} /><button disabled={busy || needsReload}>保存草案</button></form>}
     {change.phase !== 'Canceled' && !canceling && <button disabled={busy || needsReload} onClick={() => { setCancelVersion(change.version); setCanceling(true); }}>取消变更 {change.title}</button>}
     {canceling && <form onSubmit={event => { event.preventDefault(); void transition('cancel'); }}><label>取消原因<input disabled={busy || needsReload} required value={reason} onChange={event => { setReason(event.target.value); transitionId.current = crypto.randomUUID(); }} /></label><button disabled={busy || needsReload}>确认取消</button></form>}
     {change.phase === 'Canceled' && change.baselineId && <label><input type="checkbox" disabled={busy || needsReload} checked={confirmBaseline} onChange={event => setConfirmBaseline(event.target.checked)} />确认继续采用已有规格基线</label>}
@@ -90,7 +109,9 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
     {reviewing && <a href={`#change-${change.id}`}>返回验收下一步</a>}
     {change.phase === 'Accepted' && <ReviewPanel key="review" change={change} refresh={refresh} />}
     {change.phase === 'Working' && change.baselineId && <ReviewPanel change={change} refresh={refresh} />}
-    {showBaseline && <BaselinePanel projectId={projectId} change={change} workspaces={workspaces} refresh={refresh} canAdopt={change.phase !== 'Canceled'} />}
+    {showBaseline && <BaselinePanel projectId={projectId} change={change} workspaces={workspaces} refresh={refresh}
+      canAdopt={change.phase !== 'Canceled'} draftLocked={editing || busy || needsReload}
+      onEditCriteria={editable ? editSuggestedCriteria : undefined} />}
   </section>;
 }
 

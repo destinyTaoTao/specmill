@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, readJson } from './api';
 import { SpecQualityHints } from './SpecQualityHints';
+import { linkedTests } from '../shared/test-links';
+import { FieldSuggestions } from './FieldSuggestions';
 
 type Workspace = { id: string; path: string; version: number };
 type Change = { id: string; version: number; baselineId: string | null; goal: string; scope: string; nonGoals: string; criteria: string[] };
@@ -9,7 +11,34 @@ type Baseline = { id: string; createdAt: string; path: string; selection: string
 type SpecRevision = { sourceItemId: string; sourceRevisionId: string; selection: string; path: string };
 type Preview = { content: string; sha256: string; head: string | null; committed: boolean | null; bindingVersion: number };
 
-export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt }: { projectId: string; change: Change; workspaces: Workspace[]; refresh: () => Promise<void>; canAdopt: boolean }) {
+type Props = {
+  projectId: string; change: Change; workspaces: Workspace[]; refresh: () => Promise<void>;
+  canAdopt: boolean; draftLocked: boolean; onEditCriteria?: (criteria: string, version: number) => void;
+};
+
+function ExcerptSuggestions({ criteria, excerpt, onApply }: { criteria: string[]; excerpt: string; onApply: (text: string) => void }) {
+  const [line, setLine] = useState('');
+  const options = criteria.flatMap((text, index) => {
+    const keys = linkedTests(text);
+    return keys?.length === 1 ? [{ index, key: keys[0] }] : [];
+  });
+  if (!options.length) return null;
+  const untagged = !excerpt.includes('[test:');
+  const single = excerpt.trim().split(/\r?\n/).filter(text => text.trim()).length === 1;
+  return <>
+    {untagged && !single && <small>要从规格中建议字段，请把摘录缩小到一行，或在来源中用 [test:标识] 标明对应条件。</small>}
+    {untagged && single && criteria.length > 1 && <label>摘录对应的验收条件
+      <select value={line} onChange={event => setLine(event.target.value)}>
+        <option value="">请选择，摘录不会自动分配给多条条件</option>
+        {options.map(item => <option key={item.index} value={item.index}>条件 {item.index + 1} · {item.key}</option>)}
+      </select>
+    </label>}
+    <FieldSuggestions criteria={criteria.join('\n')} excerpt={excerpt} excerptLine={line === '' ? undefined : Number(line)}
+      disabled={false} onApply={onApply} />
+  </>;
+}
+
+export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt, draftLocked, onEditCriteria }: Props) {
   const [history, setHistory] = useState<Baseline[]>([]);
   const [specRevisions, setSpecRevisions] = useState<SpecRevision[]>([]);
   const [shown, setShown] = useState('');
@@ -29,6 +58,8 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
   const knownCriteria = [...new Map([...history].reverse().flatMap(item => item.criteria).map(item => [item.id, item])).values()];
   const displayed = history.find(item => item.id === shown);
   const workspace = workspaces.find(item => item.id === workspaceId);
+  const validSelection = !!selection.trim() && preview?.content.replace(/\r\n?/g, '\n').includes(selection.replace(/\r\n?/g, '\n'));
+  const canConfirm = !busy && !needsReload && !draftLocked && previewVersion === change.version && validSelection;
   useEffect(() => {
     let active = true;
     void fetch(`/api/v1/changes/${change.id}/baselines`).then(response => readJson<{ baselines: Baseline[] }>(response, '读取规格基线失败。'))
@@ -63,7 +94,7 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
     } catch (err) { setError(err instanceof ApiError ? err.message : '预览失败，请检查工作区。'); } finally { setBusy(false); }
   }
   async function adopt() {
-    if (!workspace || !preview || previewVersion !== change.version) return;
+    if (!workspace || !preview || !canConfirm || previewVersion === null) return;
     setError(''); setBusy(true);
     try {
       const normalized = preview.content.replace(/\r\n?/g, '\n');
@@ -87,6 +118,10 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
     }
     {canAdopt && preview && <><p>{preview.committed === true ? '来源与当前提交一致' : preview.committed === false ? '来源尚未提交' : '来源提交状态未知'}</p><pre>{preview.content}</pre>
       <label>选定的规格摘录<textarea disabled={busy || needsReload} value={selection} onChange={event => { setSelection(event.target.value); requestId.current = crypto.randomUUID(); }} /></label>
+      {!validSelection && <p role="alert">所选内容为空或不属于当前规格来源。</p>}
+      {draftLocked && <p>请先保存草案，重新预览后再确认规格基线。</p>}
+      {canConfirm && previewVersion !== null && onEditCriteria && <ExcerptSuggestions key={selection} criteria={change.criteria} excerpt={selection}
+        onApply={criteria => onEditCriteria(criteria, previewVersion)} />}
       <p>当前草案：目标 {change.goal || '无'}；范围 {change.scope || '无'}；非目标 {change.nonGoals || '无'}</p>
       <SpecQualityHints draft={change} />
       <label>规格条目关联<select disabled={busy || needsReload} value={sourceRevision} onChange={event => { setSourceRevision(event.target.value); requestId.current = crypto.randomUUID(); }}><option value="">作为新规格条目</option>{specRevisions.map(item => <option key={item.sourceRevisionId} value={item.sourceRevisionId}>{item.path} · {item.selection.slice(0, 80)}</option>)}</select></label>
@@ -95,6 +130,6 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
         <ul>{current.criteria.filter(item => !Object.values(links).includes(item.id)).map(item => <li key={item.id}>移除：{item.text}</li>)}{change.criteria.map((text, index) => { const prior = current.criteria.find(item => item.id === links[index]); return <li key={index}>{prior ? prior.text === text ? '保留' : `修改 ${prior.text} →` : '新增'}：{text}</li>; })}</ul>
         <p>采用新基线后，旧证据的适用性需重新判断。</p></div>}
       {previewVersion !== change.version && <p role="alert">变更已更新，请重新预览并确认关联；已输入的摘录仍保留。</p>}
-      <button disabled={busy || needsReload || !selection.trim() || previewVersion !== change.version} onClick={() => { void adopt(); }}>确认规格基线</button></>}
+      <button disabled={!canConfirm} onClick={() => { void adopt(); }}>确认规格基线</button></>}
   </section>;
 }

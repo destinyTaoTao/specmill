@@ -15,6 +15,7 @@
 - [test:mapping.suggest] 根据冻结条件与报告建议测试映射，标出缺测和失效映射。可另存草案供人工核对，不覆盖已有文件，不写入证据。
 - [test:evidence.check] 一条命令采集显式关联的结果并核对当前验收缺口。目标未确认时保留全部缺口，重试同一请求时重新核对且不重复登记执行。
 - [test:assertions.review] [assert:evidenceCount,decisionCount] 按测试提交检查指定用例的字段断言。登记通过证据后提示遗漏，重复请求不增加证据，不产生验收决定。
+- [test:fields.suggest] 在草案和选定的规格摘录上给出字段建议，默认不勾选。只把用户确认的字段加入当前编辑内容。保存草案后重新预览，另行确认冻结。
 
 | 测试标识 | 验证入口 |
 | --- | --- |
@@ -24,6 +25,7 @@
 | `[review.recheck]` | [历史证据与复验](../../tests/integration/review.test.ts) |
 | `[mapping.suggest]`、`[evidence.check]` | [映射建议与采集核对](../../tests/integration/evidence.test.ts) |
 | `[assertions.review]` | [按提交采集与字段核对](../../tests/integration/evidence.test.ts)、[Vitest 语法边界](../../tests/integration/vitest-assertions.test.ts)、[unittest 语法边界](../../tests/python/test_check_assertions.py) |
+| `[fields.suggest]` | [字段识别与条件归属](../../tests/integration/field-suggestions.test.ts)、[确认、保存与冻结](../../tests/e2e/project.spec.ts) |
 
 ## 交付约束
 
