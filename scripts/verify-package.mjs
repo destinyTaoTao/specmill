@@ -38,7 +38,7 @@ try {
   const names = packed.files.map(file => file.path);
   // 2. 内容检查：必需产物在；个人数据与开发产物不在
   const required = ['package.json', 'README.md', 'dist/index.html', 'dist-server/server/main.js', 'dist-cli/cli/main.js',
-    'python/read_junit.py', 'python/specmill_unittest.py'];
+    'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py'];
   for (const item of required) if (!names.includes(item)) throw new Error(`安装包缺少必需文件：${item}`);
   const forbiddenPatterns = [/^tests\//, /^src\//, /^scripts\//, /^docs\//, /\.db$/, /^attachments\//, /cli-token/, /^playwright\.config/, /^tsconfig/];
   const forbidden = names.filter(name => forbiddenPatterns.some(pattern => pattern.test(name)));
@@ -69,7 +69,8 @@ try {
   // 4. 准备最小 Git 仓库（供会话/观察/保存使用）
   runGit(['init', '-q']);
   await writeFile(join(repoDir, 'README.md'), '# 安装验证样本\n');
-  runGit(['add', 'README.md']);
+  await writeFile(join(repoDir, 'test_example.py'), 'import unittest\nclass Example(unittest.TestCase):\n    def test_example(self):\n        hit = {"role": "reader"}\n        self.assertEqual(hit["role"], "reader")\n');
+  runGit(['add', 'README.md', 'test_example.py']);
   runGit(['commit', '-q', '-m', 'init']);
 
   // 5. 从安装产物启动服务（任意工作目录，验证静态页面相对包根解析）
@@ -107,7 +108,7 @@ try {
 
   // 7. CLI 最小闭环：会话 → 观察 → 保存点 → 交接 → 释放
   const cli = (args) => {
-    const result = spawnSync(process.execPath, [join(packageDir, packageJson.bin['specmill-cli']), ...args, '--data-dir', dataDir, '--server', base, '--json'], { encoding: 'utf8', timeout: 60000 });
+    const result = spawnSync(process.execPath, [join(packageDir, packageJson.bin['specmill-cli']), ...args, '--data-dir', dataDir, '--server', base, '--json'], { cwd: repoDir, encoding: 'utf8', timeout: 60000 });
     if (result.status !== 0) throw new Error(`CLI ${args.join(' ')} 失败：${result.stderr}`);
     return JSON.parse(result.stdout);
   };
@@ -132,9 +133,8 @@ try {
   if (python) {
     const xml = join(workDir, 'unittest.xml');
     const map = join(workDir, 'mapping.json');
-    await writeFile(join(workDir, 'test_example.py'), 'import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): self.assertEqual(2 + 2, 4)\n');
     const sample = await post(`/api/v1/projects/${project.resourceId}/changes`, {
-      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] 示例通过'] },
+      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] [assert:role,occurred_at] 核对角色和时间'] },
     });
     const baseline = await post(`/api/v1/changes/${sample.resourceId}/baselines`, {
       requestId: 'sample-freeze', expectedVersion: sample.recordVersion, payload: {
@@ -150,7 +150,7 @@ try {
     cli(['proposal', 'submit', ...writer, '--target', candidate.resourceId, '--version', String(started.recordVersion), '--reason', '安装包样本复核', '--request-id', 'sample-propose']);
     await post(`/api/v1/changes/${sample.resourceId}/acceptance-targets/${candidate.resourceId}/confirm`, { requestId: 'sample-confirm' });
     execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_unittest.py'), xml, 'test_example'], {
-      cwd: workDir, timeout: 30000, windowsHide: true, stdio: 'pipe',
+      cwd: repoDir, timeout: 30000, windowsHide: true, stdio: 'pipe',
     });
     const reportArgs = ['--baseline', baseline.resourceId, '--python', python, '--report', xml];
     const suggested = cli(['evidence', 'suggest', '--change', sample.resourceId, ...reportArgs, '--draft', map]);
@@ -159,7 +159,10 @@ try {
       throw new Error('安装包生成的 Python 测试映射与样本不符。');
     }
     const run = cli(['evidence', 'check', ...common, ...reportArgs, '--request-id', 'sample-collect',
-      '--test-map', map, '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head]);
+      '--test-map', map, '--test-source', 'test_example.py', '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head]);
+    const findings = run.summary?.assertions;
+    if (findings?.length !== 2 || findings[0].status !== 'direct' || findings[0].line !== 5 ||
+        findings[1].status !== 'missing' || findings[1].field !== 'occurred_at') throw new Error('安装包没有区分已断言字段与缺失字段。');
     if (run.collection?.framework !== 'junit' || run.collection.outcomes[0]?.result !== 'passed') throw new Error('安装包未采集 Python 样本');
     if (run.summary?.currentPasses !== 1 || run.summary.targetCommit !== head || run.summary.gaps.length !== 1 ||
         run.summary.gaps[0].reason !== 'unselected' || run.summary.canComplete !== false) throw new Error('安装包证据核对未正确区分通过证据和待确认条件。');

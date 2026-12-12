@@ -5,6 +5,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { buildApp } from '../../src/server/app.js';
 import { sameFingerprint } from '../../src/server/storage/request-ids.js';
 import { encodeSecret } from '../../src/shared/credentials.js';
@@ -58,6 +60,64 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
 }
 
 describe('execution evidence and acceptance targets', () => {
+  it('[assertions.review] checks only the mapped test at the claimed commit and keeps advice separate from decisions', async () => {
+    const criteria = ['[test:excerpt] [assert:role,occurred_at] 摘录可追溯', '[test:excerpt] [assert:role] 发言人'];
+    const { app, workspaceId, changeId, ownerHeaders, specSha, repoDir, git, dataDir } = await setup(undefined, criteria);
+    const source = join(repoDir, 'excerpt.test.ts');
+    await writeFile(source, "it('[excerpt] excerpt', () => {\n  expect(hit.role).toBe('private-test-value');\n});\nit('another', () => expect(hit.occurred_at).toBe(2));\n");
+    git(['add', 'excerpt.test.ts']);
+    git(['commit', '-qm', 'test source']);
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    const post = async (name: string, payload: object) => {
+      const response = await app.inject({ method: 'POST', url: '/api/v1/changes/' + changeId + '/' + name, headers: ownerHeaders, payload });
+      expect(response.statusCode, response.body).toBeLessThan(300);
+      return response.json();
+    };
+    const baseline = await post('baselines', { requestId: 'freeze', expectedVersion: 1, payload: { workspaceId,
+      expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: [null, null], previousSourceItemId: null } });
+    const file = join(dataDir, 'cases.json');
+    const grant = join(dataDir, 'writer');
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    await writeFile(file, JSON.stringify({ success: true, numTotalTests: 1, numFailedTestSuites: 0, numFailedTests: 0,
+      testResults: [{ name: source, status: 'passed', assertionResults: [
+        { title: '[excerpt] excerpt', status: 'passed', failureMessages: [], ancestorTitles: [] }] }] }));
+    const modules = createRequire(import.meta.url);
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, ['--import', pathToFileURL(modules.resolve('tsx')).href,
+      resolve('src/cli/main.ts'), ...args, '--change', changeId, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'],
+    { cwd: repoDir, timeout: 20000 })).stdout);
+    const common = ['--workspace', workspaceId, '--grant-file', grant];
+    const started = await cli('session', 'start', ...common, '--version', '2', '--binding-version', '1', '--tool', 'SDD', '--request-id', 'start');
+    const target = await cli('target', 'add', ...common, '--commit', commit, '--request-id', 'target');
+    await cli('proposal', 'submit', '--grant-file', grant, '--version', String(started.recordVersion), '--reason', '人工复核', '--target', target.resourceId, '--request-id', 'propose');
+    await post('acceptance-targets/' + target.resourceId + '/confirm', { requestId: 'confirm', expectedBindingVersion: 1 });
+    const check = (id: string, ...options: string[]) => cli('evidence', 'check', ...common, '--baseline', baseline.resourceId, '--report', file,
+      '--request-id', id, '--claimed-commit', commit, '--claimed-clean', 'true', '--exit-status', '0', ...options);
+    // A working copy edit after the run must not be mistaken for a check in the tested commit.
+    await writeFile(source, "it('[excerpt] excerpt', () => expect(hit.occurred_at).toBe(2))");
+    const args = ['--test-source', 'excerpt.test.ts', '--typescript', modules.resolve('typescript')];
+    const result = await check('scan', ...args);
+    expect(result.summary).toMatchObject({ currentPasses: 2, gapCount: 2, canComplete: false, assertions: [
+      { index: 1, key: 'excerpt', field: 'role', status: 'direct', file: 'excerpt.test.ts', line: 2 },
+      { index: 1, field: 'occurred_at', status: 'missing' }, { index: 2, field: 'role', status: 'direct' },
+    ] });
+    expect(JSON.stringify(result)).not.toContain('private-test-value');
+    expect(JSON.stringify(result)).not.toContain(repoDir.replaceAll('\\', '\\\\'));
+    expect((await check('scan', ...args)).resourceId).toBe(result.resourceId);
+    await expect(check('bad', ...args, '--test-source', '../excerpt.test.ts')).rejects.toMatchObject({ stderr: expect.stringContaining('INVALID_TEST_SOURCE') });
+    const recorded = result.collection.outcomes[0].tests[0];
+    const mismatched = await app.inject({ method: 'POST', url: '/api/v1/changes/' + changeId + '/executions', headers: ownerHeaders,
+      payload: { requestId: 'different-spec', workspaceId, payload: { method: 'Vitest', result: 'passed', exitStatus: '0',
+        claimedCommit: commit, claimedClean: true, report: { framework: 'vitest', sha256: result.collection.sha256,
+          baselineId: baseline.resourceId, tests: [{ ...recorded, assertions: { ...recorded.assertions,
+            checks: [{ field: 'role', status: 'direct', line: 2 }, { field: 'unexpected', status: 'direct', line: 3 }] } }] } } } });
+    expect(mismatched.statusCode).toBe(422);
+    expect(mismatched.json().code).toBe('INVALID_TEST_REPORT');
+    const review = await cli('review', 'show');
+    expect(review.snapshot).toMatchObject({ evidenceCount: 2, decisionCount: 0 });
+    expect(review.criteria[0].assertions.map((f: { status: string }) => f.status)).toEqual(['direct', 'missing']);
+    expect((await check('no-source')).summary.assertions.map((f: { status: string }) => f.status)).toEqual(['unchecked', 'unchecked', 'unchecked']);
+  }, 60000);
+
   it('[mapping.suggest] proposes a separate reusable map against frozen criteria without writing evidence or overwriting files', async () => {
     const criteria = ['[test:profile.limit] 最近 40 条', '[test:sort] 顺序', '[test:profile.limit,sort] 共同核对', '[test:extra] 补充'];
     const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);

@@ -31,6 +31,31 @@ async function setup() {
 }
 
 describe('specification baseline', () => {
+  it('refuses ambiguous or malformed assertion declarations without freezing a partial baseline', async () => {
+    const { app, ownerHeaders, workspaceId, changeId } = await setup();
+    const url = '/api/v1/changes/' + changeId;
+    const preview = await app.inject({ method: 'POST', url: '/api/v1/workspaces/' + workspaceId + '/spec-preview', headers: ownerHeaders,
+      payload: { expectedBindingVersion: 1, path: '需求.md' } });
+    const invalid = [
+      ['[test:a,b] [assert:role] 必须指明用例'],
+      ['[test:a] [assert:role,role] 重复字段'],
+      ['[test:a] [assert:hit.role] 仅支持字段名'],
+      ['[assert:role] 未关联测试'],
+      ['[test:a] [assert:role] [assert:start] 重复声明'],
+      Array.from({ length: 3 }, (_, i) => '[test:a] [assert:' + Array.from({ length: 11 }, (_, j) => 'f' + (11 * i + j)).join(',') + '] 字段'),
+    ];
+    for (const [i, criteria] of invalid.entries()) {
+      const edit = await app.inject({ method: 'PATCH', url, headers: ownerHeaders,
+        payload: { requestId: 'edit-' + i, expectedVersion: i + 1, payload: { title: '审阅', goal: '字段核对', scope: '', nonGoals: '', criteria } } });
+      expect(edit.statusCode).toBe(200);
+      const result = await app.inject({ method: 'POST', url: url + '/baselines', headers: ownerHeaders,
+        payload: { requestId: 'freeze-' + i, expectedVersion: i + 2, payload: { workspaceId, expectedBindingVersion: 1, path: '需求.md',
+          expectedSha256: preview.json().sha256, selection: '允许跨会话续做。', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
+      expect(result.statusCode).toBe(400);
+      expect(result.json().code).toBe('INVALID_ASSERTION_LINK');
+    }
+  });
+
   it('rejects malformed test links before freezing an unusable criterion', async () => {
     const { app, ownerHeaders, workspaceId, changeId } = await setup();
     const preview = await app.inject({ method: 'POST', url: `/api/v1/workspaces/${workspaceId}/spec-preview`, headers: ownerHeaders,

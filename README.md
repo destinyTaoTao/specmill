@@ -37,7 +37,7 @@ npm run cli -- project list --json
 
 ## 从规格到验收
 
-在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结八项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
+在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结九项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告、检查指定字段的断言并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
 
 ### 在自己的项目中关联测试
 
@@ -69,6 +69,25 @@ specmill-cli evidence suggest --change $change --baseline $baseline --report $re
 该命令只读取冻结条件和本地报告。先按标准化的完整名称匹配，再尝试标识末段的完整单词。已关联的标识显示为 `linked`，找不到候选为 `missing`，同名、多义或参数化候选为 `ambiguous`，原映射未命中为 `stale`。只有单一建议 `suggested` 才会追加到草稿，原映射保留。无新增时不创建文件，已有文件不会被覆盖。省略 `--draft` 可只看建议。
 
 请打开草稿，核对候选的实际断言，修正失效映射，再给 `evidence check` 或 `evidence collect` 显式传入 `--test-map $draft`。Vitest 和 Playwright 的本地标识为 `文件名#标题@摘要`，摘要区分报告中的文件路径、套件和项目。切换目录或项目后如有失效，请重新核对。草稿可能含测试名称，请妥善保管。名称匹配无法判断覆盖是否充分。
+
+### 核对测试是否真的检查了指定字段
+
+在冻结前把关键字段写在用例标识后，例如 `[test:excerpt] [assert:role,occurred_at] 节选保留说话人角色和发生时间`。每条条件指定一个用例、1–16 个不同的字段名，同一用例最多 32 个字段。只支持由英文字母、数字和下划线组成、非数字开头的名称，最长 64 个字符。没有字段声明的条件沿用原流程。
+
+从测试仓库根目录运行。在上面的采集命令中加上测试源码相对路径。Python 的映射使用完整的 `模块.类.方法`，例如 `tests.test_memory.MemoryTests.test_excerpt` 对应 `tests/test_memory.py`。从测试仓库根目录按模块执行，或用 `discover -s tests -t .` 保留模块前缀。JUnit 用例若还带有 `file`，路径必须与指定源码一致。
+
+```powershell
+specmill-cli evidence check --change $change --workspace $workspace --baseline $baseline `
+  --grant-file $grant --request-id $requestId --report $report --test-map $draft `
+  --claimed-commit $commit --claimed-clean true --exit-status $exitCode `
+  --python $python --test-source tests/test_memory.py
+```
+
+Vitest JSON 使用 `--typescript $ts --test-source tests/excerpt.test.ts` 替代最后一行，`$ts` 是你信任的 TypeScript 解析器 `lib/typescript.js` 的绝对路径。CLI 会加载该模块，请勿使用未知来源的解析器。支持静态标题的普通 `it`、`test` 和 `describe`，按报告路径、套件和标题定位。Playwright、pytest 和其他 JUnit 方言仍按原方式采集，无对应的字段检查器。
+
+仅在测试时工作区干净且报告对应所声明的提交时使用。`--test-source` 可重复，最多 16 个 Git 普通文件，每个不超过 1 MiB，使用 UTF-8。每个指定文件须能匹配报告中的关联用例。CLI 读取提交中的文件并静态解析，不运行测试源码。新增记录仅含源码文件名、SHA-256、字段结果和可定位行号。没有源码参数时仍可采集。
+
+打开审阅中的变更，先看“验收下一步”。未处置的失败需要单独处理，补测通过后仍需亲自确认。字段提醒独立显示，对应 `summary.assertions`，只看当前基线和目标上最近一条合格通过证据。`missing` 表示未找到直接断言，行号指向用例入口。`unknown` 表示写法或定位不确定。`unchecked` 表示当前没有可用的检查。`direct` 给出直接断言的行号，请核对比较对象和预期值是否符合规格。同名字段、辅助函数和运行分支都可能影响判断。提示不证明实际执行、业务语义或报告来源，不会改变验收门禁或替用户做决定。
 
 ### Python 与 JUnit XML
 

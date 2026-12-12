@@ -14,6 +14,7 @@
 - [test:review.recheck] 切换冻结目标时，列明需复验的条件与实际验证版本。预览不会复用旧证据，用户明确确认后才能记为复用。
 - [test:mapping.suggest] 根据冻结条件与报告建议测试映射，标出缺测和失效映射。可另存草案供人工核对，不覆盖已有文件，不写入证据。
 - [test:evidence.check] 一条命令采集显式关联的结果并核对当前验收缺口。目标未确认时保留全部缺口，重试同一请求时重新核对且不重复登记执行。
+- [test:assertions.review] [assert:evidenceCount,decisionCount] 按测试提交检查指定用例的字段断言。登记通过证据后提示遗漏，重复请求不增加证据，不产生验收决定。
 
 | 测试标识 | 验证入口 |
 | --- | --- |
@@ -22,6 +23,7 @@
 | `[spec.draft]` | [草案和冻结提示](../../tests/e2e/project.spec.ts) |
 | `[review.recheck]` | [历史证据与复验](../../tests/integration/review.test.ts) |
 | `[mapping.suggest]`、`[evidence.check]` | [映射建议与采集核对](../../tests/integration/evidence.test.ts) |
+| `[assertions.review]` | [按提交采集与字段核对](../../tests/integration/evidence.test.ts)、[Vitest 语法边界](../../tests/integration/vitest-assertions.test.ts)、[unittest 语法边界](../../tests/python/test_check_assertions.py) |
 
 ## 交付约束
 

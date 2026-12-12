@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 
 const runFile = promisify(execFile);
 const fixtureFiles = ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli',
-  'python/read_junit.py', 'python/specmill_unittest.py', 'scripts/verify-package.mjs'];
+  'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'scripts/verify-package.mjs'];
 
 describe('local package verification (K17)', () => {
   it('reports a startup failure and cleans temporary data when the port is occupied', async () => {

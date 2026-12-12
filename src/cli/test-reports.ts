@@ -58,7 +58,7 @@ function vitestResult(test: Fields): Case['result'] {
   }
 }
 
-function vitest(report: Fields): TestReport {
+function vitest(report: Fields, includeScope: boolean): TestReport {
   const { cases, add } = caseList();
   if (typeof report.success !== 'boolean') invalid();
   checkCounts(report.numTotalTests, report.numFailedTests, report.numFailedTestSuites);
@@ -71,6 +71,14 @@ function vitest(report: Fields): TestReport {
     success &&= suite.status === 'passed';
     for (const test of rows(suite.assertionResults)) {
       add(file, label(test.title), vitestResult(test), scope, test.ancestorTitles, test.fullName);
+      if (includeScope) {
+        const item = cases.at(-1)!;
+        item.path = label(suite.name);
+        if (test.ancestorTitles !== undefined) {
+          if (!Array.isArray(test.ancestorTitles) || test.ancestorTitles.some(value => typeof value !== 'string')) invalid();
+          item.ancestors = test.ancestorTitles[0] === '' ? test.ancestorTitles.slice(1) : test.ancestorTitles;
+        }
+      }
     }
   }
   success &&= report.numTotalTests === cases.length;
@@ -112,10 +120,10 @@ function playwright(report: Fields): TestReport {
   return { framework: 'playwright', cases, success };
 }
 
-export function readTestReport(report: unknown): TestReport {
+export function readTestReport(report: unknown, includeScope = false): TestReport {
   const input = object(report);
   if (('testResults' in input) === ('suites' in input)) invalid();
-  const parsed = 'testResults' in input ? vitest(input) : playwright(input);
+  const parsed = 'testResults' in input ? vitest(input, includeScope) : playwright(input);
   if (!parsed.cases.length) invalid();
   parsed.success &&= parsed.cases.every(test => test.result !== 'failed');
   return parsed;

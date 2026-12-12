@@ -1,6 +1,6 @@
 import { linkedTests, testKeyFromTitle, testKeyPattern } from '../shared/test-links.js';
 
-export type LocalCase = { id: string; title: string; file: string; result: 'passed' | 'failed' | 'skipped' };
+export type LocalCase = { id: string; title: string; file: string; result: 'passed' | 'failed' | 'skipped'; path?: string; ancestors?: string[] };
 type Entry = { key: string; test: string };
 const keyPattern = new RegExp('^' + testKeyPattern + '$');
 
@@ -20,7 +20,7 @@ function readMap(bytes?: Buffer): Entry[] {
   return entries;
 }
 
-function bindings(cases: LocalCase[], mapping?: Buffer) {
+export function bindings(cases: LocalCase[], mapping?: Buffer) {
   const entries = readMap(mapping);
   const aliases = new Map(entries.map(item => [item.test, item.key]));
   const reserved = new Set(aliases.values());

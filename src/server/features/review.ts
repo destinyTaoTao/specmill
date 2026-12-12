@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { gapActions, type EvidenceRecheck, type ReviewGap, type ReviewGate } from '../../shared/review-gate.js';
 import { linkedTests } from '../../shared/test-links.js';
+import { reviewAssertions } from './review-assertions.js';
 import { checkProjectCapacity, projectRecordBytes } from '../storage/project-capacity.js';
 import { confirmedTarget, blockingFailures } from '../storage/acceptance-context.js';
 import { checkAttachmentHealth } from '../storage/attachments.js';
@@ -128,7 +129,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       const decision = selected?.has(criterion.id) ? null : effectiveDecision(change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
       const failures = blockingFailures(db, change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
       const needCandidates = !selected || (!selected.has(criterion.id) && !decision && !failures.length);
-      const rows = needCandidates ? db.prepare("SELECT id, execution_id AS executionId, baseline_id AS baselineId, criterion_index AS criterionIndex, actual_commit AS actualCommit, formal, notes, created_at AS createdAt, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE change_id = ? AND cycle = ? AND criterion_id = ? AND result = 'passed' ORDER BY created_at DESC, id DESC").all(change.id, change.cycle, criterion.id) as { id: string; executionId: string; baselineId: string | null; criterionIndex: number; actualCommit: string | null; formal: number; notes: string; createdAt: string; attachmentIdsJson: string }[] : [];
+      const rows = needCandidates ? db.prepare("SELECT id, execution_id AS executionId, baseline_id AS baselineId, criterion_index AS criterionIndex, actual_commit AS actualCommit, formal, notes, created_at AS createdAt, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE change_id = ? AND cycle = ? AND criterion_id = ? AND result = 'passed' ORDER BY created_at DESC, rowid DESC").all(change.id, change.cycle, criterion.id) as { id: string; executionId: string; baselineId: string | null; criterionIndex: number; actualCommit: string | null; formal: number; notes: string; createdAt: string; attachmentIdsJson: string }[] : [];
       const candidates = [];
       for (const row of rows) {
         const healthy = await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachmentIdsJson, projectId: change.projectId }, attachmentChecks);
@@ -163,7 +164,8 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const textAt = historicalText(change.id);
     const history = dispositionHistory(change.id, context.criteria, textAt);
     const state = await reviewState(change, context);
-    const criteria = state.criteria.map((item, index) => ({ ...item, dispositions: history.criteria[index].dispositions }));
+    const assertionsFor = reviewAssertions(db, change.id, context.baselineId, context.criteria);
+    const criteria = state.criteria.map((item, index) => ({ ...item, assertions: assertionsFor(item), dispositions: history.criteria[index].dispositions }));
     // 与门禁共用同一批已核对的证据。每项列出最近的合格历史样本，已有复用决定时按其实际引用展示。
     const rechecks: EvidenceRecheck[] = [];
     for (const { criterionId, index, text, evidence, decision } of criteria) {

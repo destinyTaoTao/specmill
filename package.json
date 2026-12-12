@@ -15,6 +15,7 @@
     "dist-server",
     "dist-cli",
     "python/read_junit.py",
+    "python/check_assertions.py",
     "python/specmill_unittest.py",
     "README.md"
   ],

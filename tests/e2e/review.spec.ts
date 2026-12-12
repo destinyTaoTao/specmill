@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -7,6 +7,23 @@ import { join, resolve } from 'node:path';
 import { buildApp } from '../../src/server/app.js';
 import Database from 'better-sqlite3';
 import { rm } from './cleanup.js';
+
+// 只补充一次只读报告，验收门禁和预览仍来自隔离服务。
+async function showAssertionFindings(page: Page) {
+  await page.route('**/review', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.criteria[0].assertions = [
+      { key: 'excerpt', field: 'role', status: 'missing', file: 'tests/test_excerpt.py', line: 21 },
+      { key: 'excerpt', field: 'occurred_at', status: 'unknown', file: 'tests/test_excerpt.py', line: 26 },
+      { key: 'excerpt', field: 'source', status: 'unchecked' },
+      { key: 'excerpt', field: 'content', status: 'direct', file: 'tests/test_excerpt.py', line: 23 },
+    ];
+    await route.fulfill({ response, json: data });
+  }, { times: 1 });
+  await page.evaluate(() => window.dispatchEvent(new Event('specmill:review-refresh')));
+  await expect(page.getByRole('region', { name: '验收下一步' })).toContainText('字段断言 · 1 项条件需人工核对');
+}
 
 test('the user rechecks an ambiguous historical target after migration', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-legacy-data-'));
@@ -200,6 +217,14 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     const rechecks = page.getByRole('region', { name: '版本复验清单' });
     await expect(rechecks).toHaveCount(0);
     await expect(page.getByText('失败处置仅适用于确认时的目标；更换目标后需要重新处置。')).toBeVisible();
+    const overview = page.getByRole('region', { name: '验收下一步' });
+    await expect(overview).toContainText('先确认实现目标');
+    await expect(overview.getByRole('button', { name: '查看目标候选' })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath('review-first-screen.png') });
+    await overview.getByRole('button', { name: '查看目标候选' }).click();
+    await expect(page.getByText('实现目标候选（2）')).toBeFocused();
+    await expect(page.getByRole('button', { name: '确认此实现目标' }).first()).toBeVisible();
+    await page.getByText('实现目标候选（2）').click();
     // 用户确认实现目标
     await page.getByText('实现目标候选（2）').click();
     const targetList = page.locator('details').filter({ has: page.getByText('实现目标候选（2）') });
@@ -257,6 +282,23 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     expect(confirmationIds[1]).toBe(confirmationIds[0]);
     await page.unroute('**/acceptance-targets/*/confirm');
     await page.unroute('**/acceptance-targets');
+    await expect(overview).toContainText('先处理 2 项阻塞');
+    await expect(overview).toContainText('条件 2 · 有未处置失败');
+    await expect(overview).toContainText('条件 3 · 缺少有效证据');
+    await expect(overview).toContainText('未关联自动测试，请人工核对当前提交');
+    await expect(overview).toContainText('当前版本有通过证据，待确认 1 项');
+    await overview.getByRole('button', { name: '查看条件 2 的失败' }).click();
+    await expect(page.getByRole('button', { name: '处置失败' })).toBeFocused();
+    await overview.getByRole('button', { name: '查看条件 3 的执行记录' }).click();
+    await expect(page.locator(`#runs-${changeId} > summary`)).toBeFocused();
+    await expect(page.locator(`#runs-${changeId}`)).toHaveAttribute('open', '');
+    await page.getByRole('link', { name: '返回验收下一步' }).click();
+    await expect(overview.getByRole('heading')).toBeInViewport();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(overview.getByRole('button', { name: '查看条件 2 的失败' })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath('review-first-screen-mobile.png') });
+    await page.setViewportSize({ width: 1280, height: 720 });
     const missingEvidence = page.getByRole('listitem').filter({ hasText: '条件三：外部检查' });
     await missingEvidence.getByRole('button', { name: '风险豁免' }).click({ timeout: 5000 });
     await missingEvidence.getByLabel('豁免理由与影响').fill('外部服务不可用，接受本次检查缺口');
@@ -340,6 +382,23 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await dispositionPreview.getByRole('button', { name: '确认处置' }).click();
     await expect(page.getByRole('status').filter({ hasText: '失败处置已记录。' })).toBeVisible();
     await expect(rechecks).toContainText('待复验 1 项');
+    await expect(overview).toContainText('条件 2 · 只有历史证据');
+    await overview.getByText('当前版本有通过证据，待确认 1 项').click();
+    await overview.getByRole('button', { name: '去核对条件 1' }).click();
+    await expect(page.getByLabel('选择证据').first()).toBeFocused();
+    await expect(page.getByLabel('选择证据').first()).toHaveValue('');
+    await showAssertionFindings(page);
+    await expect(overview).toContainText('先处理 1 项阻塞');
+    await expect(overview).toContainText('role · 未发现直接断言');
+    await expect(overview).toContainText('occurred_at · 无法判断');
+    await expect(overview).toContainText('source · 未检查');
+    await expect(overview).toContainText('content · 已发现直接断言');
+    await expect(overview).toContainText('tests/test_excerpt.py:23');
+    await overview.getByRole('button', { name: '核对条件 1 的断言' }).click();
+    await expect(page.getByLabel('选择证据').first()).toBeFocused();
+    await expect(page.getByLabel('选择证据').first()).toHaveValue('');
+    await expect(rows.first()).toContainText('tests/test_excerpt.py:26');
+    await overview.screenshot({ path: testInfo.outputPath('review-overview.png') });
     await expect(rechecks).toContainText(historicalSha);
     await expect(rechecks).toContainText(headSha);
     await expect(rechecks).toContainText('按冻结条件人工核对');
@@ -351,6 +410,7 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await dispositionHistory.screenshot({ path: testInfo.outputPath('disposition-history.png') });
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await overview.screenshot({ path: testInfo.outputPath('review-overview-mobile.png') });
     await dispositionHistory.screenshot({ path: testInfo.outputPath('disposition-history-mobile.png') });
     await page.setViewportSize({ width: 1280, height: 720 });
     // 用户明确选择证据；预览列明每项和冻结版本。
@@ -360,6 +420,8 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await expect(choices.nth(0)).toHaveValue('');
     await expect(choices.nth(1)).toHaveValue('');
     await choices.nth(0).selectOption(evidence1.resourceId);
+    await expect(overview).toContainText('role · 未发现直接断言');
+    await expect(rows.first()).toContainText('occurred_at · 无法判断');
     const firstMode = page.getByLabel('确认模式').first();
     await firstMode.selectOption('reuse');
     await page.getByRole('textbox', { name: '复用理由' }).fill('用户明确选择复用');
@@ -384,6 +446,7 @@ test('[review.partial] the user completes the frozen-version acceptance through 
       await expect(page.getByRole('button', { name: '生成确认预览' })).toBeDisabled();
       releaseFailedRead();
       await expect(page.getByText('读取审阅状态失败，请重试。')).toBeVisible();
+      await expect(overview).toHaveCount(0);
       await expect(page.getByRole('button', { name: '生成确认预览' })).toBeDisabled();
     } finally {
       releaseFailedRead();
@@ -533,6 +596,7 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await previewButton.click();
     await expect(rows).toHaveCount(2);
     await expect(rows.first()).toContainText('已有决定的依据不可用，需重新确认');
+    await expect(overview).toContainText('条件 1 · 原决定已失效');
     await expect(preview).toHaveCount(0);
     await page.getByRole('button', { name: '返回项目列表' }).click();
     await page.getByRole('button', { name: '打开 审阅项目' }).click();
@@ -550,6 +614,16 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     await page.getByRole('button', { name: '仅确认所选条件' }).click();
     await expect(choices).toHaveCount(0);
     await expect(rows).toHaveCount(0);
+    await expect(overview).toContainText('可以生成确认预览');
+    await overview.getByRole('button', { name: '前往预览入口' }).click();
+    await expect(previewButton).toBeFocused();
+    await showAssertionFindings(page);
+    await expect(overview).toContainText('建议先核对字段断言');
+    await expect(rows).toHaveCount(0);
+    await overview.getByRole('button', { name: '核对条件 1 的断言' }).click();
+    await expect(rows.first()).toBeFocused();
+    await expect(rows.first()).toContainText('role · 未发现直接断言');
+    await gapsOnly.click();
     await expect(rechecks).toHaveCount(0);
     await expect(page.getByText(/仍需生成预览并完成最终验收/)).toBeVisible();
     await showAll.click();
@@ -561,6 +635,10 @@ test('[review.partial] the user completes the frozen-version acceptance through 
     // 两项已经独立确认，空选择仍可生成预览并完成最终验收。
     await page.getByRole('button', { name: '生成确认预览' }).click();
     await expect(page.getByText('确认预览已生成（选中 0 项）', { exact: false })).toBeVisible();
+    await expect(overview).toContainText('role · 未发现直接断言');
+    await overview.getByRole('button', { name: '查看本次预览' }).click();
+    await expect(preview).toBeFocused();
+    await expect(preview).toContainText('role · 未发现直接断言');
     await expect(page.getByText(/仍需生成预览并完成最终验收/)).toHaveCount(0);
     await expect(preview.getByRole('button', { name: /完成最终验收/ })).toBeEnabled();
     await expect(preview.getByRole('button', { name: '仅确认所选条件' })).toBeDisabled();

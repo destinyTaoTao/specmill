@@ -1,5 +1,6 @@
 import { gapActions, type ReviewGap } from '../shared/review-gate.js';
 import { linkedTests } from '../shared/test-links.js';
+import { assertionSpec, type AssertionFinding } from '../shared/assertions.js';
 
 type Run = { executionId: string; baselineId: string; claimedCommit: string; claimedClean: boolean; result: string };
 const statuses = ['passed', 'failed', 'skipped', 'missing', 'inconclusive'] as const;
@@ -48,6 +49,7 @@ export function summarizeCheck(run: Run, outcomes: unknown[], review: Record<str
   let currentPasses = 0;
   let blockingFailures = 0;
   const decided = new Set<string>();
+  const assertions: (AssertionFinding & { index: number })[] = [];
   const criteria = new Map<string, { index: number; text: string; failures: number }>();
   for (const [i, criterion] of rows(review.criteria).entries()) {
     const key = id(criterion.criterionId);
@@ -59,6 +61,20 @@ export function summarizeCheck(run: Run, outcomes: unknown[], review: Record<str
       if (decision.valid === true && (decision.result === 'passed' || decision.result === 'waived')) decided.add(key);
     }
     criteria.set(key, { index: i + 1, text: id(criterion.text), failures });
+    const spec = assertionSpec(id(criterion.text));
+    if (spec) {
+      const findings = criterion.assertions === undefined ? [] : rows(criterion.assertions);
+      if (findings.length && findings.length !== spec.fields.length) invalid();
+      for (const [n, field] of spec.fields.entries()) {
+        const item = findings[n];
+        if (item && (item.key !== spec.key || item.field !== field ||
+            !['direct', 'missing', 'unknown', 'unchecked'].includes(id(item.status)) ||
+            (item.file !== undefined && !/^[^/\\:\x00-\x1f]{1,255}$/.test(id(item.file))) ||
+            (item.line !== undefined && (!Number.isSafeInteger(item.line) || Number(item.line) < 1)))) invalid();
+        assertions.push({ index: i + 1, key: spec.key, field, status: (item?.status ?? 'unchecked') as AssertionFinding['status'],
+          file: item?.file as string | undefined, line: item?.line as number | undefined });
+      }
+    }
     const evidence = rows(criterion.evidence);
     if (evidence.some(item => typeof item.executionId !== 'string')) invalid();
     if (baselineMatches && targetStatus === 'matched' && run.claimedClean && run.result === 'passed' &&
@@ -81,13 +97,15 @@ export function summarizeCheck(run: Run, outcomes: unknown[], review: Record<str
       gate.canComplete !== (phase === 'Reviewing' && target !== null && !gaps.length) ||
       (!target && gaps.length !== criteria.size) || gaps.reduce((sum, gap) => sum + gap.failures, 0) !== blockingFailures) invalid();
   return { ...run, counts, phase, cycle: context.cycle, activeBaselineId: baselineId, baselineMatches, targetCommit, targetStatus,
-    currentPasses, blockingFailures, gapCount: gaps.length, gaps, canComplete: gate.canComplete } as const;
+    currentPasses, blockingFailures, gapCount: gaps.length, gaps, assertions, canComplete: gate.canComplete } as const;
 }
 
 export function renderCheck(summary: ReturnType<typeof summarizeCheck>, warning?: string) {
   const { counts, gapCount, targetStatus, targetCommit } = summary;
   const targetLabel = { ambiguous: '确认顺序不明', missing: '尚未确认', matched: '与验证提交一致', different: '与验证提交不同' };
   const labels = { passed: '通过', failed: '失败', skipped: '跳过', missing: '缺测', inconclusive: '无法判定' };
+  const advice = { direct: '找到直接断言，请核对预期值', missing: '未找到直接断言，请检查并补测',
+    unknown: '写法或定位不确定，请人工核对', unchecked: '尚未核对，请确认目标并带 --test-source 采集' };
   return [
     '执行记录 ' + summary.executionId + ' · ' + summary.phase,
     '本次执行' + (summary.result === 'passed' ? '通过' : '失败') + ' · 条件通过 ' + counts.passed + ' · 失败 ' + counts.failed + ' · 跳过 ' + counts.skipped +
@@ -97,6 +115,9 @@ export function renderCheck(summary: ReturnType<typeof summarizeCheck>, warning?
     '冻结目标 ' + (targetCommit ?? '') + ' · ' + targetLabel[targetStatus],
     '当前基线 ' + summary.activeBaselineId + (summary.baselineMatches ? '' : ' · 采集基线已变化，旧报告不能证明当前条件'),
     '本次匹配当前版本的正式通过证据 ' + summary.currentPasses + ' 项 · 未处置失败 ' + summary.blockingFailures + ' 项',
+    ...(summary.assertions.length ? ['当前目标最近合格证据的字段核对（仅提示，不替代验收）',
+      ...summary.assertions.map(item => '  ' + item.index + '. [' + item.key + '] ' + item.field + ' · ' + advice[item.status] +
+        (item.file ? ' · ' + item.file + (item.line ? ':' + item.line : '') : ''))] : []),
     '当前验收缺口 ' + gapCount + ' 项',
     ...summary.gaps.map(gap => '  ' + gap.index + '. ' + gap.text.replace(/\s+/g, ' ') +
       (gap.reportResult ? ' · 本次' + labels[gap.reportResult] : '') +

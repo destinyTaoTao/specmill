@@ -6,6 +6,7 @@ import { requestIdUsedElsewhere, sameFingerprint } from '../storage/request-ids.
 import { identifyWorkspace, pathKey } from '../workspace/git.js';
 import { readSpecification } from '../workspace/spec.js';
 import { linkedTests } from '../../shared/test-links.js';
+import { assertionSpec, requestedAssertions } from '../../shared/assertions.js';
 
 type Workspace = { id: string; projectId: string; path: string; commonKey: string; version: number };
 type Criterion = { id: string; revisionId: string; text: string };
@@ -119,6 +120,11 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
       if (texts.length === 0 || texts.some(text => !text.trim()) || texts.length !== payload.criterionLinks.length) return 'INVALID_CRITERIA';
       const invalidLink = texts.findIndex(text => linkedTests(text) === null);
       if (invalidLink !== -1) return { invalidLink: invalidLink + 1 };
+      const invalidAssertion = texts.findIndex(text => assertionSpec(text) === null);
+      if (invalidAssertion !== -1) return { invalidAssertion: invalidAssertion + 1 };
+      for (const [key, fields] of requestedAssertions(texts.map(text => ({ text })))) {
+        if (fields.size > 32) return { invalidAssertion: 1 + texts.findIndex(text => assertionSpec(text)?.key === key) };
+      }
       const old = change.baselineId ? db.prepare('SELECT source_item_id AS sourceItemId, source_revision_id AS sourceRevisionId, selection, criteria_json AS criteriaJson FROM baselines WHERE id = ?').get(change.baselineId) as { sourceItemId: string; sourceRevisionId: string; selection: string; criteriaJson: string } | undefined : undefined;
       const linkedRevision = payload.previousSourceItemId === null ? undefined : payload.previousSourceRevisionId
         ? db.prepare('SELECT b.selection, b.source_revision_id AS sourceRevisionId FROM baselines b JOIN changes c ON c.id = b.change_id WHERE c.project_id = ? AND b.source_item_id = ? AND b.source_revision_id = ? LIMIT 1').get(change.projectId, payload.previousSourceItemId, payload.previousSourceRevisionId) as { selection: string; sourceRevisionId: string } | undefined
@@ -145,6 +151,7 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
     })();
     if (typeof result === 'string') return error(request, reply, result === 'NOT_FOUND' ? 404 : 409, result, result === 'INVALID_CRITERIA' ? '至少需要一项非空验收条件。' : result === 'INVALID_CRITERION_LINK' || result === 'INVALID_SOURCE_ITEM' ? '所选规格或验收条件不能关联当前基线。' : result === 'WORKSPACE_CHANGED' ? '工作区绑定已变化，请重新预览。' : result === 'INVALID_STATE' ? '当前状态不能采用基线。' : result === 'NOT_FOUND' ? '变更不存在。' : '请求标识已用于不同的内容。');
     if ('invalidLink' in result) return error(request, reply, 400, 'INVALID_TEST_LINK', `条件 ${result.invalidLink} 的测试标识无效。请使用 [test:sort,trim] 格式，最多 10 个不同标识。`);
+    if ('invalidAssertion' in result) return error(request, reply, 400, 'INVALID_ASSERTION_LINK', `请核对条件 ${result.invalidAssertion} 的字段声明。示例 [test:excerpt] [assert:role,occurred_at]。每条条件限一个用例和 16 个不同字段，同一用例合计最多 32 个字段。`);
     if ('currentVersion' in result) return error(request, reply, 409, 'VERSION_CONFLICT', '变更已更新，请刷新后重试。', result.currentVersion);
     return reply.code(201).send(result);
   });

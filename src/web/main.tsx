@@ -161,6 +161,7 @@ function ExportSection({ projectId }: { projectId: string }) {
 
 function ProjectDetails({ project, onBack }: { project: Project; onBack: () => void }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [hasReview, setHasReview] = useState(false);
   const [capacity, setCapacity] = useState<Capacity | null>(null);
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
@@ -191,14 +192,17 @@ function ProjectDetails({ project, onBack }: { project: Project; onBack: () => v
       try { await refresh(); } catch { setError('工作区已登记，但列表刷新失败；请返回项目列表后重试。'); }
     } catch (err) { setError(err instanceof ApiError ? err.message : '结果未知，可使用原内容重试。'); } finally { setBusy(false); }
   }
-  return <><button onClick={onBack}>返回项目列表</button><h2>{project.name}</h2>
-    {capacity && <p>记录容量：{capacity.records.used} / {capacity.records.limit} 字节{capacity.records.warning && '（接近上限）'}</p>}
+  const workspaceSection = <section key="workspaces" id="project-workspaces"><h3>工作区</h3><form onSubmit={bind}><label>工作目录<input disabled={busy} value={path} onChange={event => { setPath(event.target.value); requestId.current = crypto.randomUUID(); }} required /></label><button disabled={busy}>登记工作区</button></form>
+      {workspaces.map(workspace => <WorkspaceCard key={workspace.id} workspace={workspace} projectId={project.id} onChanged={refresh} />)}
+    </section>;
+  const changesSection = <ChangeDrafts key="changes" projectId={project.id} workspaces={workspaces} onChanged={refresh} onReviewing={setHasReview} />;
+  return <><div className={hasReview ? 'project-review-header' : undefined}>
+      <button onClick={onBack}>返回项目列表</button><h2>{project.name}</h2>
+      {capacity && <p>记录容量：{capacity.records.used} / {capacity.records.limit} 字节{capacity.records.warning && '（接近上限）'}</p>}
+    </div>
     <nav className="project-nav" aria-label="项目内容"><a href="#project-workspaces">工作区</a><a href="#project-changes">变更</a><a href="#project-export">导出恢复包</a></nav>
     {error && <p role="alert">{error}</p>}
-    <section id="project-workspaces"><h3>工作区</h3><form onSubmit={bind}><label>工作目录<input disabled={busy} value={path} onChange={event => { setPath(event.target.value); requestId.current = crypto.randomUUID(); }} required /></label><button disabled={busy}>登记工作区</button></form>
-      {workspaces.map(workspace => <WorkspaceCard key={workspace.id} workspace={workspace} projectId={project.id} onChanged={refresh} />)}
-    </section>
-    <ChangeDrafts projectId={project.id} workspaces={workspaces} onChanged={refresh} />
+    {hasReview ? [changesSection, workspaceSection] : [workspaceSection, changesSection]}
     <ExportSection projectId={project.id} />
   </>;
 }

@@ -1,6 +1,7 @@
 import { linkedTests, testKeyPattern } from '../../shared/test-links.js';
+import { fieldPattern, requestedAssertions, validChecks, type SourceChecks } from '../../shared/assertions.js';
 
-type Test = { key: string; file: string; result: 'passed' | 'failed' | 'skipped' };
+type Test = { key: string; file: string; result: 'passed' | 'failed' | 'skipped'; assertions?: SourceChecks };
 export type Report = {
   baselineId: string; framework: 'vitest' | 'playwright' | 'junit'; sha256: string;
   mappingSha256?: string; inconsistentSuite?: boolean; tests: Test[];
@@ -20,6 +21,17 @@ export const reportSchema = {
         key: { type: 'string', pattern: `^${testKeyPattern}$` },
         file: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^/\\\\\\r\\n]+$' },
         result: { type: 'string', enum: ['passed', 'failed', 'skipped'] },
+        assertions: { type: 'object', additionalProperties: false, required: ['file', 'sha256', 'checks'], properties: {
+          file: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^/\\\\:\\x00-\\x1f]+$' },
+          sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+          checks: { type: 'array', minItems: 1, maxItems: 32, items: {
+            type: 'object', additionalProperties: false, required: ['field', 'status'], properties: {
+              field: { type: 'string', pattern: fieldPattern },
+              status: { type: 'string', enum: ['direct', 'missing', 'unknown'] },
+              line: { type: 'integer', minimum: 1, maximum: 1048576 },
+            },
+          } },
+        } },
       },
     } },
   },
@@ -33,9 +45,18 @@ const labels = { passed: '通过', failed: '失败', skipped: '跳过', missing:
 
 // 条件中的标识集合由用户冻结。每次采集独立判断，不能把两次不完整的执行拼成一次通过。
 export function matchReport(report: Report, criteria: { id: string; text: string }[], runPassed: boolean) {
+  const requested = requestedAssertions(criteria);
   const tests = new Map<string, Test>();
   for (const test of report.tests) {
     if (tests.has(test.key)) return { error: '报告内测试标识重复，请为每个用例指定唯一标识。' };
+    if (test.assertions) {
+      const expected = requested.get(test.key);
+      if (!expected || !validChecks(test.assertions.checks, expected) || report.framework === 'playwright' ||
+          (report.framework === 'junit' && !test.assertions.file.endsWith('.py')) ||
+          (test.assertions.file !== test.file && !(report.framework === 'junit' && test.file === 'junit.xml'))) {
+        return { error: '字段断言与冻结条件、报告或测试来源不一致。' };
+      }
+    }
     tests.set(test.key, test);
   }
   const outcomes: Outcome[] = [];

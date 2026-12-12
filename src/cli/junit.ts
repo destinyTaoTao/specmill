@@ -17,7 +17,8 @@ export function readJUnitCases(bytes: Buffer, python: string) {
   const items = cases.map(([group, name, path, result]) => {
     if (!name.trim() || !['passed', 'failed', 'skipped'].includes(result)) throw new Error('Invalid test');
     const id = group ? group + '.' + name : name;
-    return { id, title: name, file: win32.basename(path) || 'junit.xml', result };
+    // The original path stays local for source identity checks. Only the basename is reported.
+    return { id, title: name, file: win32.basename(path) || 'junit.xml', result, ...(path && { path }) };
   });
   return {
     framework: 'junit' as const, cases: items, success: consistent === true && cases.every(row => row[3] !== 'failed'),

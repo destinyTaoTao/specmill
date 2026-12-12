@@ -22,7 +22,7 @@ function Fields({ value, onChange, disabled }: { value: DraftFields; onChange: (
     <label>范围<textarea disabled={disabled} value={value.scope} onChange={event => onChange({ ...value, scope: event.target.value })} /></label>
     <label>非目标<textarea disabled={disabled} value={value.nonGoals} onChange={event => onChange({ ...value, nonGoals: event.target.value })} /></label>
     <label>验收条件（每行一项）<textarea disabled={disabled} value={value.criteria} onChange={event => onChange({ ...value, criteria: event.target.value })} /></label>
-    <small>可选关联测试。在条件开头写 <code>[test:sort]</code>，用例标题以 <code>[sort]</code> 开头并空一格。此类条件通过 <code>evidence collect</code> 采集测试报告。</small>
+    <small>可选关联测试。在条件开头写 <code>[test:sort]</code>，用例标题以 <code>[sort]</code> 开头并空一格。此类条件通过 <code>evidence collect</code> 采集测试报告。关联单个测试时可指定要核对的字段，如 <code>[test:excerpt] [assert:role,occurred_at]</code>。</small>
     <SpecQualityHints draft={payload(value)} />
   </>;
 }
@@ -69,8 +69,10 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
     } catch (err) { setError(err instanceof ApiError ? err.message : '操作结果未知，可用原内容重试。'); } finally { setBusy(false); }
   }
   const phase = change.phase === 'Draft' ? `草案 · 周期 ${change.cycle}` : change.phase === 'Working' ? `开发中 · 周期 ${change.cycle}` : change.phase === 'Reviewing' ? `审阅中 · 周期 ${change.cycle}` : change.phase === 'Accepted' ? `已验收 · 周期 ${change.cycle}` : '已取消';
-  return <section><h4>{change.title}</h4><p>{phase} · 版本 {change.version}</p>
+  const reviewing = change.phase === 'Reviewing';
+  return <section id={`change-${change.id}`} className={reviewing ? 'reviewing-change' : undefined}><h4>{change.title}</h4><p>{phase} · 版本 {change.version}</p>
     {error && <p role="alert">{error}</p>}
+    {reviewing && <ReviewPanel key="review" change={change} refresh={refresh} />}
     <p>{change.goal || '尚未填写目标'}</p>
     {transitions.length > 0 && <details><summary>状态历史</summary><ul>{transitions.map(item => <li key={item.id}>{item.createdAt} · 周期 {item.cycle} · {item.from} → {item.to}{item.reason ? ` · 原因：${item.reason}` : ''}</li>)}</ul></details>}
     {change.phase !== 'Canceled' && !editing && <button disabled={busy || needsReload} onClick={() => { setDraft(fromChange(change)); setEditVersion(change.version); setEditing(true); }}>编辑 {change.title}</button>}
@@ -84,13 +86,15 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
     <button disabled={busy || needsReload} onClick={() => setShowBaseline(value => !value)}>规格 {change.title}</button>
     <WriterSessionPanel change={change} workspaces={workspaces} refresh={refresh} />
     <HandoffPanel change={change} workspaces={workspaces} />
-    <EvidencePanel projectId={projectId} change={change} refresh={refresh} />
-    {(change.phase === 'Reviewing' || change.phase === 'Accepted' || (change.phase === 'Working' && change.baselineId)) && <ReviewPanel key={change.phase === 'Working' ? 'history' : 'review'} change={change} refresh={refresh} />}
+    <div id={`evidence-${change.id}`} tabIndex={-1}><EvidencePanel projectId={projectId} change={change} refresh={refresh} /></div>
+    {reviewing && <a href={`#change-${change.id}`}>返回验收下一步</a>}
+    {change.phase === 'Accepted' && <ReviewPanel key="review" change={change} refresh={refresh} />}
+    {change.phase === 'Working' && change.baselineId && <ReviewPanel change={change} refresh={refresh} />}
     {showBaseline && <BaselinePanel projectId={projectId} change={change} workspaces={workspaces} refresh={refresh} canAdopt={change.phase !== 'Canceled'} />}
   </section>;
 }
 
-export function ChangeDrafts({ projectId, workspaces, onChanged }: { projectId: string; workspaces: Workspace[]; onChanged: () => Promise<void> }) {
+export function ChangeDrafts({ projectId, workspaces, onChanged, onReviewing }: { projectId: string; workspaces: Workspace[]; onChanged: () => Promise<void>; onReviewing: (active: boolean) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [draft, setDraft] = useState(emptyDraft);
   const [busy, setBusy] = useState(false);
@@ -103,6 +107,7 @@ export function ChangeDrafts({ projectId, workspaces, onChanged }: { projectId: 
       const result = await readJson<{ changes: Change[] }>(await fetch(`/api/v1/projects/${projectId}/changes`), '读取变更失败。');
       if (sequence !== refreshSequence.current) return;
       setChanges(result.changes);
+      onReviewing(result.changes.some(change => change.phase === 'Reviewing'));
       await onChanged();
     } catch (error) {
       if (sequence === refreshSequence.current) throw error;
@@ -122,8 +127,11 @@ export function ChangeDrafts({ projectId, workspaces, onChanged }: { projectId: 
       try { await refresh(); } catch { setError('变更已保存，但刷新失败；请返回后重新打开项目。'); }
     } catch (err) { setError(err instanceof ApiError ? err.message : '创建结果未知，可用原内容重试。'); } finally { setBusy(false); }
   }
+  const reviewing = changes?.filter(change => change.phase === 'Reviewing') ?? [];
+  const ordered = [...reviewing, ...(changes ?? []).filter(change => change.phase !== 'Reviewing')];
   return <section id="project-changes"><div className="section-heading"><h3>变更</h3><a href="#new-change">新建变更</a></div>{error && <p role="alert">{error}</p>}
-    {changes === null ? (!error && <p>正在读取变更。</p>) : changes.length === 0 ? <p>尚无变更。</p> : changes.map(change => <DraftCard key={change.id} projectId={projectId} change={change} workspaces={workspaces} refresh={refresh} />)}
+    {reviewing.length > 1 && <details><summary>切换待审阅变更（{reviewing.length}）</summary><nav className="review-links" aria-label="待审阅变更">{reviewing.map(change => <a key={change.id} href={`#change-${change.id}`}>{change.title}</a>)}</nav></details>}
+    {changes === null ? (!error && <p>正在读取变更。</p>) : changes.length === 0 ? <p>尚无变更。</p> : ordered.map(change => <DraftCard key={change.id} projectId={projectId} change={change} workspaces={workspaces} refresh={refresh} />)}
     <section id="new-change"><h4>新建变更</h4><form aria-label="新建变更" onSubmit={create}><Fields value={draft} disabled={busy} onChange={value => { setDraft(value); requestId.current = crypto.randomUUID(); }} /><button disabled={busy}>创建变更</button></form></section>
   </section>;
 }
