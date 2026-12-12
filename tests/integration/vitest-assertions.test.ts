@@ -1,6 +1,6 @@
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { inspectVitest } from '../../src/cli/vitest-assertions.js';
+import { inspectVitest, inventoryVitest } from '../../src/cli/vitest-assertions.js';
 
 describe('Vitest assertion inspection', () => {
   it('keeps report order and distinguishes a passed test from a directly checked field', () => {
@@ -105,5 +105,66 @@ it('result', () => {
   ])('requires review for unresolved or unsupported assertions in %s', source => {
     const [[result]] = inspectVitest(ts, source, [{ title: 'result', fields: ['role'] }]);
     expect(result.status).toBe('unknown');
+  });
+});
+
+describe('Vitest assertion inventory', () => {
+  it('lists each direct field once at its first line and preserves test order and exact suite identity', () => {
+    const source = `describe('read', () => {
+  it('result', () => {
+    const hit = lookup({ input: 1 });
+    expect(hit.role, 'private message').toBe('user');
+    expect(hit).toMatchObject({ role: 'user', occurred_at: input.id });
+  });
+});
+describe('write', () => {
+  it('result', () => expect(hit.id).toBe(2));
+});`;
+    expect(inventoryVitest(ts, source, [
+      { title: 'result', ancestors: ['write'] }, { title: 'result', ancestors: ['read'] },
+      { title: 'result' }, { title: 'not found' },
+    ])).toEqual([
+      { line: 9, complete: true, fields: [{ field: 'id', status: 'direct', line: 9 }] },
+      { line: 2, complete: true, fields: [
+        { field: 'role', status: 'direct', line: 4 },
+        { field: 'occurred_at', status: 'direct', line: 5 },
+      ] },
+      { complete: false, fields: [] },
+      { complete: false, fields: [] },
+    ]);
+  });
+
+  it('keeps direct evidence alongside opaque expressions, withholding any conclusion about absent fields', () => {
+    const source = `it('partial', () => {
+  verify(hit);
+  expect(hit.role).toBe('user');
+  expect(hit[key]).toBe(2);
+});`;
+    expect(inventoryVitest(ts, source, [{ title: 'partial' }])).toEqual([
+      { line: 1, complete: false, fields: [{ field: 'role', status: 'direct', line: 3 }] },
+    ]);
+    expect(inventoryVitest(ts, source + '{', [{ title: 'partial' }])).toEqual([{ complete: false, fields: [] }]);
+  });
+
+  it('only emits spec-compatible ASCII identifiers', () => {
+    const longest = 'n'.repeat(64);
+    const source = `it('names', () => {
+  expect(row).toMatchObject({ _: 1, ${longest}: 1, ${longest}x: 2, 'role.name': 3, '0id': 4, '名字': 5, $x: 6 });
+});`;
+    const [item] = inventoryVitest(ts, source, [{ title: 'names' }]);
+    expect(item.fields.map(entry => entry.field)).toEqual(['_', longest]);
+  });
+
+  it('caps each inventory independently without limiting an explicit field request', () => {
+    const keys = Array.from({ length: 129 }, (_, i) => 'field' + i);
+    const source = `it('exact', () => expect(row).toEqual({${keys.slice(0, 128).join()}}));
+it('extra', () => expect(row).toEqual({${keys.join()}}));`;
+    const [exact, extra] = inventoryVitest(ts, source, [{ title: 'exact' }, { title: 'extra' }]);
+    expect(exact.complete).toBe(true);
+    expect(extra.complete).toBe(false);
+    for (const entry of [exact, extra]) expect(entry.fields.map(f => f.field)).toEqual(keys.slice(0, 128));
+    expect(inspectVitest(ts, source, [{ title: 'extra', fields: ['field128', 'absent'] }])).toEqual([[
+      { field: 'field128', status: 'direct', line: 2 }, { field: 'absent', status: 'missing', line: 2 },
+    ]]);
   });
 });

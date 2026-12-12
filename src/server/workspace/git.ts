@@ -127,7 +127,7 @@ async function hashSelectedFile(root: string, path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-async function gitHead(root: string) {
+export async function gitHead(root: string) {
   try { return (await runGit(root, ['rev-parse', '--verify', 'HEAD'])).trim(); }
   catch (failure) {
     // Only an absent branch ref proves an unborn repository. Timeouts, damaged

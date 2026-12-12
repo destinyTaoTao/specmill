@@ -11,10 +11,13 @@ CHECKER = Path(__file__).resolve().parents[2] / "python" / "check_assertions.py"
 
 class CheckAssertionsTest(unittest.TestCase):
     def check(self, source, *cases):
-        payload = {
-            "source": textwrap.dedent(source).lstrip(),
-            "tests": [{"id": name, "fields": fields} for name, fields in cases],
-        }
+        return self.run_checker(source, tests=[{"id": name, "fields": fields} for name, fields in cases])
+
+    def inventory(self, source, *ids):
+        return self.run_checker(source, inventory=True, tests=[{"id": name} for name in ids])
+
+    def run_checker(self, source, **payload):
+        payload["source"] = textwrap.dedent(source).lstrip()
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-B", str(CHECKER)],
             input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -23,6 +26,68 @@ class CheckAssertionsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout)
+
+    def test_inventory_preserves_case_order_and_only_lists_identifier_findings(self):
+        source = """
+            class PrivateRows:
+                def test_row(self):
+                    alias = row["time"]
+                    self.assertEqual(alias, 99)
+                    self.assertEqual(row["role"], "private author")
+                    self.assertTrue(row["role"])
+                    self.assertTrue(row["not-a-field"])
+                    self.assertTrue(row["中文"])
+                    self.assertTrue(row[0])
+                    self.assertTrue(row["1start"])
+                    self.assertTrue(row["LONG"])
+                def test_other(self):
+                    pass
+        """.replace("LONG", "x" * 65)
+        row = "m.PrivateRows.test_row"
+        inventory = self.inventory(source, "m.PrivateRows.test_other", row)
+        self.assertEqual(inventory, [
+            {"line": 12, "complete": True, "fields": []},
+            {"line": 2, "complete": True, "fields": [
+                {"field": "role", "status": "direct", "line": 5},
+                {"field": "time", "status": "unknown", "line": 3},
+            ]},
+        ])
+        self.assertEqual(self.check(source, (row, ["role", "time", "other"])), [[
+            *inventory[1]["fields"], {"field": "other", "status": "missing", "line": 2},
+        ]])
+
+    def test_incomplete_inventory_keeps_direct_checks_without_guessing_missing_fields(self):
+        source = """
+            class Rows:
+                def test_read(self):
+                    assert row[key]
+                    assert row.role
+                def test_conflict(self): assert row.role
+                def test_conflict(self): pass
+        """
+        unresolved = {"complete": False, "fields": []}
+        case = "m.Rows.test_read"
+        self.assertEqual(self.inventory(source, case, "m.Rows.test_conflict", "m.Rows.test_absent"), [
+            {"line": 2, "complete": False, "fields": [{"field": "role", "status": "direct", "line": 4}]},
+            unresolved, unresolved,
+        ])
+        self.assertEqual(self.check(source, (case, ["other"])), [[
+            {"field": "other", "status": "unknown", "line": 3},
+        ]])
+        self.assertEqual(self.inventory("broken:", case), [unresolved])
+
+    def test_inventory_truncation_keeps_direct_checks_first_and_marks_partial_results(self):
+        checks = "".join(f"        self.assertTrue(format(row.f{i}))\n" for i in range(128))
+        source = "class Rows:\n    def test_fields(self):\n" + checks
+        case = "m.Rows.test_fields"
+        [full] = self.inventory(source, case)
+        self.assertTrue(full["complete"])
+        self.assertEqual(len(full["fields"]), 128)
+        [partial] = self.inventory(source + "        assert row.role\n", case)
+        self.assertFalse(partial["complete"])
+        self.assertEqual(len(partial["fields"]), 128)
+        self.assertEqual(partial["fields"][0], {"field": "role", "status": "direct", "line": 131})
+        self.assertEqual(partial["fields"][1:], full["fields"][:127])
 
     def test_only_mapped_method_assertions_count_not_setup_or_messages(self):
         self.assertEqual(self.check("""

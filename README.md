@@ -37,7 +37,7 @@ npm run cli -- project list --json
 
 ## 从规格到验收
 
-在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结十项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告、检查指定字段的断言并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
+在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结十一项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告、检查指定字段的断言并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
 
 ### 在自己的项目中关联测试
 
@@ -66,9 +66,9 @@ $draft = Join-Path ([IO.Path]::GetTempPath()) ("mapping-" + [guid]::NewGuid() + 
 specmill-cli evidence suggest --change $change --baseline $baseline --report $report --draft $draft --json
 ```
 
-该命令只读取冻结条件和本地报告。先按标准化的完整名称匹配，再尝试标识末段的完整单词。已关联的标识显示为 `linked`，找不到候选为 `missing`，同名、多义或参数化候选为 `ambiguous`，原映射未命中为 `stale`。只有单一建议 `suggested` 才会追加到草稿，原映射保留。无新增时不创建文件，已有文件不会被覆盖。省略 `--draft` 可只看建议。
+默认读取冻结条件和本地报告。要在冻结前准备映射，请把 `--baseline $baseline` 换成 `--draft-version $version`，传入当前已保存的变更版本。两者不能同时指定。先按标准化的完整名称匹配，再尝试标识末段的完整单词。已关联的标识显示为 `linked`，找不到候选为 `missing`，同名、多义或参数化候选为 `ambiguous`，原映射未命中为 `stale`。只有单一建议 `suggested` 才会追加到草稿，原映射保留。无新增时不创建文件，已有文件不会被覆盖。省略 `--draft` 可只看建议。
 
-请打开草稿，核对候选的实际断言，修正失效映射，再给 `evidence check` 或 `evidence collect` 显式传入 `--test-map $draft`。Vitest 和 Playwright 的本地标识为 `文件名#标题@摘要`，摘要区分报告中的文件路径、套件和项目。切换目录或项目后如有失效，请重新核对。草稿可能含测试名称，请妥善保管。名称匹配无法判断覆盖是否充分。
+请打开草稿，核对候选的实际断言，修正失效映射，再给 `evidence compare`、`evidence check` 或 `evidence collect` 显式传入 `--test-map $draft`。Vitest 和 Playwright 的本地标识为 `文件名#标题@摘要`，摘要区分报告中的文件路径、套件和项目。切换目录或项目后如有失效，请重新核对。草稿可能含测试名称，请妥善保管。名称匹配无法判断覆盖是否充分。
 
 ### 核对测试是否真的检查了指定字段
 
@@ -79,6 +79,29 @@ specmill-cli evidence suggest --change $change --baseline $baseline --report $re
 3. 点击“确认加入草案”仅修改本页输入。可以继续编辑或删除字段。创建变更或保存草案后，再预览并确认规格基线。原 Markdown 和历史基线保持不变。
 
 建议在浏览器本地生成，依据反引号标出的名称、JSON 键、下划线或小驼峰命名和少量中文短语。推测的字段名可能与实际接口不符。请核对返回值、输入参数和适用条件。手工条件、多用例条件和格式无效的标注不自动补字段。没有建议也可以手写。
+
+#### 在确认字段前比对现有测试
+
+先保存带 `[test:标识]` 的草案，取得该变更和工作区的写会话授权。无需先写 `[assert:]` 或冻结。请在登记的仓库根目录对干净的当前提交运行测试，保留报告和实际退出码。可先运行 `specmill-cli evidence suggest --change $change --draft-version $version --report $report --python $python --draft $draft`，核对映射文件中的具体用例。Vitest 标题已带标识时可以省略 `--test-map`。
+
+```powershell
+specmill-cli evidence compare --change $change --workspace $workspace --grant-file $grant `
+  --report $report --test-map $draft --claimed-commit $commit --claimed-clean true `
+  --exit-status $exitCode --python $python --test-source tests/test_memory.py
+```
+
+CLI 列出条件原文中的候选。重新打开项目，在编辑或规格预览中选择摘录，即可看到对应字段的比对结果。已打开的同版本页面可点“刷新覆盖”。按测试标识分别判断，同名字段不跨用例合并。加 `--json` 查看整次测试结果 `passed`、候选 `fields` 和报告摘要。退出 0 表示比对已完成，报告中的用例仍可能失败或跳过。
+
+| 状态 | 如何处理 |
+| --- | --- |
+| 已覆盖 | 整次运行及该用例均通过，已找到直接断言。按文件和行号核对对象和预期值。 |
+| 需补测 | 成功定位用例，未找到字段的直接断言。核对后补测并重跑。 |
+| 待核对 | 有间接写法或无法可靠定位。请查看源码。 |
+| 未比对 | 缺映射、缺源码、失败、跳过或结果失效。检查提示后重新比对。 |
+
+比对只把测试标识、结果、字段、文件名、行号及版本和摘要等信息暂存在本机服务内存中。每个变更保留最近一次成功提交的整份比对，最多八个变更。单个用例最多列出 128 个字段，超出的字段按待核对处理。比对请求最多 1 MiB。变更版本、工作区绑定或当前提交不符时不展示旧覆盖，服务重启后需重跑。测试时的干净状态、报告对应的提交仍由调用方声明。它不会自动勾选字段、改写草案或登记验收证据。
+
+#### 冻结后核对已声明的字段
 
 在冻结前把关键字段写在用例标识后，例如 `[test:excerpt] [assert:role,occurred_at] 节选保留说话人角色和发生时间`。每条条件指定一个用例、1–16 个不同的字段名，同一用例最多 32 个字段。只支持由英文字母、数字和下划线组成、非数字开头的名称，最长 64 个字符。没有字段声明的条件沿用原流程。
 

@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { decodeSecret, encodeSecret } from '../shared/credentials.js';
 import { readTestReport } from './test-reports.js';
 import { readJUnitCases } from './junit.js';
 import { bindings, suggestMappings } from './test-mapping.js';
-import { inspectSources, type Inspection } from './assertion-sources.js';
+import { inspectSources, inventorySources, type Inspection } from './assertion-sources.js';
+import { compareField, type CoverageSnapshot } from '../shared/field-coverage.js';
+import { suggestFields } from '../shared/field-suggestions.js';
 import { renderCheck, summarizeCheck } from './evidence-check.js';
 
 class CliError extends Error {
@@ -53,12 +55,12 @@ async function reportInput(path: string, python?: string, mapPath?: string) {
   return { bytes, mapping };
 }
 
-async function collectReport(path: string, baselineId: string, exitStatus: string, python?: string, mapPath?: string, inspection?: Inspection) {
+async function parseReport(path: string, exitStatus: string, python?: string, mapPath?: string, includeScope = false) {
   if (!/^(0|[1-9]\d{0,9})$/.test(exitStatus)) throw new CliError('INVALID_ARGUMENT', '--exit-status 必须是测试进程的非负整数退出码。', 2);
   const { bytes, mapping } = await reportInput(path, python, mapPath);
   let parsed, linked;
   try {
-    parsed = python ? readJUnitCases(bytes, python) : readJsonCases(bytes, !!inspection);
+    parsed = python ? readJUnitCases(bytes, python) : readJsonCases(bytes, includeScope);
     linked = bindings(parsed.cases, mapping).linked;
   }
   catch {
@@ -69,6 +71,11 @@ async function collectReport(path: string, baselineId: string, exitStatus: strin
   if (!linked.size) throw new CliError('NO_TEST_LINKS', python
     ? '没有命中测试标识，请按 XML 中的 classname.name 完整匹配，检查模块前缀和参数后缀。'
     : '没有命中测试标识，请核对用例标题或用 evidence suggest 生成映射建议。', 5);
+  return { bytes, mapping, parsed, linked };
+}
+
+async function collectReport(path: string, baselineId: string, exitStatus: string, python?: string, mapPath?: string, inspection?: Inspection) {
+  const { bytes, mapping, parsed, linked } = await parseReport(path, exitStatus, python, mapPath, !!inspection);
   let checks;
   try { checks = inspection && inspectSources(inspection, linked, python); }
   catch {
@@ -126,7 +133,8 @@ async function main() {
             : group === 'handoff' && action === 'show' ? ['--change', '--snapshot', '--file']
           : group === 'run' && action === 'add' ? ['--change', '--workspace', '--grant-file', '--method', '--result', '--exit-status', '--claimed-commit', '--claimed-clean', '--notes', '--request-id']
             : group === 'run' && action === 'list' ? ['--change']
-            : group === 'evidence' && action === 'suggest' ? ['--change', '--baseline', '--report', '--python', '--test-map', '--draft']
+            : group === 'evidence' && action === 'suggest' ? ['--change', '--baseline', '--draft-version', '--report', '--python', '--test-map', '--draft']
+            : group === 'evidence' && action === 'compare' ? ['--change', '--workspace', '--grant-file', '--report', '--python', '--test-map', '--test-source', '--typescript', '--claimed-commit', '--claimed-clean', '--exit-status']
           : group === 'evidence' && action === 'add' ? ['--change', '--grant-file', '--execution', '--criterion-baseline', '--criterion-id', '--criterion-revision', '--criterion-index', '--result', '--actual-commit', '--notes', '--attachment', '--request-id']
             : group === 'evidence' && (action === 'collect' || action === 'check') ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--python', '--test-map', '--test-source', '--typescript', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
             : group === 'evidence' && action === 'list' ? ['--change']
@@ -148,7 +156,8 @@ async function main() {
   const optionalFlags = ['--untracked-file', '--file', '--pending-file'];
   const optionalFor: Record<string, string[]> = { 'run add': ['--exit-status', '--claimed-commit', '--claimed-clean', '--notes'], 'evidence add': ['--actual-commit', '--notes', '--attachment', '--criterion-baseline', '--criterion-revision'], 'target add': ['--workspace', '--notes'], 'proposal submit': ['--target', '--evidence'], 'attachment add': ['--filename', '--content-type'], 'review preview': ['--review-file'] };
   optionalFor['evidence collect'] = optionalFor['evidence check'] = ['--python', '--test-map', '--test-source', '--typescript'];
-  optionalFor['evidence suggest'] = ['--python', '--test-map', '--draft', '--baseline'];
+  optionalFor['evidence suggest'] = ['--python', '--test-map', '--draft', '--baseline', '--draft-version'];
+  optionalFor['evidence compare'] = ['--python', '--test-map', '--typescript'];
   const optionalHere = optionalFor[`${group} ${action}`] ?? [];
   for (const key of allowed.filter(key => !optionalFlags.includes(key) && !optionalHere.includes(key) && !(group === 'handoff' && action === 'show' && (key === '--change' || key === '--snapshot')))) required(key);
   if (group === 'handoff' && action === 'show') {
@@ -159,6 +168,7 @@ async function main() {
     if (Number(stdin) + Number(flags.has('--file')) + Number(flags.has('--pending-file')) !== 1) throw new CliError('INVALID_ARGUMENT', '请指定 --file、--stdin 或 --pending-file 其中之一。', 2);
   } else if (stdin) throw new CliError('INVALID_ARGUMENT', '此命令不支持 --stdin。', 2);
   if (flags.has('--version')) number('--version');
+  if (flags.has('--draft-version') && flags.has('--baseline')) throw new CliError('INVALID_ARGUMENT', '请选择要核对的草案版本或冻结基线。', 2);
   if (flags.has('--binding-version')) number('--binding-version');
   if (flags.has('--criterion-index')) number('--criterion-index');
   if (flags.has('--result') && !['passed', 'failed', 'unknown'].includes(flags.get('--result')!)) throw new CliError('INVALID_ARGUMENT', '--result 只能是 passed、failed 或 unknown。', 2);
@@ -210,6 +220,16 @@ async function main() {
     catch { throw new CliError('GRANT_FILE_ERROR', '无法读取写会话授权文件。', 6); }
     if (typeof grant.sessionId !== 'string' || typeof grant.generation !== 'number' || typeof grant.writerToken !== 'string') throw new CliError('GRANT_FILE_ERROR', '写会话授权文件无效。', 2);
     return grant as Grant & { sessionId: string; generation: number };
+  }
+  async function savedDraft(ref: string) {
+    const change = await request(ref);
+    const draft = change.draft;
+    if (!draft || typeof draft !== 'object' || !('criteria' in draft) || !Array.isArray(draft.criteria) ||
+        !draft.criteria.every((text: unknown) => typeof text === 'string') || typeof change.projectId !== 'string' || typeof change.version !== 'number') {
+      throw new CliError('INVALID_RESPONSE', '未能核对草案内容，请检查服务版本。', 6);
+    }
+    if (change.phase !== 'Draft' && change.phase !== 'Working') throw new CliError('INVALID_STATE', '请在可编辑的草案或开发中变更上比对。', 3);
+    return { projectId: change.projectId, version: change.version, criteria: draft.criteria as string[] };
   }
   let result: Record<string, unknown>;
   let rawMarkdown: string | undefined;
@@ -296,21 +316,33 @@ async function main() {
   } else if (group === 'run' && action === 'list') {
     result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`);
   } else if (group === 'evidence' && action === 'suggest') {
-    const review = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/review`);
-    const context = review.context;
-    if (!context || typeof context !== 'object' || !('baselineId' in context) || typeof context.baselineId !== 'string' ||
-        !Array.isArray(review.criteria) || review.criteria.some(row => typeof row?.text !== 'string' || !Number.isInteger(row.index))) {
-      throw new CliError('INVALID_RESPONSE', '未能核对冻结条件，请检查服务版本。', 6);
-    }
-    if (flags.has('--baseline') && required('--baseline') !== context.baselineId) {
-      throw new CliError('BASELINE_CHANGED', '冻结基线已变化，请核对后重新生成建议。', 3);
+    const ref = '/api/v1/changes/' + encodeURIComponent(required('--change'));
+    let basis, criteria;
+    if (flags.has('--draft-version')) {
+      const version = number('--draft-version');
+      const change = await savedDraft(ref);
+      if (change.version !== version) throw new CliError('VERSION_CONFLICT', '草案版本已变化，请刷新后重新生成映射。', 3);
+      basis = { draftVersion: version };
+      criteria = change.criteria.map((text, i) => ({ text, index: i + 1 }));
+    } else {
+      const review = await request(ref + '/review');
+      const context = review.context;
+      if (!context || typeof context !== 'object' || !('baselineId' in context) || typeof context.baselineId !== 'string' ||
+          !Array.isArray(review.criteria) || review.criteria.some(row => typeof row?.text !== 'string' || !Number.isInteger(row.index))) {
+        throw new CliError('INVALID_RESPONSE', '未能核对冻结条件，请检查服务版本。', 6);
+      }
+      if (flags.has('--baseline') && required('--baseline') !== context.baselineId) {
+        throw new CliError('BASELINE_CHANGED', '冻结基线已变化，请核对后重新生成建议。', 3);
+      }
+      basis = { baselineId: context.baselineId };
+      criteria = review.criteria;
     }
     const python = flags.get('--python');
     const { bytes, mapping } = await reportInput(required('--report'), python, flags.get('--test-map'));
     let proposal;
     try {
       const { cases } = python ? readJUnitCases(bytes, python) : readJsonCases(bytes);
-      proposal = suggestMappings(review.criteria, cases, mapping);
+      proposal = suggestMappings(criteria, cases, mapping);
     } catch {
       throw new CliError('INVALID_TEST_REPORT', '请检查报告、重复的标识和已有映射。JUnit XML 需指定 --python 绝对路径。', 5);
     }
@@ -325,8 +357,51 @@ async function main() {
         throw new CliError('DRAFT_WRITE_FAILED', '写入建议草稿失败，请核对目标路径。', 6);
       }
     }
-    result = { baselineId: context.baselineId, reportSha256: createHash('sha256').update(bytes).digest('hex'),
+    result = { ...basis, reportSha256: createHash('sha256').update(bytes).digest('hex'),
       suggestions, added, draftFile, notice: '仅按名称建议，未写入工作台。请核对真实断言后再用 --test-map 采集。' };
+  } else if (group === 'evidence' && action === 'compare') {
+    if (required('--claimed-clean') !== 'true') throw new CliError('INVALID_TEST_SOURCE', '请在干净的目标提交上重新运行测试后比对。', 5);
+    const grant = await readGrant();
+    const changeId = required('--change');
+    const ref = '/api/v1/changes/' + encodeURIComponent(changeId);
+    const change = await savedDraft(ref);
+    const project = await request('/api/v1/projects/' + encodeURIComponent(change.projectId) + '/workspaces') as {
+      workspaces: { id: string; path: string; version: number }[];
+    };
+    const binding = project.workspaces.find(w => w.id === required('--workspace'));
+    if (!binding || relative(await realpath(binding.path), await realpath(process.cwd())) !== '') {
+      throw new CliError('WORKSPACE_CHANGED', '请在此变更登记的工作区根目录运行比对。', 3);
+    }
+    const python = flags.get('--python');
+    const exitStatus = required('--exit-status');
+    const { bytes, mapping, linked, parsed } = await parseReport(required('--report'), exitStatus, python, flags.get('--test-map'), true);
+    const commit = required('--claimed-commit');
+    if (parsed.framework === 'playwright') throw new CliError('INVALID_TEST_SOURCE', '字段比对仅支持 unittest 和 Vitest。', 5);
+    const criteria = change.criteria.map(text => ({ text }));
+    let tests;
+    try {
+      tests = inventorySources({ paths: testSources, commit, criteria, typescript: flags.get('--typescript') }, linked, python);
+    } catch {
+      throw new CliError('INVALID_TEST_SOURCE', '请核对提交、测试映射与源码。每个 --test-source 须命中已保存条件关联的用例。请指定 --python 或 --typescript 绝对路径。', 5);
+    }
+    const coverage: CoverageSnapshot = {
+      changeId, version: change.version, workspaceId: binding.id, bindingVersion: binding.version, commit,
+      framework: parsed.framework, passed: parsed.success && exitStatus === '0', tests,
+      reportSha256: createHash('sha256').update(bytes).digest('hex'),
+      ...(mapping && { mappingSha256: createHash('sha256').update(mapping).digest('hex') }),
+    };
+    const response = await request(ref + '/field-coverage', { writerSessionId: grant.sessionId, generation: grant.generation, coverage }, grant.writerToken);
+    if (response.status !== 'ready') throw new CliError('INVALID_RESPONSE', '未确认比对结果，请刷新后重试。', 6);
+    const fields = suggestFields(change.criteria.join('\n')).flatMap(row => row.candidates.map(({ field }) =>
+      ({ index: row.index, key: row.key, field, ...compareField(coverage, row.key, field) })));
+    result = { ...coverage, fields };
+    const labels = { covered: '已覆盖', missing: '需补测', unknown: '待核对', unchecked: '未比对' };
+    rawMarkdown = [
+      `已比对 ${tests.length} 个关联用例 · ${commit.slice(0, 12)} · ${coverage.passed ? '测试通过' : '整次测试未通过'}`,
+      ...fields.map(item => `条件 ${item.index} · ${item.key} · ${item.field} · ${labels[item.status]} · ${item.reason}` +
+        (item.file ? ` · ${item.file}${item.line ? ':' + item.line : ''}` : '')),
+      '可在 Web 选择规格摘录查看更多候选字段。比对不会修改规格或记录验收证据。',
+    ].join('\n');
   } else if (group === 'evidence' && (action === 'collect' || action === 'check')) {
     const grant = await readGrant();
     let inspection: Inspection | undefined;

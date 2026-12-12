@@ -16,8 +16,11 @@ type Props = {
   canAdopt: boolean; draftLocked: boolean; onEditCriteria?: (criteria: string, version: number) => void;
 };
 
-function ExcerptSuggestions({ criteria, excerpt, onApply }: { criteria: string[]; excerpt: string; onApply: (text: string) => void }) {
-  const [line, setLine] = useState('');
+function ExcerptSuggestions({ criteria, excerpt, line, setLine, scope, onApply }: {
+  criteria: string[]; excerpt: string; line: string; setLine: (line: string) => void;
+  scope: { changeId: string; version: number; workspaceId: string; head: string | null };
+  onApply: (text: string) => void;
+}) {
   const options = criteria.flatMap((text, index) => {
     const keys = linkedTests(text);
     return keys?.length === 1 ? [{ index, key: keys[0] }] : [];
@@ -33,7 +36,7 @@ function ExcerptSuggestions({ criteria, excerpt, onApply }: { criteria: string[]
         {options.map(item => <option key={item.index} value={item.index}>条件 {item.index + 1} · {item.key}</option>)}
       </select>
     </label>}
-    <FieldSuggestions criteria={criteria.join('\n')} excerpt={excerpt} excerptLine={line === '' ? undefined : Number(line)}
+    <FieldSuggestions scope={scope} criteria={criteria.join('\n')} excerpt={excerpt} excerptLine={line === '' ? undefined : Number(line)}
       disabled={false} onApply={onApply} />
   </>;
 }
@@ -47,6 +50,7 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
   const [path, setPath] = useState('');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selection, setSelection] = useState('');
+  const [excerptLine, setExcerptLine] = useState('');
   const [links, setLinks] = useState<Record<number, string>>({});
   const [sourceRevision, setSourceRevision] = useState('');
   const [previewVersion, setPreviewVersion] = useState<number | null>(null);
@@ -84,13 +88,13 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
       .catch(() => { if (active) setSourceStatus('unavailable'); });
     return () => { active = false; };
   }, [change.id, shown]);
-  function invalidatePreview() { setPreview(null); setSelection(''); setLinks({}); setSourceRevision(''); setPreviewVersion(null); requestId.current = crypto.randomUUID(); }
+  function invalidatePreview() { setPreview(null); setSelection(''); setExcerptLine(''); setLinks({}); setSourceRevision(''); setPreviewVersion(null); requestId.current = crypto.randomUUID(); }
   async function previewSource(event: FormEvent) {
     event.preventDefault(); setError(''); setBusy(true);
     try {
       if (!workspace) throw new ApiError('请选择规格所在的工作区。');
       const result = await readJson<Preview>(await fetch(`/api/v1/workspaces/${workspace.id}/spec-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SpecMill-Request': '1' }, body: JSON.stringify({ expectedBindingVersion: workspace.version, path }) }), '预览规格失败。');
-      setPreview(result); setSelection(previous => previous || result.content.replace(/\r\n?/g, '\n')); setLinks({}); setSourceRevision(''); setPreviewVersion(change.version); requestId.current = crypto.randomUUID();
+      setPreview(result); setSelection(previous => previous || result.content.replace(/\r\n?/g, '\n')); setExcerptLine(''); setLinks({}); setSourceRevision(''); setPreviewVersion(change.version); requestId.current = crypto.randomUUID();
     } catch (err) { setError(err instanceof ApiError ? err.message : '预览失败，请检查工作区。'); } finally { setBusy(false); }
   }
   async function adopt() {
@@ -117,10 +121,12 @@ export function BaselinePanel({ projectId, change, workspaces, refresh, canAdopt
       <label>Markdown 相对路径<input disabled={busy || needsReload} required value={path} onChange={event => { setPath(event.target.value); invalidatePreview(); }} /></label><button disabled={busy || needsReload}>预览规格</button></form>
     }
     {canAdopt && preview && <><p>{preview.committed === true ? '来源与当前提交一致' : preview.committed === false ? '来源尚未提交' : '来源提交状态未知'}</p><pre>{preview.content}</pre>
-      <label>选定的规格摘录<textarea disabled={busy || needsReload} value={selection} onChange={event => { setSelection(event.target.value); requestId.current = crypto.randomUUID(); }} /></label>
+      <label>选定的规格摘录<textarea disabled={busy || needsReload} value={selection} onChange={event => { setSelection(event.target.value); setExcerptLine(''); requestId.current = crypto.randomUUID(); }} /></label>
       {!validSelection && <p role="alert">所选内容为空或不属于当前规格来源。</p>}
       {draftLocked && <p>请先保存草案，重新预览后再确认规格基线。</p>}
-      {canConfirm && previewVersion !== null && onEditCriteria && <ExcerptSuggestions key={selection} criteria={change.criteria} excerpt={selection}
+      {canConfirm && previewVersion !== null && workspace?.version === preview.bindingVersion && onEditCriteria && <ExcerptSuggestions
+        criteria={change.criteria} excerpt={selection} line={excerptLine} setLine={setExcerptLine}
+        scope={{ changeId: change.id, version: previewVersion, workspaceId, head: preview.head ?? null }}
         onApply={criteria => onEditCriteria(criteria, previewVersion)} />}
       <p>当前草案：目标 {change.goal || '无'}；范围 {change.scope || '无'}；非目标 {change.nonGoals || '无'}</p>
       <SpecQualityHints draft={change} />

@@ -12,10 +12,11 @@
 - [test:review.stale] 预览后相关数据变化，拒绝过期确认，不写入本批决定或完成快照。
 - [test:spec.draft] 草案和冻结预览可自查边界、异常、权限与测试关联。提示不代替验证，也不禁止保留手工条件。
 - [test:review.recheck] 切换冻结目标时，列明需复验的条件与实际验证版本。预览不会复用旧证据，用户明确确认后才能记为复用。
-- [test:mapping.suggest] 根据冻结条件与报告建议测试映射，标出缺测和失效映射。可另存草案供人工核对，不覆盖已有文件，不写入证据。
+- [test:mapping.suggest] 根据指定版本的草案或冻结条件与报告建议测试映射，标出缺测和失效映射。可另存草案供人工核对，不覆盖已有文件，不写入证据。
 - [test:evidence.check] 一条命令采集显式关联的结果并核对当前验收缺口。目标未确认时保留全部缺口，重试同一请求时重新核对且不重复登记执行。
 - [test:assertions.review] [assert:evidenceCount,decisionCount] 按测试提交检查指定用例的字段断言。登记通过证据后提示遗漏，重复请求不增加证据，不产生验收决定。
 - [test:fields.suggest] 在草案和选定的规格摘录上给出字段建议，默认不勾选。只把用户确认的字段加入当前编辑内容。保存草案后重新预览，另行确认冻结。
+- [test:fields.compare] 在草案和规格摘录中按对应测试区分直接断言、需补测和不确定项。跳过、失败或版本失效不得显示为已覆盖。比对不自动勾选、不修改规格、不登记证据。
 
 | 测试标识 | 验证入口 |
 | --- | --- |
@@ -26,6 +27,7 @@
 | `[mapping.suggest]`、`[evidence.check]` | [映射建议与采集核对](../../tests/integration/evidence.test.ts) |
 | `[assertions.review]` | [按提交采集与字段核对](../../tests/integration/evidence.test.ts)、[Vitest 语法边界](../../tests/integration/vitest-assertions.test.ts)、[unittest 语法边界](../../tests/python/test_check_assertions.py) |
 | `[fields.suggest]` | [字段识别与条件归属](../../tests/integration/field-suggestions.test.ts)、[确认、保存与冻结](../../tests/e2e/project.spec.ts) |
+| `[fields.compare]` | [覆盖判定](../../tests/integration/field-coverage.test.ts)、[作用域和授权](../../tests/integration/field-coverage-api.test.ts)、[CLI 与 Web 比对](../../tests/e2e/project.spec.ts) |
 
 ## 交付约束
 

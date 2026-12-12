@@ -1,8 +1,11 @@
 import type TS from 'typescript';
-import type { FieldCheck } from '../shared/assertions.js';
+import { fieldPattern, type FieldCheck } from '../shared/assertions.js';
+import type { AssertionInventory } from '../shared/field-coverage.js';
 
-type Requested = { title: string; ancestors?: string[]; fields: string[] };
+type TestLocation = { title: string; ancestors?: string[] };
+type Requested = TestLocation & { fields: string[] };
 type Definition = { ancestors: string[]; line: number; body?: TS.ConciseBody };
+type Scan = { line: number; direct: Map<string, number>; incomplete: boolean };
 
 const unary = new Set(['toBeNull', 'toBeTruthy', 'toBeFalsy', 'toBeDefined', 'toBeUndefined', 'toBeNaN']);
 const equality = new Set(['toEqual', 'toStrictEqual', 'toMatchObject']);
@@ -63,7 +66,7 @@ function assertedFields(ts: typeof TS, call: TS.CallExpression): string[] | unde
   return keys.length ? keys : undefined;
 }
 
-function inspectFile(ts: typeof TS, source: string, tests: Requested[]): FieldCheck[][] {
+function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Scan | undefined)[] {
   const file = ts.createSourceFile('test.ts', source, ts.ScriptTarget.Latest);
   const line = (node: TS.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
   const titles = new Set(tests.map(test => test.title));
@@ -125,26 +128,49 @@ function inspectFile(ts: typeof TS, source: string, tests: Requested[]): FieldCh
   // The parser can recover plausible-looking calls even from a truncated test.
   const diagnostics = (file as TS.SourceFile & { parseDiagnostics?: readonly TS.Diagnostic[] }).parseDiagnostics;
   if (diagnostics?.length === 0 && !shadowsVitest(ts, file.statements)) index(file.statements, []);
-  const scanned = new Map<Definition, ReturnType<typeof scan>>();
-  return tests.map(({ title, ancestors, fields }) => {
+  const scanned = new Map<Definition, Scan>();
+  return tests.map(({ title, ancestors }) => {
     const candidates = definitions.get(title) ?? [];
     const matches = ancestors ? candidates.filter(test =>
       test.ancestors.length === ancestors.length && ancestors.every((part, i) => part === test.ancestors[i])) : candidates;
-    if (matches.length !== 1 || !matches[0].body) return fields.map(field => ({ field, status: 'unknown' }));
-    const { direct, incomplete } = scanned.get(matches[0]) ?? scan(matches[0].body);
-    scanned.set(matches[0], { direct, incomplete });
-    return fields.map(field => direct.has(field)
-      ? { field, status: 'direct', line: direct.get(field) }
-      : { field, status: incomplete ? 'unknown' : 'missing', line: matches[0].line });
+    const [match] = matches;
+    if (matches.length !== 1 || !match.body) return;
+    const result = scanned.get(match) ?? { line: match.line, ...scan(match.body) };
+    scanned.set(match, result);
+    return result;
   });
 }
 
-export function inspectVitest(ts: typeof TS, source: string, tests: Requested[]): FieldCheck[][] {
+function scanVitest(ts: typeof TS, source: string, tests: TestLocation[]) {
   try {
     return inspectFile(ts, source, tests);
   } catch (error) {
     // A syntactically valid expression can exceed TypeScript's parser stack even in a small file.
     if (!(error instanceof RangeError)) throw error;
-    return tests.map(({ fields }) => fields.map(field => ({ field, status: 'unknown' })));
+    return tests.map(() => undefined);
   }
+}
+
+export function inspectVitest(ts: typeof TS, source: string, tests: Requested[]): FieldCheck[][] {
+  return scanVitest(ts, source, tests).map((test, index) => {
+    const { fields } = tests[index];
+    if (!test) return fields.map(field => ({ field, status: 'unknown' }));
+    return fields.map(field => test.direct.has(field)
+      ? { field, status: 'direct', line: test.direct.get(field) }
+      : { field, status: test.incomplete ? 'unknown' : 'missing', line: test.line });
+  });
+}
+
+export function inventoryVitest(ts: typeof TS, source: string, tests: TestLocation[]): AssertionInventory[] {
+  const fieldName = new RegExp(fieldPattern);
+  return scanVitest(ts, source, tests).map(test => {
+    if (!test) return { complete: false, fields: [] };
+    const fields: AssertionInventory['fields'] = [];
+    for (const [field, line] of test.direct) {
+      if (fieldName.test(field)) fields.push({ field, status: 'direct', line });
+      if (fields.length === 128) break;
+    }
+    // Indirect assertions can refer to any field. Only a complete inventory proves absence.
+    return { line: test.line, complete: !test.incomplete && fields.length === test.direct.size, fields };
+  });
 }

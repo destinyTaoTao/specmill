@@ -16,7 +16,10 @@ const emptyDraft = (): DraftFields => ({ title: '', goal: '', scope: '', nonGoal
 const payload = (draft: DraftFields) => ({ ...draft, criteria: draft.criteria.split(/\r?\n/).filter(line => line.trim() !== '') });
 const fromChange = (change: Change): DraftFields => ({ title: change.title, goal: change.goal, scope: change.scope, nonGoals: change.nonGoals, criteria: change.criteria.join('\n') });
 
-function Fields({ value, onChange, disabled }: { value: DraftFields; onChange: (value: DraftFields) => void; disabled: boolean }) {
+function Fields({ value, onChange, disabled, coverage }: {
+  value: DraftFields; onChange: (value: DraftFields) => void; disabled: boolean;
+  coverage?: { changeId: string; version: number } | null;
+}) {
   return <>
     <label>变更标题<input disabled={disabled} required maxLength={200} value={value.title} onChange={event => onChange({ ...value, title: event.target.value })} /></label>
     <label>目标<textarea disabled={disabled} value={value.goal} onChange={event => onChange({ ...value, goal: event.target.value })} /></label>
@@ -24,7 +27,8 @@ function Fields({ value, onChange, disabled }: { value: DraftFields; onChange: (
     <label>非目标<textarea disabled={disabled} value={value.nonGoals} onChange={event => onChange({ ...value, nonGoals: event.target.value })} /></label>
     <label>验收条件（每行一项）<textarea name="criteria" disabled={disabled} value={value.criteria} onChange={event => onChange({ ...value, criteria: event.target.value })} /></label>
     <small>可选关联测试。在条件开头写 <code>[test:sort]</code>，用例标题以 <code>[sort]</code> 开头并空一格。此类条件通过 <code>evidence collect</code> 采集测试报告。关联单个测试时可指定要核对的字段，如 <code>[test:excerpt] [assert:role,occurred_at]</code>。</small>
-    <FieldSuggestions criteria={value.criteria} disabled={disabled} onApply={criteria => onChange({ ...value, criteria })} />
+    {coverage === null ? <p>草案版本已变化，已停止字段比对。请保留未保存的修改后重新打开变更。</p>
+      : <FieldSuggestions criteria={value.criteria} scope={coverage} disabled={disabled} onApply={criteria => onChange({ ...value, criteria })} />}
     <SpecQualityHints draft={payload(value)} />
   </>;
 }
@@ -35,6 +39,7 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
   const editor = useRef<HTMLFormElement>(null);
   const focusCriteria = useRef(false);
   const [editVersion, setEditVersion] = useState(change.version);
+  const [editConflict, setEditConflict] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [cancelVersion, setCancelVersion] = useState(change.version);
   const [showBaseline, setShowBaseline] = useState(false);
@@ -52,6 +57,7 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
     if (!editable || editing || busy || needsReload || version !== change.version) return;
     setDraft({ ...fromChange(change), criteria });
     setEditVersion(version);
+    setEditConflict(false);
     editId.current = crypto.randomUUID();
     focusCriteria.current = true;
     setEditing(true);
@@ -76,7 +82,10 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
         body: JSON.stringify({ requestId: editId.current, expectedVersion: editVersion, payload: payload(draft) }) }), '保存草案失败。');
       editId.current = crypto.randomUUID(); setEditing(false);
       try { await refresh(); } catch { setNeedsReload(true); setError('草案已保存，但刷新失败；请返回后重新打开项目。'); }
-    } catch (err) { setError(err instanceof ApiError ? err.message : '保存结果未知，可用原内容重试。'); } finally { setBusy(false); }
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') setEditConflict(true);
+      setError(err instanceof ApiError ? err.message : '保存结果未知，可用原内容重试。');
+    } finally { setBusy(false); }
   }
   async function transition(action: 'cancel' | 'reopen') {
     setBusy(true); setError('');
@@ -94,8 +103,13 @@ function DraftCard({ projectId, change, workspaces, refresh }: { projectId: stri
     {reviewing && <ReviewPanel key="review" change={change} refresh={refresh} />}
     <p>{change.goal || '尚未填写目标'}</p>
     {transitions.length > 0 && <details><summary>状态历史</summary><ul>{transitions.map(item => <li key={item.id}>{item.createdAt} · 周期 {item.cycle} · {item.from} → {item.to}{item.reason ? ` · 原因：${item.reason}` : ''}</li>)}</ul></details>}
-    {change.phase !== 'Canceled' && !editing && <button disabled={busy || needsReload} onClick={() => { setDraft(fromChange(change)); setEditVersion(change.version); setEditing(true); }}>编辑 {change.title}</button>}
-    {editing && <form ref={editor} aria-label="编辑变更" onSubmit={save}><Fields value={draft} disabled={busy || needsReload} onChange={value => { setDraft(value); editId.current = crypto.randomUUID(); }} /><button disabled={busy || needsReload}>保存草案</button></form>}
+    {change.phase !== 'Canceled' && !editing && <button disabled={busy || needsReload} onClick={() => { setDraft(fromChange(change)); setEditVersion(change.version); setEditConflict(false); setEditing(true); }}>编辑 {change.title}</button>}
+    {editing && <form ref={editor} aria-label="编辑变更" onSubmit={save}>
+      <Fields value={draft} disabled={busy || needsReload}
+        coverage={editConflict || editVersion !== change.version ? null : { changeId: change.id, version: editVersion }}
+        onChange={value => { setDraft(value); editId.current = crypto.randomUUID(); }} />
+      <button disabled={busy || needsReload}>保存草案</button>
+    </form>}
     {change.phase !== 'Canceled' && !canceling && <button disabled={busy || needsReload} onClick={() => { setCancelVersion(change.version); setCanceling(true); }}>取消变更 {change.title}</button>}
     {canceling && <form onSubmit={event => { event.preventDefault(); void transition('cancel'); }}><label>取消原因<input disabled={busy || needsReload} required value={reason} onChange={event => { setReason(event.target.value); transitionId.current = crypto.randomUUID(); }} /></label><button disabled={busy || needsReload}>确认取消</button></form>}
     {change.phase === 'Canceled' && change.baselineId && <label><input type="checkbox" disabled={busy || needsReload} checked={confirmBaseline} onChange={event => setConfirmBaseline(event.target.checked)} />确认继续采用已有规格基线</label>}

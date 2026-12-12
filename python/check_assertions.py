@@ -19,6 +19,7 @@ BINARY = {
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 SEQUENCES = (ast.Tuple, ast.List, ast.ListComp)
 ASSERTIONS = UNARY | BINARY
+MAX_INVENTORY_FIELDS = 128
 
 
 def operands(statement):
@@ -151,34 +152,56 @@ def inspect_method(method):
     return direct, indirect
 
 
-def inspect_test(index, test):
+def inventory_fields(direct, indirect):
+    # A dynamic key or a truncated list prevents inferring that other fields are missing.
+    fields = {}
+    for group in (direct, indirect):
+        for field in group:
+            if isinstance(field, str) and len(field) <= 64 and field.isascii() and field.isidentifier():
+                if field in fields:
+                    continue
+                if len(fields) == MAX_INVENTORY_FIELDS:
+                    return fields, False
+                fields[field] = None
+    return fields, None not in indirect
+
+
+def inspect_test(index, test, inventory):
     parts = test["id"].rsplit(".", 2)
     method = index.get(tuple(parts[1:]))
     checked = inspect_method(method) if method and parts[0] else None
     if checked is None:
+        if inventory:
+            return dict(complete=False, fields=[])
         return [dict(field=field, status="unknown") for field in test["fields"]]
     direct, indirect = checked
+    if inventory:
+        fields, complete = inventory_fields(direct, indirect)
+    else:
+        fields = test["fields"]
     findings = []
-    for field in test["fields"]:
+    for field in fields:
         if field in direct:
             findings.append(dict(field=field, status="direct", line=direct[field]))
         elif field in indirect or None in indirect:
             findings.append(dict(field=field, status="unknown", line=indirect.get(field, indirect.get(None))))
         else:
             findings.append(dict(field=field, status="missing", line=method.lineno))
+    if inventory:
+        return dict(line=method.lineno, complete=complete, fields=findings)
     return findings
 
 
-def inspect_source(source, tests):
+def inspect_source(source, tests, inventory):
     try:
         if len(source.encode("utf-8")) > 1024 * 1024:
             raise ValueError("size")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             index = dict(methods(ast.parse(source)))
-        return [inspect_test(index, test) for test in tests]
+        return [inspect_test(index, test, inventory) for test in tests]
     except (SyntaxError, ValueError, OverflowError, RecursionError, MemoryError):
-        return [[dict(field=field, status="unknown") for field in test["fields"]] for test in tests]
+        return [inspect_test({}, test, inventory) for test in tests]
 
 
 if __name__ == "__main__":
@@ -186,8 +209,9 @@ if __name__ == "__main__":
         # The envelope also includes escaped source, case IDs and field names.
         request = json.loads(sys.stdin.buffer.read(12 * 1024 * 1024).decode("utf-8"))
         tests = request["tests"]
-        if len(tests) > 1000 or any(len(test["fields"]) > 32 for test in tests):
+        inventory = request.get("inventory") is True
+        if len(tests) > 1000 or (not inventory and any(len(test["fields"]) > 32 for test in tests)):
             sys.exit(1)
-        print(json.dumps(inspect_source(request["source"], tests), separators=(",", ":")))
+        print(json.dumps(inspect_source(request["source"], tests, inventory), separators=(",", ":")))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         sys.exit(1)

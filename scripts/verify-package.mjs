@@ -134,7 +134,7 @@ try {
     const xml = join(workDir, 'unittest.xml');
     const map = join(workDir, 'mapping.json');
     const sample = await post(`/api/v1/projects/${project.resourceId}/changes`, {
-      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] [assert:role,occurred_at] 核对角色和时间'] },
+      requestId: 'sample-change', expectedVersion: null, payload: { title: 'Python 样本', goal: '', scope: '', nonGoals: '', criteria: ['[test:example] [assert:role,occurred_at] 核对角色和时间、起止位置'] },
     });
     const baseline = await post(`/api/v1/changes/${sample.resourceId}/baselines`, {
       requestId: 'sample-freeze', expectedVersion: sample.recordVersion, payload: {
@@ -146,9 +146,6 @@ try {
     const writer = ['--change', sample.resourceId, '--grant-file', join(dataDir, 'sample-grant')];
     const common = [...writer, '--workspace', workspace.resourceId];
     const started = cli(['session', 'start', ...common, '--binding-version', '1', '--version', String(baseline.recordVersion), '--tool', 'Python', '--request-id', 'sample-start']);
-    const candidate = cli(['target', 'add', ...common, '--commit', head, '--request-id', 'sample-target']);
-    cli(['proposal', 'submit', ...writer, '--target', candidate.resourceId, '--version', String(started.recordVersion), '--reason', '安装包样本复核', '--request-id', 'sample-propose']);
-    await post(`/api/v1/changes/${sample.resourceId}/acceptance-targets/${candidate.resourceId}/confirm`, { requestId: 'sample-confirm' });
     execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_unittest.py'), xml, 'test_example'], {
       cwd: repoDir, timeout: 30000, windowsHide: true, stdio: 'pipe',
     });
@@ -158,8 +155,16 @@ try {
     if (suggested.added !== 1 || draft.length !== 1 || draft[0].key !== 'example' || draft[0].test !== 'test_example.Example.test_example') {
       throw new Error('安装包生成的 Python 测试映射与样本不符。');
     }
-    const run = cli(['evidence', 'check', ...common, ...reportArgs, '--request-id', 'sample-collect',
-      '--test-map', map, '--test-source', 'test_example.py', '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head]);
+    const sourceArgs = ['--test-map', map, '--test-source', 'test_example.py', '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head];
+    const compared = cli(['evidence', 'compare', ...common, '--python', python, '--report', xml, ...sourceArgs]);
+    if (compared.fields.map(item => item.field + '/' + item.status).join(',') !== 'start/missing,end/missing' ||
+        !compared.tests[0].inventory.fields.some(item => item.field === 'role' && item.status === 'direct' && item.line === 5)) {
+      throw new Error('安装包未正确区分已声明的字段和待确认的建议。');
+    }
+    const candidate = cli(['target', 'add', ...common, '--commit', head, '--request-id', 'sample-target']);
+    cli(['proposal', 'submit', ...writer, '--target', candidate.resourceId, '--version', String(started.recordVersion), '--reason', '安装包样本复核', '--request-id', 'sample-propose']);
+    await post(`/api/v1/changes/${sample.resourceId}/acceptance-targets/${candidate.resourceId}/confirm`, { requestId: 'sample-confirm' });
+    const run = cli(['evidence', 'check', ...common, ...reportArgs, '--request-id', 'sample-collect', ...sourceArgs]);
     const findings = run.summary?.assertions;
     if (findings?.length !== 2 || findings[0].status !== 'direct' || findings[0].line !== 5 ||
         findings[1].status !== 'missing' || findings[1].field !== 'occurred_at') throw new Error('安装包没有区分已断言字段与缺失字段。');

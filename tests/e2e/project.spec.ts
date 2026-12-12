@@ -2,7 +2,10 @@ import { test, expect } from '@playwright/test';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { promisify } from 'node:util';
+import { encodeSecret } from '../../src/shared/credentials.js';
 import { buildApp } from '../../src/server/app.js';
 
 test('user logs in and sees a saved project after restart', async ({ page }, testInfo) => {
@@ -622,6 +625,117 @@ test('[fields.suggest] field suggestions stay local until the user chooses, save
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
     await rm(repoDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('[fields.compare] compares a draft against tested sources without adopting fields or recording evidence', async ({ page }) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'specmill-compare-data-'));
+  const repo = await mkdtemp(join(tmpdir(), 'specmill-compare-repo-'));
+  const port = 43227;
+  const token = 'd'.repeat(64);
+  const app = await buildApp({ dataDir, port, ownerToken: 'test-owner', agentToken: token, webDir: resolve('dist') });
+  const run = promisify(execFile);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const git = async (...args: string[]) => (await run('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args],
+    { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: join(dataDir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } })).stdout.trim();
+  const origin = 'http://127.0.0.1:' + port;
+  try {
+    await git('init', '-q');
+    const file = '引文 fields.test.ts';
+    await writeFile(join(repo, file), "it('[quote] quote', () => {\n  expect(value.start).toBe('never-upload-this');\n});\nit('[other] other', () => expect(value.end).toBe(9));");
+    await writeFile(join(repo, 'spec.md'), '引文保留起止位置');
+    await git('add', '.');
+    await git('commit', '-qm', 'first');
+    const head = await git('rev-parse', 'HEAD');
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(token));
+    await app.listen({ host: '127.0.0.1', port });
+    await page.goto(origin);
+    await page.getByLabel('本次登录口令').fill('test-owner');
+    await page.getByRole('button', { name: '登录' }).click();
+    await page.getByLabel('项目名称').fill('比对样本');
+    await page.getByRole('button', { name: '创建项目' }).click();
+    const open = page.getByRole('button', { name: '打开 比对样本' });
+    await open.click();
+    await page.getByLabel('工作目录').fill(repo);
+    const bound = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/workspaces'));
+    await page.getByRole('button', { name: '登记工作区' }).click();
+    expect((await bound).ok()).toBe(true);
+    const draft = page.getByRole('form', { name: '新建变更' });
+    const criterion = '[test:quote] 引文起止位置';
+    await draft.getByLabel('变更标题').fill('引文核对');
+    await draft.getByLabel('验收条件（每行一项）').fill(criterion);
+    await draft.getByRole('button', { name: '创建变更' }).click();
+    await page.getByRole('button', { name: '规格 引文核对' }).waitFor();
+    const get = async (path: string) => (await app.inject({ url: '/api/v1/' + path, headers: {
+      host: '127.0.0.1:' + port, authorization: 'Bearer ' + token,
+    } })).json();
+    const project = 'projects/' + (await get('projects')).projects[0].id;
+    const change = (await get(project + '/changes')).changes[0].id;
+    const workspace = (await get(project + '/workspaces')).workspaces[0].id;
+    const ref = 'changes/' + change;
+    const cli = (...args: string[]) => run(process.execPath, [resolve('dist-cli/cli/main.js'), ...args, '--change', change, '--workspace', workspace,
+      '--grant-file', join(dataDir, 'grant'), '--data-dir', dataDir, '--server', origin, '--json'], { cwd: repo, timeout: 15000 });
+    await cli('session', 'start', '--binding-version', '1', '--version', '1', '--tool', 'test', '--request-id', 'start-compare');
+    const original = await get(ref);
+    const report = join(dataDir, 'vitest.json');
+    const writeReport = (status: string) => writeFile(report, JSON.stringify({ success: true, numTotalTests: 1, numFailedTestSuites: 0, numFailedTests: 0,
+      testResults: [{ name: join(repo, file), status: 'passed', assertionResults: [
+        { title: '[quote] quote', status, failureMessages: [], ancestorTitles: [] }] }] }));
+    const compare = (clean = 'true', exit = '0') => cli('evidence', 'compare', '--claimed-commit', head, '--claimed-clean', clean, '--exit-status', exit,
+      '--report', report, '--test-source', file, '--typescript', createRequire(import.meta.url).resolve('typescript'));
+    await writeReport('passed');
+    await expect(compare('false')).rejects.toMatchObject({ stderr: expect.stringContaining('INVALID_TEST_SOURCE') });
+    expect((await get(ref + '/field-coverage')).status).toBe('absent');
+    const result = JSON.parse((await compare()).stdout);
+    expect(result.fields.map((item: { status: string }) => item.status)).toEqual(['covered', 'missing']);
+    const snapshot = await get(ref + '/field-coverage');
+    expect(snapshot).toMatchObject({ status: 'ready', coverage: { commit: head, changeId: change, version: original.version } });
+    expect(JSON.stringify(snapshot)).not.toContain('never-upload-this');
+    expect(JSON.stringify(snapshot)).not.toContain(repo.replaceAll('\\', '\\\\'));
+    await page.getByRole('button', { name: '返回项目列表' }).click();
+    await open.click();
+    await page.getByRole('button', { name: '规格 引文核对' }).click();
+    await page.getByLabel('规格工作区').selectOption({ index: 1 });
+    await page.getByLabel('Markdown 相对路径').fill('spec.md');
+    await page.getByRole('button', { name: '预览规格' }).click();
+    const region = page.getByRole('region', { name: '关键字段建议' });
+    await expect(region.locator('[data-field="start"][data-coverage="covered"]')).toContainText('已覆盖');
+    await expect(region.locator('[data-field="end"][data-coverage="missing"]')).toContainText('需补测');
+    await expect(region).toContainText('引文 fields.test.ts:2');
+    await expect(region.locator('input:checked')).toHaveCount(0);
+    await page.getByRole('button', { name: '编辑 引文核对' }).click();
+    await expect(region.locator('[data-field="end"][data-coverage="missing"]')).toBeVisible();
+    await region.getByRole('checkbox', { name: '条件 1 · end' }).check();
+    await writeReport('skipped');
+    await compare();
+    const refresh = region.getByRole('button', { name: '刷新覆盖' });
+    await refresh.click();
+    await expect(region).toContainText('跳过');
+    await expect(region.locator('input:checked')).toHaveCount(0);
+    await expect(region.locator('[data-coverage="covered"]')).toHaveCount(0);
+    await writeReport('passed');
+    const failed = JSON.parse((await compare('true', '1')).stdout);
+    expect(failed.passed).toBe(false);
+    expect(failed.fields.map((item: { status: string }) => item.status)).toEqual(['unchecked', 'unchecked']);
+    await refresh.click();
+    await expect(region).toContainText('整次测试未通过');
+    await expect(region.locator('[data-coverage="covered"]')).toHaveCount(0);
+    await compare();
+    await refresh.click();
+    await expect(region.locator('[data-field="start"][data-coverage="covered"]')).toBeVisible();
+    await git('commit', '--allow-empty', '-qm', 'new HEAD');
+    await refresh.click();
+    await expect(region.locator('[data-coverage="unchecked"]')).toHaveCount(2);
+    expect((await get(ref + '/field-coverage')).status).toBe('stale');
+    await expect(compare()).rejects.toMatchObject({ stderr: expect.stringContaining('COVERAGE_STALE') });
+    expect(await get(ref)).toEqual(original);
+    expect((await get(ref + '/executions')).executions).toHaveLength(0);
+    expect((await get(ref + '/baselines')).baselines).toHaveLength(0);
+  } finally {
+    await page.close();
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

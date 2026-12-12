@@ -122,10 +122,6 @@ describe('execution evidence and acceptance targets', () => {
     const criteria = ['[test:profile.limit] 最近 40 条', '[test:sort] 顺序', '[test:profile.limit,sort] 共同核对', '[test:extra] 补充'];
     const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);
     const path = `/api/v1/changes/${changeId}`;
-    const frozen = await app.inject({ method: 'POST', url: path + '/baselines', headers: ownerHeaders,
-      payload: { requestId: 'map-freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
-    expect(frozen.statusCode).toBe(201);
-    const baseline = frozen.json().resourceId;
     const file = join(dataDir, 'cases.json');
     const draft = join(dataDir, 'draft.json');
     const grant = join(dataDir, 'writer');
@@ -135,9 +131,20 @@ describe('execution evidence and acceptance targets', () => {
         ({ title, status: 'passed', failureMessages: [] })) }] }));
     const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, ['--import', 'tsx', resolve('src/cli/main.ts'), ...args,
       '--change', changeId, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'], { timeout: 20000 })).stdout);
+    const prefreeze = (...args: string[]) => cli('evidence', 'suggest', '--report', file, '--draft-version', '1', ...args);
+    await expect(prefreeze('--baseline', 'other')).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('INVALID_ARGUMENT') });
+    const tentative = await prefreeze('--draft', draft + '.prefreeze');
+    expect(tentative).toMatchObject({ draftVersion: 1, added: 1 });
+    expect(tentative).not.toHaveProperty('baselineId');
+    const frozen = await app.inject({ method: 'POST', url: path + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'map-freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
+    expect(frozen.statusCode).toBe(201);
+    const baseline = frozen.json().resourceId;
+    await expect(prefreeze()).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('VERSION_CONFLICT') });
     const suggest = (id = baseline) => cli('evidence', 'suggest', '--baseline', id, '--report', file, '--draft', draft);
     await expect(suggest('old')).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('BASELINE_CHANGED') });
     const result = await suggest();
+    expect(tentative.suggestions).toEqual(result.suggestions);
     expect(result).toMatchObject({ baselineId: baseline, suggestions: [
       { key: 'profile.limit', conditions: [1, 3], status: 'suggested' },
       { key: 'sort', status: 'linked' }, { key: 'extra', status: 'missing' },
