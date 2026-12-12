@@ -578,7 +578,30 @@ describe('review confirmation and acceptance', () => {
     expect(takeover.statusCode).toBe(201);
     expect((await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/failure-dispositions/preview`, headers: agent, payload: { ...body, requestId: 'gap-new-session-disposition', writerSessionId: newSession.resourceId, generation: newSession.generation, expectedVersion: newSession.recordVersion } })).json().code).toBe('SESSION_EXPIRED');
   }, 60000);
-  it('previews, confirms per criterion, rejects stale previews and completes the final acceptance', async () => {
+  it('distinguishes historical evidence from a missing test and requires explicit reuse after changing target', async () => {
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specContent, git } = await setup();
+    const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
+    const base = `/api/v1/changes/${changeId}`;
+    const review = async () => (await app.inject({ url: base + '/review', headers: ownerHeaders })).json();
+    const post = (path: string, payload: unknown) => app.inject({ method: 'POST', url: base + path, headers: ownerHeaders, payload });
+    const initial = await review();
+    expect(initial.gate).toMatchObject({ canComplete: false, gaps: [{ reason: 'target_required' }, { reason: 'target_required' }] });
+    const criterionId = initial.criteria[0].criterionId;
+    const evidenceId = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'old-sha', 1, criterionId, baselineId, headSha);
+    git(['commit', '-q', '--allow-empty', '-m', 'next']);
+    const nextHead = git(['rev-parse', 'HEAD']).trim();
+    const targetId = (await post('/acceptance-targets', { requestId: 'next-target', payload: { commit: nextHead } })).json().resourceId;
+    expect((await post('/acceptance-proposals', { requestId: 'next-proposal', expectedVersion: 2, payload: { reason: '核对新版本', targetId } })).statusCode).toBe(201);
+    expect((await post(`/acceptance-targets/${targetId}/confirm`, { requestId: 'next-confirm' })).statusCode).toBe(200);
+    const state = await review();
+    expect(state.gate).toMatchObject({ canComplete: false, gaps: [{ reason: 'historical_only' }, { reason: 'missing_evidence' }] });
+    expect(state.criteria[0].evidence[0]).toMatchObject({ actualCommit: headSha, matchesTarget: false, matchesBaseline: true });
+    const preview = await post('/review/preview', { requestId: 'next-preview', payload: { selections: [
+      { criterionId, mode: 'reuse', evidenceIds: [evidenceId], reuseReason: '核对后确认新提交没有修改实现' },
+    ] } });
+    expect(preview.json().gate).toMatchObject({ canComplete: false, gaps: [{ index: 2, reason: 'missing_evidence' }] });
+  }, 30000);
+  it('[review.stale] previews, confirms per criterion, rejects stale previews and completes the final acceptance', async () => {
     const { app, dataDir, projectId, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const criteria = (await app.inject({ url: `/api/v1/changes/${changeId}/baselines/${baselineId}`, headers: ownerHeaders })).json().criteria as { id: string }[];
@@ -595,14 +618,14 @@ describe('review confirmation and acceptance', () => {
       payload: { requestId: 'rev-proposal', expectedVersion: 2, payload: { reason: '证据就绪', targetId } } });
     expect(proposal.statusCode).toBe(201);
     await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/acceptance-targets/${targetId}/confirm`, headers: ownerHeaders, payload: { requestId: 'rev-confirm-target' } });
-    // 未确认目标前预览被拒：先用一个未确认目标的场景验证 TARGET_REQUIRED
-    // agent 可以生成预览；确认只能由用户完成
-    const preview = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/preview`, headers: ownerHeaders,
+    const previewBoth = () => app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/preview`, headers: ownerHeaders,
       payload: { requestId: 'rev-preview-1', payload: { selections: [
         { criterionId: criteria[0].id, mode: 'new', evidenceIds: [evidence1] },
         { criterionId: criteria[1].id, mode: 'new', evidenceIds: [evidence2] },
       ] } } });
+    const preview = await previewBoth();
     expect(preview.statusCode).toBe(201);
+    expect(preview.json().gate).toEqual({ canComplete: true, gaps: [] });
     const previewId = preview.json().resourceId as string;
     // 预览之后新增证据：整批拒绝，无半批结果
     await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'rev-e3', 1, criteria[0].id, baselineId, headSha);
@@ -610,6 +633,12 @@ describe('review confirmation and acceptance', () => {
       payload: { requestId: 'rev-confirm-stale', payload: { previewId, complete: false } } });
     expect(stale.statusCode).toBe(409);
     expect(stale.json().code).toBe('PREVIEW_STALE');
+    const staleFinal = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: ownerHeaders,
+      payload: { requestId: 'rev-final-stale', payload: { previewId, complete: true } } });
+    expect(staleFinal.statusCode).toBe(409);
+    expect(staleFinal.json().code).toBe('PREVIEW_STALE');
+    expect((await previewBoth()).json()).toMatchObject({ resourceId: previewId, stale: true, gate: { canComplete: false } });
+    expect((await app.inject({ url: `/api/v1/changes/${changeId}/handoffs`, headers: ownerHeaders })).json().snapshots).toHaveLength(0);
     const decisionsAfterStale = (await app.inject({ url: `/api/v1/changes/${changeId}/review`, headers: ownerHeaders })).json().criteria as { decision: unknown }[];
     expect(decisionsAfterStale.every(item => item.decision === null)).toBe(true);
     // 重新预览并分批确认（不含最终验收）
@@ -618,6 +647,19 @@ describe('review confirmation and acceptance', () => {
         { criterionId: criteria[0].id, mode: 'new', evidenceIds: [evidence1] },
       ] } } });
     expect(preview2.statusCode).toBe(201);
+    const missingChoice = { canComplete: false, gaps: [{ criterionId: criteria[1].id, index: 2, text: '文档齐全', reason: 'unselected' }] };
+    expect(preview2.json().gate).toEqual(missingChoice);
+    const earlyFinal = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: ownerHeaders,
+      payload: { requestId: 'rev-too-early', payload: { previewId: preview2.json().resourceId, complete: true } } });
+    expect(earlyFinal.statusCode).toBe(409);
+    expect(earlyFinal.json()).toMatchObject({ code: 'GATE_INCOMPLETE', message: expect.stringMatching(/条件 2.*文档齐全.*选择/), gate: missingChoice });
+    const stillPending = (await app.inject({ url: `/api/v1/changes/${changeId}/review`, headers: ownerHeaders })).json();
+    expect(stillPending.snapshot.decisionCount).toBe(0);
+    expect(stillPending.gate.gaps).toEqual([
+      { criterionId: criteria[0].id, index: 1, text: '功能通过', reason: 'unselected' },
+      ...missingChoice.gaps,
+    ]);
+    expect(stillPending.criteria[1].evidence[0]).toMatchObject({ notes: '', matchesBaseline: true, matchesTarget: true });
     const agentConfirm = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: agentHeaders,
       payload: { requestId: 'rev-confirm-agent', payload: { previewId: preview2.json().resourceId, complete: false } } });
     expect(agentConfirm.statusCode).toBe(403);
@@ -675,6 +717,8 @@ describe('review confirmation and acceptance', () => {
       await writeFile(attachmentPath, 'corrupted evidence');
       const changed = (await app.inject({ url: `/api/v1/changes/${changeId}/review`, headers: ownerHeaders })).json();
       expect(changed.criteria[0].decision.valid).toBe(false);
+      expect(changed.gate.gaps[0]).toMatchObject({ index: 1, reason: 'invalid_decision' });
+      expect(changed.gate.gaps[1]).toMatchObject({ index: 2, reason: 'missing_evidence' });
       expect(healthCheck).toHaveBeenCalledTimes(2);
     } finally { healthCheck.mockRestore(); await writeFile(attachmentPath, attachmentContent); }
     const review1 = (await app.inject({ url: `/api/v1/changes/${changeId}/review`, headers: ownerHeaders })).json() as { criteria: { decision: { result: string } | null }[] };
@@ -703,6 +747,7 @@ describe('review confirmation and acceptance', () => {
       payload: { requestId: 'rev-preview-4', expectedSnapshot: Object.fromEntries(Object.entries(finalSnapshot).reverse()), payload: { selections: [{ criterionId: criteria[1].id, mode: 'new', evidenceIds: [evidence2] }] } } });
     expect(previewReplay.statusCode).toBe(201);
     expect(previewReplay.json().resourceId).toBe(finalPreview.json().resourceId);
+    expect(previewReplay.json().gate).toEqual({ canComplete: true, gaps: [] });
     await rm(attachmentPath);
     const missingPrior = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: ownerHeaders,
       payload: { requestId: 'rev-confirm-missing-prior', payload: { previewId: finalPreview.json().resourceId, complete: true } } });
@@ -790,7 +835,7 @@ describe('review confirmation and acceptance', () => {
     expect(reopened.cycle).toBe(2);
   }, 60000);
 
-  it('blocks criteria with undisposed failures, supports waivers and evidence reuse with reason', async () => {
+  it('[review.complete] blocks criteria with undisposed failures, supports waivers and evidence reuse with reason', async () => {
     const { app, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const criteria = (await app.inject({ url: `/api/v1/changes/${changeId}/baselines/${baselineId}`, headers: ownerHeaders })).json().criteria as { id: string }[];
@@ -817,6 +862,7 @@ describe('review confirmation and acceptance', () => {
     const preview1 = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/preview`, headers: ownerHeaders,
       payload: { requestId: 'blk-preview-1', payload: { selections: [{ criterionId: criteria[0].id, mode: 'new', evidenceIds: [evidence1] }] } } });
     expect(preview1.statusCode).toBe(201);
+    expect(preview1.json().gate).toEqual({ canComplete: false, gaps: [{ criterionId: criteria[1].id, index: 2, text: '文档齐全', reason: 'blocking_failure' }] });
     expect((await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: ownerHeaders,
       payload: { requestId: 'blk-confirm-1', payload: { previewId: preview1.json().resourceId, complete: false } } })).statusCode).toBe(200);
     // 复用历史证据必须说明理由
@@ -835,13 +881,14 @@ describe('review confirmation and acceptance', () => {
     const emptyPreview = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/preview`, headers: ownerHeaders,
       payload: { requestId: 'blk-preview-2', payload: { selections: [] } } });
     expect(emptyPreview.statusCode).toBe(201);
+    expect(emptyPreview.json().gate).toEqual({ canComplete: true, gaps: [] });
     const complete = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: ownerHeaders,
       payload: { requestId: 'blk-confirm-2', payload: { previewId: emptyPreview.json().resourceId, complete: true } } });
     expect(complete.statusCode).toBe(200);
     expect(((await app.inject({ url: `/api/v1/changes/${changeId}`, headers: ownerHeaders })).json() as { phase: string }).phase).toBe('Accepted');
   }, 60000);
 
-  it('resolves failures through dispositions and reopens after acceptance', async () => {
+  it('[review.failure] resolves failures through dispositions and reopens after acceptance', async () => {
     const { app, dataDir, projectId, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const criteria = (await app.inject({ url: `/api/v1/changes/${changeId}/baselines/${baselineId}`, headers: ownerHeaders })).json().criteria as { id: string }[];
@@ -864,6 +911,8 @@ describe('review confirmation and acceptance', () => {
     expect(retestAttachment.statusCode).toBe(201);
     const retestPath = join(dataDir, 'attachments', projectId, createHash('sha256').update(retestContent).digest('hex'));
     const retest = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'dsp-retest', 2, criteria[1].id, baselineId, headSha, [retestAttachment.json().resourceId]);
+    const afterRetest = (await app.inject({ url: `/api/v1/changes/${changeId}/review`, headers: ownerHeaders })).json();
+    expect(afterRetest.gate).toMatchObject({ canComplete: false, gaps: [{ index: 1, reason: 'unselected' }, { index: 2, reason: 'blocking_failure' }] });
     // 处置预览：resolved 必须引用补测证据
     const emptyDisposition = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/failure-dispositions/preview`, headers: ownerHeaders,
       payload: { requestId: 'dsp-preview-empty', expectedVersion: 3, payload: { rows: [] } } });
@@ -890,6 +939,8 @@ describe('review confirmation and acceptance', () => {
       payload: { requestId: 'dsp-confirm', payload: { previewId: preview.json().resourceId } } });
     expect(confirmed.statusCode).toBe(200);
     const reviewAfterDisposition = (await app.inject({ url: `/api/v1/changes/${changeId}/review`, headers: ownerHeaders })).json();
+    expect(reviewAfterDisposition.criteria[1].decision).toBeNull();
+    expect(reviewAfterDisposition.gate).toMatchObject({ canComplete: false, gaps: [{ index: 1, reason: 'unselected' }, { index: 2, reason: 'unselected' }] });
     expect(reviewAfterDisposition.criteria[0].dispositions).toEqual([]);
     const history = reviewAfterDisposition.criteria[1].dispositions;
     expect(history).toEqual([expect.objectContaining({ id: confirmed.json().resourceId, cycle: 1, baselineId, failureEvidenceId: failedEvidence.json().resourceId, failureCommit: headSha, outcome: 'resolved', supportingEvidenceIds: [retest], reason: '补测通过，失败已解决', actor: 'user' })]);
@@ -909,6 +960,7 @@ describe('review confirmation and acceptance', () => {
         { criterionId: criteria[1].id, mode: 'new', evidenceIds: [retest] },
       ] } } });
     expect(finalReviewPreview.statusCode).toBe(201);
+    expect(finalReviewPreview.json().gate).toEqual({ canComplete: true, gaps: [] });
     const complete = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/review/confirm`, headers: ownerHeaders,
       payload: { requestId: 'dsp-confirm-final', payload: { previewId: finalReviewPreview.json().resourceId, complete: true } } });
     expect(complete.statusCode).toBe(200);

@@ -31,6 +31,19 @@ async function setup() {
 }
 
 describe('specification baseline', () => {
+  it('rejects malformed test links before freezing an unusable criterion', async () => {
+    const { app, ownerHeaders, workspaceId, changeId } = await setup();
+    const preview = await app.inject({ method: 'POST', url: `/api/v1/workspaces/${workspaceId}/spec-preview`, headers: ownerHeaders,
+      payload: { expectedBindingVersion: 1, path: '需求.md' } });
+    const edited = await app.inject({ method: 'PATCH', url: `/api/v1/changes/${changeId}`, headers: ownerHeaders,
+      payload: { requestId: 'test-links', expectedVersion: 1, payload: { title: '续做', goal: '验证', scope: '', nonGoals: '', criteria: ['人工复核', '[test:sort,sort] 排序'] } } });
+    expect(edited.statusCode).toBe(200);
+    const freeze = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/baselines`, headers: ownerHeaders,
+      payload: { requestId: 'test-links-freeze', expectedVersion: 2, payload: { workspaceId, expectedBindingVersion: 1, path: '需求.md', expectedSha256: preview.json().sha256, selection: '允许跨会话续做。', criterionLinks: [null, null], previousSourceItemId: null } } });
+    expect(freeze.statusCode).toBe(400);
+    expect(freeze.json()).toMatchObject({ code: 'INVALID_TEST_LINK', message: expect.stringContaining('条件 2') });
+  });
+
   it('freezes explicitly selected Markdown and retains it when the source changes', async () => {
     const { app, repoDir, projectId, ownerHeaders, workspaceId, changeId } = await setup();
     const preview = await app.inject({ method: 'POST', url: `/api/v1/workspaces/${workspaceId}/spec-preview`, headers: ownerHeaders,

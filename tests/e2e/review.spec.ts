@@ -83,7 +83,7 @@ test('the user rechecks an ambiguous historical target after migration', async (
   }
 });
 
-test('the user completes the frozen-version acceptance through the review workspace', async ({ page }, testInfo) => {
+test('[review.partial] the user completes the frozen-version acceptance through the review workspace', async ({ page }, testInfo) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-review-data-'));
   const repoDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-review-repo-'));
   const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: 'NUL', GIT_AUTHOR_NAME: '测试', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: '测试', GIT_COMMITTER_EMAIL: 'test@example.com' };
@@ -460,10 +460,25 @@ test('the user completes the frozen-version acceptance through the review worksp
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), JSON.stringify(overflow)).toBe(true);
     await preview.screenshot({ path: testInfo.outputPath('review-preview-mobile.png') });
     await page.setViewportSize({ width: 1280, height: 720 });
+    // 补测处置后仍可能漏选另一项，不能等最终提交时才发现。
+    await choices.first().selectOption('');
+    await previewButton.click();
+    await expect(preview.getByRole('button', { name: /完成最终验收/ })).toBeDisabled();
+    await expect(preview.getByText('还有 1 项未满足最终验收要求')).toBeVisible();
+    await preview.screenshot({ path: testInfo.outputPath('review-gap.png') });
+    await preview.getByRole('button', { name: '处理条件 1：条件一：功能通过' }).click();
+    await expect(choices.first()).toBeFocused();
+    await choices.first().selectOption(evidence1.resourceId);
     await choices.nth(1).selectOption('');
     await expect(page.getByRole('button', { name: /完成最终验收/ })).toHaveCount(0);
     await page.getByRole('button', { name: '生成确认预览' }).click();
     await expect(preview.getByText('本次不确认：未选择')).toBeVisible();
+    await expect(preview.getByRole('button', { name: /完成最终验收/ })).toBeDisabled();
+    await expect(preview.getByRole('button', { name: '仅确认所选条件' })).toBeEnabled();
+    await expect(preview.getByText('还有 1 项未满足最终验收要求')).toBeVisible();
+    await expect(preview.getByText(/只有历史证据/)).toBeVisible();
+    await preview.getByRole('button', { name: '处理条件 2：条件二：文档齐全' }).click();
+    await expect(choices.nth(1)).toBeFocused();
     let dropReviewConfirm = true;
     const reviewConfirmCommands: { requestId: string; payload: { previewId: string; complete: boolean } }[] = [];
     await page.route('**/review/confirm', async route => {
@@ -498,6 +513,8 @@ test('the user completes the frozen-version acceptance through the review worksp
     // 两项已经独立确认，空选择仍可生成预览并完成最终验收。
     await page.getByRole('button', { name: '生成确认预览' }).click();
     await expect(page.getByText('确认预览已生成（选中 0 项）', { exact: false })).toBeVisible();
+    await expect(preview.getByRole('button', { name: /完成最终验收/ })).toBeEnabled();
+    await expect(preview.getByRole('button', { name: '仅确认所选条件' })).toBeDisabled();
     await page.getByRole('button', { name: /完成最终验收/ }).click();
     await expect(page.getByRole('status').filter({ hasText: '已完成冻结版本验收。' })).toBeVisible();
     await expect(page.getByText('该变更已完成冻结版本验收，含 1 项风险豁免；后续问题请重新打开或建立新变更。')).toBeVisible();

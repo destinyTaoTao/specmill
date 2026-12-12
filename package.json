@@ -22,6 +22,7 @@
     "cli": "node dist-cli/cli/main.js",
     "build": "tsc --noEmit && tsc -p tsconfig.server.json && tsc -p tsconfig.cli.json && vite build",
     "verify:package": "node scripts/verify-package.mjs",
+    "verify:sdd": "node scripts/verify-sdd.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --maxWorkers=2",

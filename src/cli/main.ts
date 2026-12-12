@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decodeSecret, encodeSecret } from '../shared/credentials.js';
+import { readTestReport } from './test-reports.js';
+import { testKeyFromTitle } from '../shared/test-links.js';
 
 class CliError extends Error {
   constructor(readonly code: string, message: string, readonly exitCode: number, readonly details: Record<string, unknown> = {}) { super(message); }
@@ -12,7 +14,7 @@ class CliError extends Error {
 type Grant = { requestId: string; sessionId?: string; generation?: number; writerToken: string };
 class InputTooLarge extends Error {}
 let pendingInputFile: string | undefined;
-async function boundedInput(source: AsyncIterable<unknown>, limit = 1024 * 1024) {
+async function boundedBytes(source: AsyncIterable<unknown>, limit: number) {
   const chunks: Buffer[] = []; let size = 0;
   for await (const chunk of source) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
@@ -20,7 +22,34 @@ async function boundedInput(source: AsyncIterable<unknown>, limit = 1024 * 1024)
     if (size > limit) throw new InputTooLarge();
     chunks.push(bytes);
   }
-  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+  return Buffer.concat(chunks);
+}
+
+async function boundedInput(source: AsyncIterable<unknown>, limit = 1024 * 1024) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(await boundedBytes(source, limit));
+}
+
+async function collectReport(path: string, baselineId: string, exitStatus: string) {
+  if (!/^(0|[1-9]\d{0,9})$/.test(exitStatus)) throw new CliError('INVALID_ARGUMENT', '--exit-status 必须是测试进程的非负整数退出码。', 2);
+  let bytes: Buffer;
+  try { bytes = await boundedBytes(createReadStream(resolve(path)), 16 * 1024 * 1024); }
+  catch (error) {
+    if (error instanceof InputTooLarge) throw new CliError('INPUT_TOO_LARGE', '单份测试报告不能超过 16 MiB。', 2);
+    throw new CliError('INPUT_ERROR', '无法读取测试报告。', 6);
+  }
+  let parsed;
+  try { parsed = readTestReport(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
+  catch { throw new CliError('INVALID_TEST_REPORT', '请提供完整的 Vitest 或 Playwright 原生 JSON 测试报告。', 5); }
+  // 只上传显式标识、文件名、结果和原始字节摘要，不发送测试输出、堆栈或完整路径。
+  const tests = parsed.cases.flatMap(({ title, file, result }) => {
+    const key = testKeyFromTitle(title);
+    return key ? [{ key, file, result }] : [];
+  });
+  if (!tests.length) throw new CliError('NO_TEST_LINKS', '报告中没有以 [测试标识] 开头的用例。', 5);
+  return {
+    method: `${parsed.framework} JSON`, result: parsed.success && exitStatus === '0' ? 'passed' : 'failed', exitStatus,
+    report: { baselineId, framework: parsed.framework, sha256: createHash('sha256').update(bytes).digest('hex'), tests },
+  };
 }
 
 async function main() {
@@ -65,6 +94,7 @@ async function main() {
           : group === 'run' && action === 'add' ? ['--change', '--workspace', '--grant-file', '--method', '--result', '--exit-status', '--claimed-commit', '--claimed-clean', '--notes', '--request-id']
             : group === 'run' && action === 'list' ? ['--change']
           : group === 'evidence' && action === 'add' ? ['--change', '--grant-file', '--execution', '--criterion-baseline', '--criterion-id', '--criterion-revision', '--criterion-index', '--result', '--actual-commit', '--notes', '--attachment', '--request-id']
+            : group === 'evidence' && action === 'collect' ? ['--change', '--workspace', '--grant-file', '--baseline', '--report', '--claimed-commit', '--claimed-clean', '--exit-status', '--request-id']
             : group === 'evidence' && action === 'list' ? ['--change']
           : group === 'target' && action === 'add' ? ['--change', '--grant-file', '--commit', '--workspace', '--notes', '--request-id']
             : group === 'target' && action === 'list' ? ['--change']
@@ -229,6 +259,20 @@ async function main() {
     } }, grant.writerToken);
   } else if (group === 'run' && action === 'list') {
     result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`);
+  } else if (group === 'evidence' && action === 'collect') {
+    const grant = await readGrant();
+    const collected = await collectReport(required('--report'), required('--baseline'), required('--exit-status'));
+    result = await request(`/api/v1/changes/${encodeURIComponent(required('--change'))}/executions`, {
+      requestId: required('--request-id'), writerSessionId: grant.sessionId, generation: grant.generation, workspaceId: required('--workspace'),
+      payload: { ...collected, claimedCommit: required('--claimed-commit'), claimedClean: required('--claimed-clean') === 'true' },
+    }, grant.writerToken);
+    const receipt = result.collection;
+    if (result.requestId !== required('--request-id') || typeof result.resourceId !== 'string' || !result.resourceId || typeof result.recordVersion !== 'number' || typeof result.committedAt !== 'string' ||
+        !receipt || typeof receipt !== 'object' || !('sha256' in receipt) || receipt.sha256 !== collected.report.sha256 ||
+        !('baselineId' in receipt) || receipt.baselineId !== collected.report.baselineId || !('framework' in receipt) || receipt.framework !== collected.report.framework ||
+        !('outcomes' in receipt) || !Array.isArray(receipt.outcomes) || !receipt.outcomes.length) {
+      throw new CliError('INVALID_RESPONSE', '未收到匹配的采集回执，请核对服务版本并使用原请求标识重试。', 6);
+    }
   } else if (group === 'evidence' && action === 'add') {
     const grant = await readGrant();
     if (Number(flags.has('--criterion-baseline')) + Number(flags.has('--criterion-revision')) !== 1) throw new CliError('INVALID_ARGUMENT', '请指定 --criterion-baseline 或 --criterion-revision 其中之一。', 2);

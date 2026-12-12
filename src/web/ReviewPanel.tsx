@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, readJson } from './api';
+import { gapActions, type ReviewGate } from '../shared/review-gate';
+import { linkedTests } from '../shared/test-links';
+
+function currentEvidence(item: { matchesTarget: boolean; matchesBaseline: boolean }) {
+  return item.matchesTarget && item.matchesBaseline;
+}
 
 type Change = { id: string; phase: string; version: number; baselineId: string | null };
 type Disposition = { id: string; criterionId: string; criterionText: string | null; cycle: number; baselineId: string; targetId: string | null; targetCommit: string | null; failureEvidenceId: string; failureCommit: string | null; failureNotes: string; outcome: string; supportingEvidenceIds: string[]; reason: string; actor: string; createdAt: string };
@@ -7,7 +13,8 @@ type ReviewData = {
   context: { cycle: number; baselineId: string; criterionRevisionId: string; target: { id: string; commitSha: string; status: string; confirmedAt: string } | null; targetOrderUncertain: boolean; phase: string };
   snapshot: { version: number; cycle: number; baselineId: string; criterionRevisionId: string; targetId: string | null; observationId: string | null; evidenceCount: number; decisionCount: number; dispositionCount: number };
   observation: { path: string; bindingVersion: number; createdAt: string; head: string | null; dirty: boolean; stable: boolean } | null;
-  criteria: { criterionId: string; index: number; text: string; decision: { result: string; reason: string; evidenceIds: string[]; createdAt: string; valid: boolean } | null; blockingFailures: { id: string; actualCommit: string | null; notes: string }[]; dispositions: Disposition[]; evidence: { id: string; actualCommit: string | null; formal: boolean; healthy: boolean; matchesTarget: boolean; createdAt: string }[] }[];
+  gate: ReviewGate;
+  criteria: { criterionId: string; index: number; text: string; decision: { result: string; reason: string; evidenceIds: string[]; createdAt: string; valid: boolean } | null; blockingFailures: { id: string; actualCommit: string | null; notes: string }[]; dispositions: Disposition[]; evidence: { id: string; actualCommit: string | null; formal: boolean; healthy: boolean; matchesTarget: boolean; matchesBaseline: boolean; notes: string; createdAt: string }[] }[];
   retiredDispositions: Disposition[];
   accepted: boolean;
 };
@@ -29,7 +36,14 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
   const [readError, setReadError] = useState('');
   const [notice, setNotice] = useState('');
   const [previewId, setPreviewId] = useState('');
-  const [previewDetails, setPreviewDetails] = useState<{ data: ReviewData; selections: SelectionMap } | null>(null);
+  const [previewDetails, setPreviewDetails] = useState<{ data: ReviewData; selections: SelectionMap; gate: ReviewGate } | null>(null);
+  const criterionRows = useRef(new Map<string, HTMLLIElement>());
+  function focusGap(id: string) {
+    const row = criterionRows.current.get(id);
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    (row.querySelector<HTMLElement>('select:enabled, button[data-dispose]:enabled') ?? row).focus({ preventScroll: true });
+  }
   const [confirmUncertain, setConfirmUncertain] = useState(false);
   const [continueUncertain, setContinueUncertain] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -106,11 +120,12 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
     const sequence = loadSequence.current;
     setBusy(true); setError(''); setNotice(''); setPreviewId(''); setPreviewDetails(null);
     try {
-      const receipt = await readJson<{ resourceId: string }>(await fetch(`/api/v1/changes/${change.id}/review/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SpecMill-Request': '1' }, body: JSON.stringify({ requestId: requestId.current, expectedSnapshot: data.snapshot, payload: { selections: chosen } }) }), '生成确认预览失败。');
+      const receipt = await readJson<{ resourceId: string; gate: ReviewGate; stale?: boolean }>(await fetch(`/api/v1/changes/${change.id}/review/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SpecMill-Request': '1' }, body: JSON.stringify({ requestId: requestId.current, expectedSnapshot: data.snapshot, payload: { selections: chosen } }) }), '生成确认预览失败。');
       requestId.current = crypto.randomUUID();
       if (sequence !== loadSequence.current) { setError('审阅状态已更新，请重新生成预览。'); return; }
+      if (receipt.stale || !receipt.gate) { setReadError('审阅状态已变化，请重新读取后生成预览。'); return; }
       setPreviewId(receipt.resourceId);
-      setPreviewDetails({ data, selections: Object.fromEntries(chosen.map(item => [item.criterionId, selections[item.criterionId]])) });
+      setPreviewDetails({ data, gate: receipt.gate, selections: Object.fromEntries(chosen.map(item => [item.criterionId, selections[item.criterionId]])) });
       setNotice(`确认预览已生成（选中 ${chosen.length} 项）；确认前如证据或失败处置发生变化，预览会过期。`);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'REVIEW_CHANGED') { requestId.current = crypto.randomUUID(); setReadError('审阅状态已变化，请重新读取后生成预览。'); }
@@ -131,7 +146,13 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
     } catch (err) {
       const uncertain = !(err instanceof ApiError) || err.status === undefined || err.status >= 500;
       if (uncertain) setConfirmUncertain(true);
-      else { pendingConfirm.current = null; setConfirmUncertain(false); requestId.current = crypto.randomUUID(); }
+      else {
+        pendingConfirm.current = null; setConfirmUncertain(false); requestId.current = crypto.randomUUID();
+        if (err.code === 'PREVIEW_STALE' || err.code === 'GATE_INCOMPLETE' || err.code === 'EVIDENCE_NOT_QUALIFIED') {
+          setPreviewId(''); setPreviewDetails(null);
+          await reload().catch(() => {});
+        }
+      }
       setError(uncertain ? '确认结果未知，请重试原确认。' : err instanceof ApiError ? err.message : '确认失败。');
     } finally { setBusy(false); }
   }
@@ -220,31 +241,52 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
       <p>失败处置仅适用于确认时的目标；更换目标后需要重新处置。</p>
       <p>审阅上下文：周期 {data.context.cycle} · 冻结基线 {data.context.baselineId.slice(0, 8)}… · 实现目标 {data.context.target ? `${data.context.target.commitSha.slice(0, 12)}…（${data.context.target.status === 'confirmed' ? '已确认' : '候选'}）` : '尚未确认'}</p>
       {data.context.targetOrderUncertain && <p role="alert">历史实现目标的确认顺序无法确定。{data.accepted ? '历史验收记录会保留；重新打开变更后可重新确认目标。' : '请到“证据与验收”的目标候选中重新生成并确认目标；历史验收记录不会改写。'}</p>}
+      {change.phase === 'Reviewing' && !data.context.target && <p className="review-hint">请先在“实现目标候选”中核对并确认验收提交。</p>}
       <ul>{data.criteria.map(criterion => {
         const selection = selections[criterion.criterionId];
         const chosenEvidence = criterion.evidence.find(item => item.id === selection?.evidenceId);
         const decision = decidedOrWaived(criterion.criterionId);
-        return <li key={criterion.criterionId}>
+        const gap = data.gate.gaps.find(item => item.criterionId === criterion.criterionId);
+        return <li key={criterion.criterionId} tabIndex={-1} ref={node => {
+          if (node) criterionRows.current.set(criterion.criterionId, node);
+          else criterionRows.current.delete(criterion.criterionId);
+        }}>
           <p>条件 {criterion.index}：{criterion.text}{decision ? ` · ${!decision.valid ? '已有决定的依据不可用，需重新确认' : decision.result === 'waived' ? '已豁免' : '已确认通过'}（${decision.createdAt}）` : criterion.blockingFailures.length > 0 ? ` · 被未处置失败阻塞（${criterion.blockingFailures.length} 项）` : ' · 待确认'}</p>
           {decision && <p>决定：{decision.reason} · 引用证据 {decision.evidenceIds.length} 项</p>}
+          {change.phase === 'Reviewing' && gap && gap.reason !== 'target_required' && (!chosenEvidence || gap.reason === 'blocking_failure') && <p className="review-hint">{gapActions[gap.reason]}</p>}
+          {gap?.reason === 'missing_evidence' && !!linkedTests(criterion.text)?.length && <button onClick={() => {
+            const runs = document.getElementById(`runs-${change.id}`);
+            if (runs instanceof HTMLDetailsElement) {
+              runs.open = true;
+              runs.querySelector('summary')?.focus();
+              runs.scrollIntoView({ block: 'start' });
+            }
+          }}>查看执行记录中的跳过与缺测项</button>}
           <DispositionHistory items={criterion.dispositions} />
           {decision && criterion.blockingFailures.length > 0 && <p>该条件仍有 {criterion.blockingFailures.length} 项未处置失败，阻止最终验收。</p>}
           {(!decision || !decision.valid) && change.phase === 'Reviewing' && criterion.evidence.length > 0 && <div>
-            <label>选择证据<select disabled={locked || criterion.blockingFailures.length > 0} value={selection?.evidenceId ?? ''} onChange={event => { setPreviewId(''); setNotice(''); requestId.current = crypto.randomUUID(); setSelections(previous => ({ ...previous, [criterion.criterionId]: { mode: criterion.evidence.find(item => item.id === event.target.value)?.matchesTarget === false ? 'reuse' : 'new', evidenceId: event.target.value, reuseReason: previous[criterion.criterionId]?.reuseReason ?? '' } })); }}><option value="">不确认此条件</option>{criterion.evidence.map(item => <option key={item.id} value={item.id} disabled={!item.formal || !item.healthy}>{item.id.slice(0, 8)}… · 版本 {item.actualCommit?.slice(0, 10) ?? '未声明'}{!item.formal || !item.healthy ? '（证据不合格）' : item.matchesTarget ? '（与目标一致）' : '（历史版本，需复用理由）'}</option>)}</select></label>
+            <label>选择证据<select disabled={locked || criterion.blockingFailures.length > 0} value={selection?.evidenceId ?? ''} onChange={event => {
+              setPreviewId(''); setNotice(''); requestId.current = crypto.randomUUID();
+              const evidenceId = event.target.value;
+              const item = criterion.evidence.find(candidate => candidate.id === evidenceId);
+              setSelections(previous => ({ ...previous, [criterion.criterionId]: { mode: item && !currentEvidence(item) ? 'reuse' : 'new', evidenceId, reuseReason: previous[criterion.criterionId]?.reuseReason ?? '' } }));
+            }}><option value="">不确认此条件</option>{criterion.evidence.map(item => <option key={item.id} value={item.id} disabled={!item.formal || !item.healthy}>{item.id.slice(0, 8)}… · 版本 {item.actualCommit?.slice(0, 10) ?? '未声明'}{!item.formal || !item.healthy ? '（证据不合格）' : currentEvidence(item) ? '（与目标一致）' : '（历史版本，需复用理由）'}</option>)}</select></label>
+            {chosenEvidence?.notes && <p>{chosenEvidence.notes}</p>}
+            {selection?.mode === 'new' && chosenEvidence?.matchesTarget && !chosenEvidence.matchesBaseline && <p>所选证据属于历史基线，请切换复用模式并说明理由。</p>}
             {selection && selection.evidenceId !== '' && <label>确认模式<select disabled={locked} value={selection.mode} onChange={event => { setPreviewId(''); setNotice(''); requestId.current = crypto.randomUUID(); setSelections(previous => ({ ...previous, [criterion.criterionId]: { ...previous[criterion.criterionId], mode: event.target.value as 'new' | 'reuse' } })); }}><option value="new">当前版本核对通过</option><option value="reuse">复用历史证据（需说明理由）</option></select></label>}
             {selection?.mode === 'new' && chosenEvidence && !chosenEvidence.matchesTarget && <p>所选证据的验证版本与当前目标不一致；如需继续使用，请切换复用模式并说明理由。</p>}
             {selection && selection.mode === 'reuse' && <label>复用理由<input disabled={locked} value={selection.reuseReason} onChange={event => { setPreviewId(''); setNotice(''); requestId.current = crypto.randomUUID(); setSelections(previous => ({ ...previous, [criterion.criterionId]: { ...previous[criterion.criterionId], reuseReason: event.target.value } })); }} /> </label>}
           </div>}
-          {criterion.blockingFailures.length > 0 && change.phase === 'Reviewing' && <div><p>未处置失败：{criterion.blockingFailures.map(item => <span key={item.id}> {item.id.slice(0, 8)}…（版本 {item.actualCommit?.slice(0, 10) ?? '未声明'}）</span>)}</p>
+          {criterion.blockingFailures.length > 0 && change.phase === 'Reviewing' && <div><p>未处置失败：{criterion.blockingFailures.map(item => <span key={item.id}> {item.id.slice(0, 8)}…（版本 {item.actualCommit?.slice(0, 10) ?? '未声明'}）{item.notes && ` · ${item.notes}`}</span>)}</p>
             {dispositionFor === criterion.criterionId ? <div>
               <label>选择失败<select disabled={locked || dispositionUncertain} value={dispositionFailure} onChange={event => { invalidateDisposition(); setDispositionFailure(event.target.value); }}>{criterion.blockingFailures.map(item => <option key={item.id} value={item.id}>{item.id}（版本 {item.actualCommit ?? '未声明'}）</option>)}</select></label>
               <label>处置方式<select disabled={locked || dispositionUncertain} value={dispositionOutcome} onChange={event => { invalidateDisposition(); setDispositionOutcome(event.target.value as 'resolved' | 'not_applicable'); }}><option value="resolved">已解决（需补测证据）</option><option value="not_applicable">不适用（需说明依据）</option></select></label>
-              {dispositionOutcome === 'resolved' && <label>补测证据<select disabled={locked || dispositionUncertain} value={dispositionEvidence} onChange={event => { invalidateDisposition(); setDispositionEvidence(event.target.value); }}><option value="">请选择</option>{criterion.evidence.filter(item => item.healthy && item.formal && item.matchesTarget).map(item => <option key={item.id} value={item.id}>{item.id}</option>)}</select></label>}
+              {dispositionOutcome === 'resolved' && <label>补测证据<select disabled={locked || dispositionUncertain} value={dispositionEvidence} onChange={event => { invalidateDisposition(); setDispositionEvidence(event.target.value); }}><option value="">请选择</option>{criterion.evidence.filter(item => item.healthy && item.formal && currentEvidence(item)).map(item => <option key={item.id} value={item.id}>{item.id}</option>)}</select></label>}
               <label>理由或依据<input disabled={locked || dispositionUncertain} value={dispositionReason} onChange={event => { invalidateDisposition(); setDispositionReason(event.target.value); }} /></label>
               <button disabled={locked || dispositionUncertain || !dispositionReason.trim() || (dispositionOutcome === 'resolved' && !dispositionEvidence)} onClick={() => { void previewDisposition(); }}>预览处置</button>
               <button disabled={locked || dispositionUncertain} onClick={() => { setDispositionFor(''); invalidateDisposition(); }}>取消</button>
               {dispositionPreview && <section className="review-preview" aria-label="失败处置预览"><h6>失败处置预览</h6><p>条件：{dispositionPreview.criterion}</p><p>失败证据：{dispositionPreview.failureId}</p><p>冻结提交：{dispositionPreview.target ?? '尚未确认'}</p><p>处置：{dispositionPreview.outcome === 'resolved' ? `已解决；补测证据 ${dispositionPreview.evidenceId}` : '不适用'}</p><p>理由：{dispositionPreview.reason}</p><p>此处置只解除指定失败的阻塞，不自动确认条件通过。</p><button disabled={busy || (!dispositionUncertain && readBlocked) || confirmUncertain || continueUncertain || waiveUncertain || refreshFailed} onClick={() => { void confirmDisposition(); }}>确认处置</button></section>}
-            </div> : <button disabled={locked || dispositionUncertain} onClick={() => { invalidateDisposition(); setDispositionFor(criterion.criterionId); setDispositionFailure(criterion.blockingFailures[0].id); setDispositionOutcome('resolved'); setDispositionEvidence(''); setDispositionReason(''); }}>处置失败</button>}
+            </div> : <button data-dispose disabled={locked || dispositionUncertain} onClick={() => { invalidateDisposition(); setDispositionFor(criterion.criterionId); setDispositionFailure(criterion.blockingFailures[0].id); setDispositionOutcome('resolved'); setDispositionEvidence(''); setDispositionReason(''); }}>处置失败</button>}
           </div>}
           {(!decision || !decision.valid || criterion.blockingFailures.length > 0) && change.phase === 'Reviewing' && <div>
             {waiving !== criterion.criterionId && <button disabled={locked || waiveUncertain || !data.context.target} onClick={() => { setWaiving(criterion.criterionId); setWaiveReason(''); }}>风险豁免</button>}
@@ -256,6 +298,13 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
       {change.phase === 'Reviewing' && data.context.target && <div>
         <button disabled={locked || (selectedRows().length === 0 && !data.criteria.every(item => item.decision?.valid))} onClick={() => { void runPreview(); }}>生成确认预览</button>
         {previewId !== '' && previewDetails && <section className="review-preview" aria-label="验收确认预览"><h6>验收确认预览</h6>
+          {!previewDetails.gate.canComplete && <div className="review-gaps" role="status">
+            <strong>还有 {previewDetails.gate.gaps.length} 项未满足最终验收要求</strong>
+            {previewDetails.gate.gaps.map(gap => <div key={gap.criterionId}>
+              <button disabled={locked} onClick={() => focusGap(gap.criterionId)}>处理条件 {gap.index}：{gap.text}</button>
+              <p>{gapActions[gap.reason]}</p>
+            </div>)}
+          </div>}
           <p>冻结基线：{previewDetails.data.context.baselineId}</p>
           <p>冻结提交：{previewDetails.data.context.target?.commitSha}。工作区中尚未采用的修改不属于本次验收。</p>
           {previewDetails.data.observation ? <p>最近工作区观察：{previewDetails.data.observation.createdAt}，路径 {previewDetails.data.observation.path}，绑定版本 {previewDetails.data.observation.bindingVersion}，HEAD {previewDetails.data.observation.head ?? '无提交'}，{previewDetails.data.observation.dirty ? '存在未提交修改' : '无已观察到的未提交修改'}{previewDetails.data.observation.stable ? '' : '；观察不稳定，需重新核对'}。这是历史观察，不代表当前文件状态。</p> : <p>尚无该目标工作区的观察记录，请按需核对实际文件。</p>}
@@ -265,9 +314,9 @@ export function ReviewPanel({ change, refresh }: { change: Change; refresh: () =
             const reason = criterion.blockingFailures.length ? '存在未处置失败' : criterion.decision && !criterion.decision.valid ? '已有决定的证据不可用' : criterion.decision ? (criterion.decision.result === 'waived' ? `已有风险豁免：${criterion.decision.reason}` : '已有确认决定') : !criterion.evidence.some(item => item.formal && item.healthy) ? '没有合格证据' : '未选择';
             return <li key={criterion.criterionId}><p>{criterion.text}</p>{choice && evidence ? <p>本次确认：证据 {evidence.id}，验证版本 {evidence.actualCommit ?? '未声明'}；{choice.mode === 'reuse' ? `复用理由：${choice.reuseReason}` : '当前版本核对通过'}</p> : <p>本次不确认：{reason}</p>}</li>;
           })}</ul>
-          <button disabled={busy || (!confirmUncertain && readBlocked) || refreshFailed || continueUncertain || waiveUncertain || dispositionUncertain || (confirmUncertain && pendingConfirm.current?.payload.complete !== false)} onClick={() => { void confirmReview(false); }}>{confirmUncertain && pendingConfirm.current?.payload.complete === false ? '重试确认所选条件' : '仅确认所选条件'}</button>
+          <button disabled={Object.keys(previewDetails.selections).length === 0 || busy || (!confirmUncertain && readBlocked) || refreshFailed || continueUncertain || waiveUncertain || dispositionUncertain || (confirmUncertain && pendingConfirm.current?.payload.complete !== false)} onClick={() => { void confirmReview(false); }}>{confirmUncertain && pendingConfirm.current?.payload.complete === false ? '重试确认所选条件' : '仅确认所选条件'}</button>
           <p>最终验收要求全部条件均有有效决定或豁免。</p>
-          <button disabled={busy || (!confirmUncertain && readBlocked) || refreshFailed || continueUncertain || waiveUncertain || dispositionUncertain || (confirmUncertain && pendingConfirm.current?.payload.complete !== true)} onClick={() => { void confirmReview(true); }}>{confirmUncertain && pendingConfirm.current?.payload.complete === true ? '重试最终验收' : '完成最终验收'}（冻结提交 {previewDetails.data.context.target?.commitSha}）</button></section>}
+          <button disabled={!previewDetails.gate.canComplete || busy || (!confirmUncertain && readBlocked) || refreshFailed || continueUncertain || waiveUncertain || dispositionUncertain || (confirmUncertain && pendingConfirm.current?.payload.complete !== true)} onClick={() => { void confirmReview(true); }}>{confirmUncertain && pendingConfirm.current?.payload.complete === true ? '重试最终验收' : '完成最终验收'}（冻结提交 {previewDetails.data.context.target?.commitSha}）</button></section>}
         <button disabled={busy || (!continueUncertain && readBlocked) || confirmUncertain || waiveUncertain || dispositionUncertain || refreshFailed} onClick={() => { void continueWorking(); }}>{continueUncertain ? '重试继续实现' : '继续实现（回到开发阶段）'}</button>
       </div>}
       {data.accepted && <p>该变更已完成冻结版本验收{data.criteria.some(item => item.decision?.result === 'waived') ? `，含 ${data.criteria.filter(item => item.decision?.result === 'waived').length} 项风险豁免` : ''}；后续问题请重新打开或建立新变更。</p>}

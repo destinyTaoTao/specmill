@@ -20,7 +20,7 @@ afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
-async function setup(maxProjectRecordsBytes?: number) {
+async function setup(maxProjectRecordsBytes?: number, criteria = ['测试全部通过', '文档齐全']) {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-evidence-data-')); dirs.push(dataDir);
   const repoDir = await mkdtemp(join(tmpdir(), 'specmill-evidence-repo-')); dirs.push(repoDir);
   const git = (args: string[]) => {
@@ -45,7 +45,7 @@ async function setup(maxProjectRecordsBytes?: number) {
     payload: { requestId: 'ev-workspace', expectedVersion: null, payload: { workspaceId: null, path: repoDir } } });
   const workspaceId = workspace.json().resourceId as string;
   const change = await app.inject({ method: 'POST', url: `/api/v1/projects/${projectId}/changes`, headers: ownerHeaders,
-    payload: { requestId: 'ev-change', expectedVersion: null, payload: { title: '证据变更', goal: '验证证据流程', scope: '', nonGoals: '', criteria: ['测试全部通过', '文档齐全'] } } });
+    payload: { requestId: 'ev-change', expectedVersion: null, payload: { title: '证据变更', goal: '验证证据流程', scope: '', nonGoals: '', criteria } } });
   const changeId = change.json().resourceId as string;
   const specSha = createHash('sha256').update(specContent, 'utf8').digest('hex');
   return { app, dataDir, repoDir, projectId, workspaceId, changeId, ownerHeaders, git, headSha, specSha, specContent };
@@ -58,6 +58,95 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
 }
 
 describe('execution evidence and acceptance targets', () => {
+  it('collects only explicitly linked tests against the frozen baseline in one retryable CLI request', async () => {
+    const criteria = ['[test:sort] 排序', '[test:trim] 清理', '[test:a,b] 两项都要通过', '人工复核'];
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specSha, dataDir } = await setup(undefined, criteria);
+    const path = `/api/v1/changes/${changeId}`;
+    const read = async (name: string) => (await app.inject({ url: path + '/' + name, headers: ownerHeaders })).json();
+    const frozen = await app.inject({ method: 'POST', url: path + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'collect-freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
+    expect(frozen.statusCode).toBe(201);
+    const baselineId = frozen.json().resourceId;
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    const grant = join(dataDir, 'grant');
+    const file = join(dataDir, 'vitest.json');
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, ['--import', 'tsx', resolve('src/cli/main.ts'), ...args,
+      '--change', changeId, '--workspace', workspaceId, '--grant-file', grant, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'], { timeout: 20000 })).stdout);
+    await cli('session', 'start', '--version', '2', '--binding-version', '1', '--tool', 'SDD', '--request-id', 'collect-start');
+    const collect = (request: string, clean = true, exit = 0, baseline = baselineId) => cli('evidence', 'collect', '--baseline', baseline, '--report', file,
+      '--request-id', request, '--claimed-commit', headSha, '--claimed-clean', String(clean), '--exit-status', String(exit));
+    const report = async (tests: [string, string][]) => {
+      const failures = tests.filter(([, status]) => status === 'failed').length;
+      const json = JSON.stringify({ success: !failures, numTotalTests: tests.length, numFailedTestSuites: failures ? 1 : 0, numFailedTests: failures,
+        testResults: [{ name: '/private/review.test.ts', status: failures ? 'failed' : 'passed',
+          assertionResults: tests.map(([title, status]) => ({ title, status, failureMessages: status === 'failed' ? ['private output'] : [] })) }] });
+      await writeFile(file, json);
+      return createHash('sha256').update(json).digest('hex');
+    };
+    const sha = await report([['[trim] skip', 'pending'], ['[a] partial', 'passed'], ['[sort] order', 'passed'], ['unrelated [b]', 'passed']]);
+    const receipt = await collect('collect-1');
+    expect(receipt.collection).toMatchObject({ sha256: sha, framework: 'vitest', baselineId,
+      outcomes: [{ index: 1, result: 'passed' }, { index: 2, result: 'skipped' }, { index: 3, result: 'missing' }] });
+    expect(await collect('collect-1')).toEqual(receipt);
+    const after = await read('review');
+    expect(after.snapshot).toMatchObject({ evidenceCount: 1, decisionCount: 0, dispositionCount: 0 });
+    expect(after.criteria[0].evidence[0]).toMatchObject({ actualCommit: headSha, formal: true, notes: expect.stringContaining('[sort]') });
+    const fabricated = await app.inject({ method: 'POST', url: path + '/evidence', headers: ownerHeaders, payload: {
+      requestId: 'collect-skip-as-pass', payload: { executionId: receipt.resourceId, criterion: { kind: 'baseline', baselineId, criterionId: after.criteria[1].criterionId },
+        criterionIndex: 2, result: 'passed', actualCommit: headSha },
+    } });
+    expect(fabricated.statusCode).toBe(422);
+    expect(fabricated.json().code).toBe('TEST_REPORT_REQUIRED');
+    const runs = (await read('executions')).executions;
+    expect(runs).toMatchObject([{ notes: expect.stringContaining(sha) }]);
+    expect(runs[0].notes).toContain('跳过 [trim]');
+    expect(runs[0].notes).toContain('缺测 [b]');
+    expect(runs[0].notes).not.toContain('缺测 [a]');
+    await expect(collect('wrong-baseline', true, 0, 'old')).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('BASELINE_CHANGED') });
+    await report([['[trim] check', 'failed'], ['[sort] check', 'passed']]);
+    await expect(collect('collect-1', true, 1)).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('REQUEST_ID_CONFLICT') });
+    await collect('collect-2', true, 1);
+    await report([['[trim] check', 'passed']]);
+    await collect('dirty', false);
+    await collect('nonzero', true, 1);
+    await collect('retest');
+    const latest = await read('review');
+    expect(latest.criteria[1].blockingFailures).toHaveLength(1);
+    expect(latest.criteria[1].evidence.filter((row: { formal: boolean }) => row.formal)).toHaveLength(1);
+    expect(latest.criteria[1].decision).toBeNull();
+    expect(latest.criteria[0].evidence).toHaveLength(1);
+    expect(latest.criteria[2].evidence).toHaveLength(0);
+    expect(latest.criteria[3].evidence).toHaveLength(0);
+    expect(JSON.stringify(await read('executions'))).not.toContain('private');
+    await report([['[trim] one', 'passed'], ['[trim] two', 'passed']]);
+    await expect(collect('duplicate')).rejects.toMatchObject({ code: 5 });
+    await report([['[sort.extra] order', 'passed']]);
+    await expect(collect('unlinked')).rejects.toMatchObject({ code: 5 });
+    expect((await read('executions')).executions).toHaveLength(5);
+  }, 60000);
+
+  it('atomically refuses an oversized collection without saving a run, evidence or receipt', async () => {
+    const keys = Array.from({ length: 10 }, (_, i) => 'test' + i);
+    const criteria = Array.from({ length: 8 }, (_, i) => `[test:${keys.join(',')}] 条件 ${i}`);
+    const { app, workspaceId, changeId, ownerHeaders, headSha, specSha } = await setup(20000, criteria);
+    const path = `/api/v1/changes/${changeId}`;
+    const frozen = await app.inject({ method: 'POST', url: path + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'capacity-freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: criteria.map(() => null), previousSourceItemId: null } } });
+    expect(frozen.statusCode).toBe(201);
+    const collect = (filename: string) => app.inject({ method: 'POST', url: path + '/executions', headers: ownerHeaders, payload: {
+      requestId: 'capacity-collect', workspaceId, payload: { method: 'vitest JSON', result: 'passed', exitStatus: '0', claimedClean: true, claimedCommit: headSha,
+        report: { framework: 'vitest', baselineId: frozen.json().resourceId, sha256: 'a'.repeat(64), tests: keys.map(key => ({ key, file: filename, result: 'passed' })) } },
+    } });
+    const rejected = await collect('b'.repeat(200));
+    expect(rejected.statusCode).toBe(413);
+    expect(rejected.json().code).toBe('PROJECT_CAPACITY_EXCEEDED');
+    const read = async (name: string) => (await app.inject({ url: path + '/' + name, headers: ownerHeaders })).json();
+    expect((await read('executions')).executions).toHaveLength(0);
+    expect((await read('evidence')).evidence).toHaveLength(0);
+    expect((await collect('b.ts')).statusCode).toBe(201);
+    expect((await read('evidence')).evidence).toHaveLength(8);
+  }, 15000);
+
   it('rejects old tool writes after takeover, including a request already in flight', async () => {
     const { app, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
     const session = await startSession(app, changeId, workspaceId, 'guard-session', 1);

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import { gapActions, type ReviewGap, type ReviewGate } from '../../shared/review-gate.js';
 import { checkProjectCapacity, projectRecordBytes } from '../storage/project-capacity.js';
 import { confirmedTarget, blockingFailures } from '../storage/acceptance-context.js';
 import { checkAttachmentHealth } from '../storage/attachments.js';
@@ -16,6 +17,19 @@ type Criterion = { id: string; text: string };
 type Selection = { criterionId: string; mode: 'new' | 'reuse'; evidenceIds: string[]; reuseReason?: string };
 type DispositionRow = { criterionId: string; failureEvidenceId: string; outcome: 'resolved' | 'not_applicable'; supportingEvidenceIds?: string[]; reason: string };
 type ReviewSnapshot = { version: number; cycle: number; baselineId: string; criterionRevisionId: string; targetId: string | null; observationId: string | null; evidenceCount: number; decisionCount: number; dispositionCount: number };
+type PreviewRow = { id: string; cycle: number; baseline_id: string; criterion_revision_id: string; target_id: string | null; record_version: number; evidence_count: number; decision_count: number; disposition_count: number; selections_json: string };
+
+function matchesPreview(preview: PreviewRow, snapshot: ReviewSnapshot) {
+  return preview.record_version === snapshot.version && preview.cycle === snapshot.cycle &&
+    preview.baseline_id === snapshot.baselineId && preview.criterion_revision_id === snapshot.criterionRevisionId &&
+    preview.target_id === snapshot.targetId && preview.evidence_count === snapshot.evidenceCount &&
+    preview.decision_count === snapshot.decisionCount && preview.disposition_count === snapshot.dispositionCount;
+}
+
+function gateMessage(gate: ReviewGate) {
+  const first = gate.gaps[0];
+  return `还有 ${gate.gaps.length} 项待处理。条件 ${first.index}「${first.text}」${gapActions[first.reason]}。`;
+}
 
 export function registerReview(app: FastifyInstance, db: Database.Database, recordsLimit: number, attachmentsDir: string, isOwner: (request: FastifyRequest) => boolean, authorizeWriter: WriterAuthorization) {
   const checkWriter = createWriterGuard(db, isOwner, authorizeWriter);
@@ -49,6 +63,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     dispositionCount: (db.prepare('SELECT COUNT(*) AS count FROM failure_dispositions WHERE change_id = ?').get(change.id) as { count: number }).count,
   });
   const sameSnapshot = (left: ReviewSnapshot, right: ReviewSnapshot) => sameFingerprint(JSON.stringify(left), right);
+  const getPreview = (changeId: string, previewId: string) => db.prepare('SELECT * FROM review_previews WHERE id = ? AND change_id = ?').get(previewId, changeId) as PreviewRow | undefined;
   const effectiveDecision = (changeId: string, cycle: number, baselineId: string, criterionId: string, targetId: string | null) => db.prepare('SELECT id, result, evidence_ids_json AS evidenceIdsJson, reason, actor, created_at AS createdAt FROM decisions WHERE change_id = ? AND cycle = ? AND baseline_id = ? AND criterion_id = ? AND (target_id = ? OR ? IS NULL) AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT 1').get(changeId, cycle, baselineId, criterionId, targetId, targetId) as { id: string; result: string; evidenceIdsJson: string; reason: string; actor: string; createdAt: string } | undefined;
 
   const dispositionHistory = (changeId: string, currentCriteria: Criterion[]) => {
@@ -84,6 +99,50 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     return dispositionHistory(change.id, context.criteria);
   });
 
+  const validEvidence = async (changeId: string, criterionId: string, evidenceIds: string[], checks: Map<string, Promise<boolean>>) => {
+    if (!evidenceIds.length) return false;
+    for (const id of evidenceIds) {
+      const row = db.prepare(`SELECT id, project_id AS projectId, baseline_id AS baselineId, criterion_id AS criterionId,
+        criterion_index AS criterionIndex, attachment_ids_json AS attachmentIdsJson FROM evidence_records
+        WHERE id = ? AND change_id = ? AND criterion_id = ? AND formal = 1 AND result = 'passed'`)
+        .get(id, changeId, criterionId) as { id: string; projectId: string; baselineId: string | null; criterionId: string; criterionIndex: number; attachmentIdsJson: string } | undefined;
+      if (!row || !evidenceCriterionMatches(db, { changeId, ...row }) || !(await evidenceHealthy(row, checks))) return false;
+    }
+    return true;
+  };
+
+  // 预览及确认只传入本次已核验的选择。没有选择的项仍需检查既有决定、失败和可用证据。
+  const reviewState = async (change: ChangeRow & { id: string }, context: NonNullable<ReturnType<typeof contextOf>>, selected?: Set<string>, attachmentChecks = new Map<string, Promise<boolean>>()) => {
+    const criteria = await Promise.all(context.criteria.map(async (criterion, index) => {
+      const decision = selected?.has(criterion.id) ? null : effectiveDecision(change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
+      const failures = blockingFailures(db, change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
+      const needCandidates = !selected || (!selected.has(criterion.id) && !decision && !failures.length);
+      const rows = needCandidates ? db.prepare("SELECT id, baseline_id AS baselineId, criterion_index AS criterionIndex, actual_commit AS actualCommit, formal, notes, created_at AS createdAt, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE change_id = ? AND cycle = ? AND criterion_id = ? AND result = 'passed' ORDER BY created_at DESC, id DESC").all(change.id, change.cycle, criterion.id) as { id: string; baselineId: string | null; criterionIndex: number; actualCommit: string | null; formal: number; notes: string; createdAt: string; attachmentIdsJson: string }[] : [];
+      const candidates = [];
+      for (const row of rows) {
+        const healthy = await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachmentIdsJson, projectId: change.projectId }, attachmentChecks);
+        candidates.push({ id: row.id, notes: row.notes, actualCommit: row.actualCommit, formal: row.formal === 1 && evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: criterion.id, criterionIndex: row.criterionIndex }), healthy, createdAt: row.createdAt, matchesBaseline: row.baselineId === context.baselineId, matchesTarget: row.actualCommit !== null && context.target !== null && row.actualCommit === context.target.commitSha });
+      }
+      const decisionEvidenceIds = decision ? JSON.parse(decision.evidenceIdsJson) as string[] : [];
+      const decisionValid = decision?.result === 'waived' ||
+        (decision?.result === 'passed' && await validEvidence(change.id, criterion.id, decisionEvidenceIds, attachmentChecks));
+      return { criterionId: criterion.id, index: index + 1, text: criterion.text, decision: decision ? { ...decision, evidenceIds: decisionEvidenceIds, valid: decisionValid } : null, blockingFailures: failures, evidence: candidates };
+    }));
+    const gaps: ReviewGap[] = [];
+    for (const { criterionId, index, text, decision, blockingFailures, evidence } of criteria) {
+      let reason: ReviewGap['reason'];
+      if (!context.target) reason = 'target_required';
+      else if (blockingFailures.length) reason = 'blocking_failure';
+      else if (selected?.has(criterionId) || decision?.valid) continue;
+      else if (decision) reason = 'invalid_decision';
+      else if (evidence.some(item => item.formal && item.healthy && item.matchesBaseline && item.matchesTarget)) reason = 'unselected';
+      else if (evidence.some(item => item.formal && item.healthy)) reason = 'historical_only';
+      else reason = 'missing_evidence';
+      gaps.push({ criterionId, index, text, reason });
+    }
+    return { criteria, gate: { canComplete: change.phase === 'Reviewing' && !!context.target && gaps.length === 0, gaps } };
+  };
+
   app.get<{ Params: { changeId: string } }>('/api/v1/changes/:changeId/review', async (request, reply) => {
     const change = getChange(request.params.changeId);
     if (!change) return reply.code(404).send({ code: 'NOT_FOUND', message: '变更不存在。', requestId: request.id });
@@ -91,36 +150,14 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     if (!context) return reply.code(409).send({ code: 'NO_REVIEW_CONTEXT', message: '尚无冻结基线，不能进入验收审阅。', requestId: request.id });
     const snapshot = snapshotOf(change, context);
     const history = dispositionHistory(change.id, context.criteria);
-    const historyByCriterion = new Map(history.criteria.map(item => [item.criterionId, item.dispositions]));
-    // 缓存仅存活于本次 GET；预览、确认和后续读取始终重新核对附件。
-    const attachmentChecks = new Map<string, Promise<boolean>>();
-    const criteria = await Promise.all(context.criteria.map(async (criterion, index) => {
-      const decision = effectiveDecision(change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
-      const failures = blockingFailures(db, change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
-      const dispositions = historyByCriterion.get(criterion.id) ?? [];
-      const rows = db.prepare("SELECT id, baseline_id AS baselineId, criterion_index AS criterionIndex, actual_commit AS actualCommit, formal, created_at AS createdAt, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE change_id = ? AND cycle = ? AND criterion_id = ? AND result = 'passed' ORDER BY created_at DESC, id DESC").all(change.id, change.cycle, criterion.id) as { id: string; baselineId: string | null; criterionIndex: number; actualCommit: string | null; formal: number; createdAt: string; attachmentIdsJson: string }[];
-      const candidates = [];
-      for (const row of rows) {
-        const healthy = await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachmentIdsJson, projectId: change.projectId }, attachmentChecks);
-        candidates.push({ id: row.id, actualCommit: row.actualCommit, formal: row.formal === 1 && evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: criterion.id, criterionIndex: row.criterionIndex }), healthy, createdAt: row.createdAt, matchesTarget: row.actualCommit !== null && context.target !== null && row.actualCommit === context.target.commitSha });
-      }
-      const decisionEvidenceIds = decision ? JSON.parse(decision.evidenceIdsJson) as string[] : [];
-      let decisionValid = true;
-      if (decision?.result === 'passed') {
-        if (decisionEvidenceIds.length === 0) decisionValid = false;
-        for (const id of decisionEvidenceIds) {
-          const row = db.prepare('SELECT id, project_id AS projectId, baseline_id AS baselineId, criterion_id AS criterionId, criterion_index AS criterionIndex, result, formal, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE id = ? AND change_id = ?').get(id, change.id) as { id: string; projectId: string; baselineId: string | null; criterionId: string | null; criterionIndex: number; result: string; formal: number; attachmentIdsJson: string } | undefined;
-          if (!row || row.result !== 'passed' || row.formal !== 1 || row.criterionId !== criterion.id || !evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: row.criterionId, criterionIndex: row.criterionIndex }) || !(await evidenceHealthy(row, attachmentChecks))) { decisionValid = false; break; }
-        }
-      }
-      return { criterionId: criterion.id, index: index + 1, text: criterion.text, decision: decision ? { ...decision, evidenceIds: decisionEvidenceIds, valid: decisionValid } : null, blockingFailures: failures, dispositions, evidence: candidates };
-    }));
+    const state = await reviewState(change, context);
+    const criteria = state.criteria.map((item, index) => ({ ...item, dispositions: history.criteria[index].dispositions }));
     const observation = context.target ? db.prepare('SELECT path, binding_version AS bindingVersion, created_at AS createdAt, data_json AS dataJson FROM workspace_observations WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 1').get(context.target.workspaceId) as { path: string; bindingVersion: number; createdAt: string; dataJson: string } | undefined : undefined;
     const observationData = observation ? JSON.parse(observation.dataJson) as { head: string | null; dirty: boolean; stable: boolean } : null;
     const latest = getChange(change.id);
     const latestContext = latest && contextOf(latest);
     if (!latest || !latestContext || !sameSnapshot(snapshot, snapshotOf(latest, latestContext))) return reply.code(409).send({ code: 'REVIEW_CHANGED', message: '审阅状态在读取期间发生变化，请重试。', requestId: request.id });
-    return { context: { cycle: change.cycle, baselineId: context.baselineId, criterionRevisionId: context.criterionRevisionId, target: context.target, targetOrderUncertain: context.targetOrderUncertain, phase: change.phase }, snapshot, observation: observation && observationData ? { path: observation.path, bindingVersion: observation.bindingVersion, createdAt: observation.createdAt, head: observationData.head, dirty: observationData.dirty, stable: observationData.stable } : null, criteria, retiredDispositions: history.retiredDispositions, accepted: change.phase === 'Accepted' };
+    return { context: { cycle: change.cycle, baselineId: context.baselineId, criterionRevisionId: context.criterionRevisionId, target: context.target, targetOrderUncertain: context.targetOrderUncertain, phase: change.phase }, snapshot, observation: observation && observationData ? { path: observation.path, bindingVersion: observation.bindingVersion, createdAt: observation.createdAt, head: observationData.head, dirty: observationData.dirty, stable: observationData.stable } : null, criteria, gate: state.gate, retiredDispositions: history.retiredDispositions, accepted: change.phase === 'Accepted' };
   });
 
   app.post<{ Params: { changeId: string }; Body: { requestId: string; expectedSnapshot?: ReviewSnapshot; payload: { selections: Selection[] } } & WriterGrant }>('/api/v1/changes/:changeId/review/preview', {
@@ -139,52 +176,55 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const denied = guard();
     if (denied) return reply.code(denied === 'FORBIDDEN' ? 403 : 409).send({ code: denied, message: writerGrantMessage(denied), requestId: request.id });
     const fingerprint = JSON.stringify(writerCommand(isOwner(request), request.body, expectedSnapshot ? ['review-preview', changeId, payload, expectedSnapshot] : ['review-preview', changeId, payload]));
-    const findPrior = () => db.prepare("SELECT fingerprint, resource_id AS resourceId FROM review_requests WHERE request_id = ? AND action = 'preview'").get(requestId) as { fingerprint: string; resourceId: string } | undefined;
+    const findPrior = () => db.prepare("SELECT fingerprint, resource_id AS resourceId, record_version AS recordVersion, committed_at AS committedAt FROM review_requests WHERE request_id = ? AND action = 'preview'").get(requestId) as (Omit<Receipt, 'requestId'> & { fingerprint: string }) | undefined;
     const previous = findPrior();
     if (previous && !sameFingerprint(previous.fingerprint, JSON.parse(fingerprint))) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
-    if (previous) return reply.code(201).send({ requestId, resourceId: previous.resourceId });
-    if (db.prepare('SELECT 1 FROM review_requests WHERE request_id = ?').get(requestId) || requestIdUsedElsewhere(db, requestId, 'review')) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
+    if (!previous && (db.prepare('SELECT 1 FROM review_requests WHERE request_id = ?').get(requestId) || requestIdUsedElsewhere(db, requestId, 'review'))) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
     const change = getChange(changeId);
     if (!change) return reply.code(404).send({ code: 'NOT_FOUND', message: '变更不存在。', requestId: request.id });
-    if (change.phase !== 'Reviewing') return reply.code(409).send({ code: 'INVALID_STATE', message: '只有审阅中的变更可以生成确认预览。', requestId: request.id });
     const context = contextOf(change);
+    // 旧回执仍可查；不能用后来新增的证据或决定为已过期的预览放行。
+    const staleReceipt = (resourceId: string) => ({ requestId, resourceId, stale: true, gate: { canComplete: false, gaps: [] } });
+    if (previous) {
+      const priorPreview = getPreview(changeId, previous.resourceId);
+      if (!priorPreview || change.phase !== 'Reviewing' || !context?.target || !matchesPreview(priorPreview, snapshotOf(change, context))) return reply.code(201).send(staleReceipt(previous.resourceId));
+    }
+    if (change.phase !== 'Reviewing') return reply.code(409).send({ code: 'INVALID_STATE', message: '只有审阅中的变更可以生成确认预览。', requestId: request.id });
     if (!context || !context.target) return reply.code(409).send({ code: 'TARGET_REQUIRED', message: '需要用户确认实现目标后才能生成有效确认预览。', requestId: request.id });
     const snapshot = snapshotOf(change, context);
     if (expectedSnapshot && !sameSnapshot(snapshot, expectedSnapshot)) return reply.code(409).send({ code: 'REVIEW_CHANGED', message: '审阅状态已变化，请重新读取后生成预览。', requestId: request.id });
     const confirmedTarget = context.target;
     const seen = new Set<string>();
+    const attachmentChecks = new Map<string, Promise<boolean>>();
     for (const selection of payload.selections) {
       if (seen.has(selection.criterionId)) return reply.code(400).send({ code: 'DUPLICATE_CRITERION', message: '同一条件在一次预览中只能出现一项。', requestId: request.id });
       seen.add(selection.criterionId);
       const check = await qualifies(change, context, selection);
+      if (!check.ok && previous) return reply.code(201).send(staleReceipt(previous.resourceId));
       if (!check.ok) return reply.code(check.status).send({ code: check.code, message: check.message, requestId: request.id });
     }
+    const { gate } = await reviewState(change, context, seen, attachmentChecks);
     const result = db.transaction((): Receipt | string => {
       const denied = guard();
       if (denied) return denied;
       const concurrent = findPrior();
       if (concurrent && !sameFingerprint(concurrent.fingerprint, JSON.parse(fingerprint))) return 'REQUEST_ID_CONFLICT';
-      if (concurrent) return { requestId, resourceId: concurrent.resourceId, recordVersion: change.version, committedAt: new Date().toISOString() };
-      if (db.prepare('SELECT 1 FROM review_requests WHERE request_id = ?').get(requestId) || requestIdUsedElsewhere(db, requestId, 'review')) return 'REQUEST_ID_CONFLICT';
       const latest = getChange(changeId);
       const latestContext = latest && contextOf(latest);
       if (!latest || !latestContext || !sameSnapshot(snapshot, snapshotOf(latest, latestContext))) return 'REVIEW_CHANGED';
+      if (concurrent) return { requestId, resourceId: concurrent.resourceId, recordVersion: concurrent.recordVersion, committedAt: concurrent.committedAt };
+      if (db.prepare('SELECT 1 FROM review_requests WHERE request_id = ?').get(requestId) || requestIdUsedElsewhere(db, requestId, 'review')) return 'REQUEST_ID_CONFLICT';
       const before = projectRecordBytes(db, change.projectId);
       const committedAt = new Date().toISOString();
       const previewId = randomUUID();
-      const counts = {
-        evidence: (db.prepare('SELECT COUNT(*) AS count FROM evidence_records WHERE change_id = ?').get(change.id) as { count: number }).count,
-        decisions: (db.prepare('SELECT COUNT(*) AS count FROM decisions WHERE change_id = ?').get(change.id) as { count: number }).count,
-        dispositions: (db.prepare('SELECT COUNT(*) AS count FROM failure_dispositions WHERE change_id = ?').get(change.id) as { count: number }).count,
-      };
       db.prepare('INSERT INTO review_previews(id,change_id,project_id,cycle,baseline_id,criterion_revision_id,target_id,record_version,evidence_count,decision_count,disposition_count,selections_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(previewId, change.id, change.projectId, change.cycle, context.baselineId, context.criterionRevisionId, confirmedTarget.id, change.version, counts.evidence, counts.decisions, counts.dispositions, JSON.stringify(payload.selections), committedAt);
+        .run(previewId, change.id, change.projectId, change.cycle, context.baselineId, context.criterionRevisionId, confirmedTarget.id, change.version, snapshot.evidenceCount, snapshot.decisionCount, snapshot.dispositionCount, JSON.stringify(payload.selections), committedAt);
       db.prepare("INSERT INTO review_requests(request_id,fingerprint,resource_id,action,record_version,committed_at) VALUES (?,?,?,?,?,?)").run(requestId, fingerprint, previewId, 'preview', change.version, committedAt);
       checkProjectCapacity(db, change.projectId, before, recordsLimit);
       return { requestId, resourceId: previewId, recordVersion: change.version, committedAt };
     })();
     if (typeof result === 'string') return reply.code(result === 'FORBIDDEN' ? 403 : 409).send({ code: result, message: result === 'REVIEW_CHANGED' ? '审阅状态已变化，请重新读取后生成预览。' : result === 'REQUEST_ID_CONFLICT' ? '请求标识已用于不同的内容。' : writerGrantMessage(result as WriterGuardError), requestId: request.id });
-    return reply.code(201).send(result);
+    return reply.code(201).send({ ...result, gate });
 
     async function qualifies(change: ChangeRow & { id: string }, context: NonNullable<ReturnType<typeof contextOf>>, selection: Selection): Promise<{ ok: true } | { ok: false; status: number; code: string; message: string }> {
       const criterion = context.criteria.find(item => item.id === selection.criterionId);
@@ -196,7 +236,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
         const row = db.prepare('SELECT id, change_id, project_id, result, formal, baseline_id, criterion_id, criterion_index, actual_commit, attachment_ids_json FROM evidence_records WHERE id = ?').get(evidenceId) as { id: string; change_id: string; project_id: string; result: string; formal: number; baseline_id: string | null; criterion_id: string | null; criterion_index: number; actual_commit: string | null; attachment_ids_json: string } | undefined;
         if (!row || row.change_id !== change.id) return { ok: false, status: 404, code: 'EVIDENCE_NOT_FOUND', message: '引用的证据不存在。' };
         if (row.result !== 'passed') return { ok: false, status: 409, code: 'EVIDENCE_NOT_PASSING', message: '只有结果为通过的证据可以支持确认。' };
-        if (row.formal !== 1 || !evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baseline_id, criterionId: row.criterion_id, criterionIndex: row.criterion_index }) || !(await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachment_ids_json, projectId: row.project_id }))) return { ok: false, status: 409, code: 'EVIDENCE_NOT_QUALIFIED', message: '证据不具备正式通过资格（版本、干净状态、条件来源或附件不满足）。' };
+        if (row.formal !== 1 || !evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baseline_id, criterionId: row.criterion_id, criterionIndex: row.criterion_index }) || !(await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachment_ids_json, projectId: row.project_id }, attachmentChecks))) return { ok: false, status: 409, code: 'EVIDENCE_NOT_QUALIFIED', message: '证据不具备正式通过资格（版本、干净状态、条件来源或附件不满足）。' };
         if (selection.mode === 'new') {
           if (row.baseline_id !== context.baselineId || row.criterion_id !== selection.criterionId) return { ok: false, status: 409, code: 'EVIDENCE_VERSION_MISMATCH', message: '证据不属于当前冻结基线的该条件；请改用复用模式并说明适用理由。' };
           if (row.actual_commit !== confirmedTarget.commitSha) return { ok: false, status: 409, code: 'EVIDENCE_VERSION_MISMATCH', message: '证据的验证版本与已确认实现目标不一致；请改用复用模式并说明理由。' };
@@ -218,7 +258,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const { changeId } = request.params;
     const { requestId, payload } = request.body;
     if (!db.prepare('SELECT 1 FROM changes WHERE id = ?').get(changeId)) return reply.code(404).send({ code: 'NOT_FOUND', message: '变更不存在。', requestId: request.id });
-    const preview = db.prepare('SELECT id, cycle, baseline_id, criterion_revision_id, target_id, record_version, evidence_count, decision_count, disposition_count, selections_json FROM review_previews WHERE id = ? AND change_id = ?').get(payload.previewId, changeId) as { id: string; cycle: number; baseline_id: string; criterion_revision_id: string; target_id: string | null; record_version: number; evidence_count: number; decision_count: number; disposition_count: number; selections_json: string } | undefined;
+    const preview = getPreview(changeId, payload.previewId);
     if (!preview) return reply.code(404).send({ code: 'PREVIEW_NOT_FOUND', message: '确认预览不存在。', requestId: request.id });
     const fingerprint = JSON.stringify(['review-confirm', changeId, payload.previewId, payload.complete]);
     const findPrior = () => db.prepare("SELECT fingerprint, resource_id AS resourceId, record_version AS recordVersion, committed_at AS committedAt FROM review_requests WHERE request_id = ? AND action = 'confirm'").get(requestId) as { fingerprint: string; resourceId: string; recordVersion: number | null; committedAt: string } | undefined;
@@ -229,34 +269,17 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const parsedSelections: unknown = JSON.parse(preview.selections_json);
     if (!Array.isArray(parsedSelections)) return reply.code(400).send({ code: 'PREVIEW_KIND_MISMATCH', message: '该预览不是验收确认预览。', requestId: request.id });
     const selections = parsedSelections as Selection[];
-    const evidenceToCheck = new Map<string, Set<string>>();
-    const addEvidence = (id: string, criterionId: string) => {
-      const criteria = evidenceToCheck.get(id) ?? new Set<string>();
-      criteria.add(criterionId);
-      evidenceToCheck.set(id, criteria);
-    };
-    for (const selection of selections) for (const id of selection.evidenceIds) addEvidence(id, selection.criterionId);
-    if (payload.complete) {
-      const current = getChange(changeId);
-      const context = current && contextOf(current);
-      if (current && context?.target) {
-        const selected = new Set(selections.map(selection => selection.criterionId));
-        for (const criterion of context.criteria) {
-          if (selected.has(criterion.id)) continue;
-          const decision = effectiveDecision(changeId, current.cycle, context.baselineId, criterion.id, context.target.id);
-          if (decision?.result === 'passed') {
-            const ids = JSON.parse(decision.evidenceIdsJson) as string[];
-            if (ids.length === 0) return reply.code(409).send({ code: 'EVIDENCE_NOT_QUALIFIED', message: '已有通过决定缺少证据，请重新核对。', requestId: request.id });
-            for (const id of ids) addEvidence(id, criterion.id);
-          }
-        }
-      }
+    const selected = new Set<string>();
+    const attachmentChecks = new Map<string, Promise<boolean>>();
+    for (const selection of selections) {
+      if (selected.has(selection.criterionId) || !await validEvidence(changeId, selection.criterionId, selection.evidenceIds, attachmentChecks)) return reply.code(409).send({ code: 'EVIDENCE_NOT_QUALIFIED', message: '证据的条件关联或附件不完整，请重新核对。', requestId: request.id });
+      selected.add(selection.criterionId);
     }
-    for (const [evidenceId, criteria] of evidenceToCheck) {
-      const row = db.prepare('SELECT id, project_id AS projectId, baseline_id AS baselineId, criterion_id AS criterionId, criterion_index AS criterionIndex, formal, result, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE id = ? AND change_id = ?').get(evidenceId, changeId) as { id: string; projectId: string; baselineId: string | null; criterionId: string | null; criterionIndex: number; formal: number; result: string; attachmentIdsJson: string } | undefined;
-      if (!row || row.formal !== 1 || row.result !== 'passed' || criteria.size !== 1 || !row.criterionId || !criteria.has(row.criterionId) || !evidenceCriterionMatches(db, { changeId, baselineId: row.baselineId, criterionId: row.criterionId, criterionIndex: row.criterionIndex }) || !(await evidenceHealthy(row))) return reply.code(409).send({ code: 'EVIDENCE_NOT_QUALIFIED', message: '证据的条件关联或附件不完整，请重新核对。', requestId: request.id });
-    }
-    const result = db.transaction((): Receipt & { complete: boolean } | string => {
+    // 不信任预览时的结论。先复核附件等异步依据，再在事务内核对版本与计数，防止读写之间的变化。
+    const current = getChange(changeId);
+    const currentContext = current && contextOf(current);
+    const gate = payload.complete && current && currentContext?.target ? (await reviewState(current, currentContext, selected, attachmentChecks)).gate : null;
+    const result = db.transaction((): Receipt & { complete: boolean } | string | ReviewGate => {
       const concurrent = findPrior();
       if (concurrent && !sameFingerprint(concurrent.fingerprint, JSON.parse(fingerprint))) return 'REQUEST_ID_CONFLICT';
       if (concurrent) return { requestId, resourceId: concurrent.resourceId, recordVersion: concurrent.recordVersion ?? preview.record_version, committedAt: concurrent.committedAt, complete: payload.complete };
@@ -264,15 +287,8 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       const change = getChange(changeId);
       if (!change) return 'NOT_FOUND';
       if (change.phase !== 'Reviewing') return 'INVALID_STATE';
-      if (change.version !== preview.record_version) return 'PREVIEW_STALE';
-      const counts = {
-        evidence: (db.prepare('SELECT COUNT(*) AS count FROM evidence_records WHERE change_id = ?').get(change.id) as { count: number }).count,
-        decisions: (db.prepare('SELECT COUNT(*) AS count FROM decisions WHERE change_id = ?').get(change.id) as { count: number }).count,
-        dispositions: (db.prepare('SELECT COUNT(*) AS count FROM failure_dispositions WHERE change_id = ?').get(change.id) as { count: number }).count,
-      };
-      if (counts.evidence !== preview.evidence_count || counts.decisions !== preview.decision_count || counts.dispositions !== preview.disposition_count) return 'PREVIEW_STALE';
       const context = contextOf(change);
-      if (!context || !context.target || context.baselineId !== preview.baseline_id || context.criterionRevisionId !== preview.criterion_revision_id || context.target.id !== preview.target_id) return 'PREVIEW_STALE';
+      if (!context?.target || !matchesPreview(preview, snapshotOf(change, context))) return 'PREVIEW_STALE';
       for (const selection of selections) {
         const failures = blockingFailures(db, change.id, change.cycle, context.baselineId, selection.criterionId, context.target?.id ?? null);
         if (failures.length > 0) return 'PREVIEW_STALE';
@@ -283,14 +299,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
         }
       }
       // A rejected final acceptance must not persist any decisions or receipt.
-      if (payload.complete) {
-        const selected = new Set(selections.map(selection => selection.criterionId));
-        for (const criterion of context.criteria) {
-          const decision = effectiveDecision(change.id, change.cycle, context.baselineId, criterion.id, context.target.id);
-          if (!selected.has(criterion.id) && (!decision || decision.result === 'failed')) return 'GATE_INCOMPLETE';
-          if (blockingFailures(db, change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null).length > 0) return 'GATE_INCOMPLETE';
-        }
-      }
+      if (payload.complete && !gate?.canComplete) return gate?.gaps.length ? gate : 'PREVIEW_STALE';
       const before = projectRecordBytes(db, change.projectId);
       const committedAt = new Date().toISOString();
       const recordVersion = change.version + 1;
@@ -322,8 +331,11 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       if (result === 'NOT_FOUND') return reply.code(404).send({ code: result, message: '变更不存在。', requestId: request.id });
       if (result === 'INVALID_STATE') return reply.code(409).send({ code: result, message: '只有审阅中的变更可以确认。', requestId: request.id });
       if (result === 'PREVIEW_STALE') return reply.code(409).send({ code: result, message: '确认预览已过期：相关数据在预览后发生变化，请重新生成预览。', requestId: request.id });
-      if (result === 'GATE_INCOMPLETE') return reply.code(409).send({ code: result, message: '尚有条件缺少有效决定或存在未处置失败，不能完成最终验收。', requestId: request.id });
       return reply.code(409).send({ code: result, message: '请求标识已用于不同的内容。', requestId: request.id });
+    }
+    if ('gaps' in result) {
+      const code = result.gaps.some(gap => gap.reason === 'invalid_decision') ? 'EVIDENCE_NOT_QUALIFIED' : 'GATE_INCOMPLETE';
+      return reply.code(409).send({ code, message: gateMessage(result), requestId: request.id, gate: result });
     }
     return reply.code(200).send(result);
   });

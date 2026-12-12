@@ -5,6 +5,7 @@ import { checkProjectCapacity, projectRecordBytes } from '../storage/project-cap
 import { requestIdUsedElsewhere, sameFingerprint } from '../storage/request-ids.js';
 import { identifyWorkspace, pathKey } from '../workspace/git.js';
 import { readSpecification } from '../workspace/spec.js';
+import { linkedTests } from '../../shared/test-links.js';
 
 type Workspace = { id: string; projectId: string; path: string; commonKey: string; version: number };
 type Criterion = { id: string; revisionId: string; text: string };
@@ -116,6 +117,8 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
       if (!latestWorkspace || latestWorkspace.projectId !== change.projectId || latestWorkspace.version !== payload.expectedBindingVersion || !currentRepo || currentRepo.commonKey !== latestWorkspace.commonKey) return 'WORKSPACE_CHANGED';
       const texts = JSON.parse(change.criteriaJson) as string[];
       if (texts.length === 0 || texts.some(text => !text.trim()) || texts.length !== payload.criterionLinks.length) return 'INVALID_CRITERIA';
+      const invalidLink = texts.findIndex(text => linkedTests(text) === null);
+      if (invalidLink !== -1) return { invalidLink: invalidLink + 1 };
       const old = change.baselineId ? db.prepare('SELECT source_item_id AS sourceItemId, source_revision_id AS sourceRevisionId, selection, criteria_json AS criteriaJson FROM baselines WHERE id = ?').get(change.baselineId) as { sourceItemId: string; sourceRevisionId: string; selection: string; criteriaJson: string } | undefined : undefined;
       const linkedRevision = payload.previousSourceItemId === null ? undefined : payload.previousSourceRevisionId
         ? db.prepare('SELECT b.selection, b.source_revision_id AS sourceRevisionId FROM baselines b JOIN changes c ON c.id = b.change_id WHERE c.project_id = ? AND b.source_item_id = ? AND b.source_revision_id = ? LIMIT 1').get(change.projectId, payload.previousSourceItemId, payload.previousSourceRevisionId) as { selection: string; sourceRevisionId: string } | undefined
@@ -141,6 +144,7 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
       return result;
     })();
     if (typeof result === 'string') return error(request, reply, result === 'NOT_FOUND' ? 404 : 409, result, result === 'INVALID_CRITERIA' ? '至少需要一项非空验收条件。' : result === 'INVALID_CRITERION_LINK' || result === 'INVALID_SOURCE_ITEM' ? '所选规格或验收条件不能关联当前基线。' : result === 'WORKSPACE_CHANGED' ? '工作区绑定已变化，请重新预览。' : result === 'INVALID_STATE' ? '当前状态不能采用基线。' : result === 'NOT_FOUND' ? '变更不存在。' : '请求标识已用于不同的内容。');
+    if ('invalidLink' in result) return error(request, reply, 400, 'INVALID_TEST_LINK', `条件 ${result.invalidLink} 的测试标识无效。请使用 [test:sort,trim] 格式，最多 10 个不同标识。`);
     if ('currentVersion' in result) return error(request, reply, 409, 'VERSION_CONFLICT', '变更已更新，请刷新后重试。', result.currentVersion);
     return reply.code(201).send(result);
   });

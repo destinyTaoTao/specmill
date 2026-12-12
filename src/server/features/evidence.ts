@@ -10,11 +10,17 @@ import { evidenceCriterionMatches } from '../storage/evidence-integrity.js';
 import { containsCommits, identifyWorkspace, ObservationTempInsideWorkspace, observeWorkspace, pathKey } from '../workspace/git.js';
 import type { WriterAuthorization } from './writer-sessions.js';
 import { createWriterGuard, writerCommand, writerGrantMessage, type WriterGrant } from './writer-guard.js';
+import { evidenceNotes, matchReport, reportSchema, type Report } from './test-collection.js';
+import { linkedTests } from '../../shared/test-links.js';
 
 type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
-type RunInput = { method: string; result: 'passed' | 'failed' | 'unknown'; exitStatus?: string; claimedCommit?: string; claimedClean?: boolean; notes?: string };
+type RunInput = { method: string; result: 'passed' | 'failed' | 'unknown'; exitStatus?: string; claimedCommit?: string; claimedClean?: boolean; notes?: string; report?: Report };
 type EvidenceInput = { executionId: string; criterion: { kind: 'baseline'; baselineId: string; criterionId: string } | { kind: 'draft'; revisionId: string }; criterionIndex: number; result: 'passed' | 'failed'; actualCommit?: string; notes?: string; attachmentIds?: string[] };
 const COMMIT_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+function qualifiesForFormalEvidence(clean: number | null, verified: number | null, claimed: string | null, actual?: string) {
+  return clean === 1 && verified === 1 && !!actual && claimed === actual;
+}
 
 type ChangeRow = { projectId: string; phase: string; cycle: number; version: number };
 
@@ -183,6 +189,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
       payload: { type: 'object', required: ['method', 'result'], additionalProperties: false, properties: {
         method: { type: 'string', minLength: 1, maxLength: 2000 }, result: { type: 'string', enum: ['passed', 'failed', 'unknown'] },
         exitStatus: { type: 'string', maxLength: 200 }, claimedCommit: { type: 'string', maxLength: 64 }, claimedClean: { type: 'boolean' }, notes: { type: 'string', maxLength: 4000 },
+        report: reportSchema,
       } },
     } } },
   }, async (request, reply) => {
@@ -194,12 +201,21 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
     const command = grantCommand(request, request.body, ['run', changeId, payload]);
     const fingerprint = JSON.stringify(command);
     const findPrior = () => db.prepare('SELECT r.fingerprint, r.execution_id AS executionId, r.record_version AS recordVersion, r.committed_at AS committedAt, e.upload_workspace_id AS workspaceId FROM execution_requests r JOIN executions e ON e.id = r.execution_id WHERE r.request_id = ?').get(requestId) as { fingerprint: string; executionId: string; recordVersion: number; committedAt: string; workspaceId: string | null } | undefined;
-    const receiptOf = (prior: { executionId: string; recordVersion: number; committedAt: string }) => ({ requestId, resourceId: prior.executionId, recordVersion: prior.recordVersion, committedAt: prior.committedAt } satisfies Receipt);
+    const { report } = payload;
+    const receiptOf = (prior: { executionId: string; recordVersion: number; committedAt: string }) => ({ requestId, resourceId: prior.executionId, recordVersion: prior.recordVersion, committedAt: prior.committedAt });
     const previous = findPrior();
-    if (previous) {
-      if (previous.workspaceId !== workspaceId || !sameFingerprint(previous.fingerprint, command)) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
-      return reply.code(201).send(receiptOf(previous));
+    if (previous && (previous.workspaceId !== workspaceId || !sameFingerprint(previous.fingerprint, command))) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
+    const baseline = report && db.prepare(`SELECT b.criteria_json AS criteriaJson, b.draft_revision_id AS revisionId, c.current_baseline_id AS currentId
+      FROM baselines b JOIN changes c ON c.id = b.change_id WHERE b.id = ? AND b.change_id = ?`).get(report.baselineId, changeId) as { criteriaJson: string; revisionId: string; currentId: string } | undefined;
+    if (report && (!baseline || (!previous && baseline.currentId !== report.baselineId))) return reply.code(409).send({ code: 'BASELINE_CHANGED', message: '测试时的基线与当前冻结基线不符，请重新核对。', requestId: request.id });
+    if (report && (!payload.claimedCommit || payload.claimedClean === undefined || !/^(0|[1-9]\d{0,9})$/.test(payload.exitStatus ?? '') ||
+        payload.result === 'unknown' || (payload.result === 'passed' && (payload.exitStatus !== '0' || report.tests.some(test => test.result === 'failed'))))) {
+      return reply.code(422).send({ code: 'INVALID_TEST_REPORT', message: '缺少测试版本、工作区声明、退出码，或执行结果与报告冲突。', requestId: request.id });
     }
+    const matched = report && baseline && matchReport(report, JSON.parse(baseline.criteriaJson), payload.result === 'passed');
+    if (matched?.error) return reply.code(422).send({ code: 'INVALID_TEST_REPORT', message: matched.error, requestId: request.id });
+    const withReport = (receipt: Receipt) => matched ? { ...receipt, collection: matched.collection } : receipt;
+    if (previous) return reply.code(201).send(withReport(receiptOf(previous)));
     if (requestIdUsedElsewhere(db, requestId, 'executions')) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
     const change = getChange(changeId);
     if (!change) return reply.code(404).send({ code: 'NOT_FOUND', message: '变更不存在。', requestId: request.id });
@@ -222,14 +238,26 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
       const before = projectRecordBytes(db, current.projectId);
       const committedAt = new Date().toISOString();
       const executionId = randomUUID();
+      const actor = isOwner(request) ? 'user' : 'agent';
+      const clean = payload.claimedClean === undefined ? null : payload.claimedClean ? 1 : 0;
       db.prepare('INSERT INTO executions(id,change_id,project_id,cycle,record_version,actor,method,result,exit_status,claimed_commit,claimed_clean,notes,upload_workspace_id,upload_context_json,upload_limitation,commit_verified,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(executionId, changeId, current.projectId, current.cycle, current.version, isOwner(request) ? 'user' : 'agent', payload.method, payload.result, payload.exitStatus ?? '', payload.claimedCommit ?? null, payload.claimedClean === undefined ? null : payload.claimedClean ? 1 : 0, payload.notes ?? '', workspace.id, upload.context ? JSON.stringify(upload.context) : null, upload.limitation, commitVerified, committedAt);
+        .run(executionId, changeId, current.projectId, current.cycle, current.version, actor, payload.method, payload.result, payload.exitStatus ?? '', payload.claimedCommit ?? null, clean, matched?.notes ?? payload.notes ?? '', workspace.id, upload.context ? JSON.stringify(upload.context) : null, upload.limitation, commitVerified, committedAt);
+      if (report && baseline && matched?.collection) {
+        const formal = qualifiesForFormalEvidence(clean, commitVerified, payload.claimedCommit ?? null, payload.claimedCommit);
+        const insert = db.prepare(`INSERT INTO evidence_records(id,change_id,project_id,cycle,record_version,actor,execution_id,criterion_source,baseline_id,revision_id,criterion_id,criterion_index,result,actual_commit,notes,formal,created_at)
+          VALUES (?,?,?,?,?,?,?,'baseline',?,?,?,?,?,?,?,?,?)`);
+        for (const outcome of matched.collection.outcomes) {
+          if (outcome.result !== 'passed' && outcome.result !== 'failed') continue;
+          insert.run(randomUUID(), changeId, current.projectId, current.cycle, current.version, actor, executionId, report.baselineId, baseline.revisionId,
+            outcome.criterionId, outcome.index, outcome.result, payload.claimedCommit, evidenceNotes(report, outcome), formal ? 1 : 0, committedAt);
+        }
+      }
       db.prepare('INSERT INTO execution_requests(request_id,fingerprint,execution_id,record_version,committed_at) VALUES (?,?,?,?,?)').run(requestId, fingerprint, executionId, current.version, committedAt);
       checkProjectCapacity(db, current.projectId, before, recordsLimit);
       return { requestId, resourceId: executionId, recordVersion: current.version, committedAt };
     })();
     if (typeof result === 'string') return reply.code(result === 'NOT_FOUND' ? 404 : result === 'FORBIDDEN' ? 403 : 409).send({ code: result, message: result === 'FORBIDDEN' || result === 'SESSION_EXPIRED' || result === 'WORKSPACE_CHANGED' ? grantError(result) : result === 'NOT_FOUND' ? '变更不存在。' : result === 'INVALID_STATE' ? '当前变更状态不能记录执行。' : result === 'VERSION_CONFLICT' ? '变更在核对期间已更新，请重新提交执行记录。' : '请求标识已用于不同的内容。', requestId: request.id });
-    return reply.code(201).send(result);
+    return reply.code(201).send(withReport(result));
   });
 
   app.get<{ Params: { changeId: string } }>('/api/v1/changes/:changeId/evidence', async (request, reply) => {
@@ -314,6 +342,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
         const matched = criteria.find(item => item.id === baselineCriterion.criterionId);
         if (!matched) return 'CRITERION_NOT_FOUND';
         if (payload.criterionIndex <= criteriaCount && criteria[payload.criterionIndex - 1]?.id !== matched.id) return 'CRITERION_INDEX_MISMATCH';
+        if (payload.result === 'passed' && linkedTests(matched.text)?.length) return 'TEST_REPORT_REQUIRED';
         baselineId = baseline.id;
         revisionId = baseline.draftRevisionId;
         criterionId = matched.id;
@@ -329,8 +358,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
         if (!db.prepare('SELECT 1 FROM attachments WHERE id = ? AND project_id = ?').get(attachmentId, change.projectId)) return 'ATTACHMENT_NOT_FOUND';
       }
       const formal = payload.criterion.kind === 'baseline'
-        && execution.claimedClean === 1 && execution.commitVerified === 1
-        && payload.actualCommit !== undefined && execution.claimedCommit !== null && payload.actualCommit === execution.claimedCommit;
+        && qualifiesForFormalEvidence(execution.claimedClean, execution.commitVerified, execution.claimedCommit, payload.actualCommit);
       const before = projectRecordBytes(db, change.projectId);
       const committedAt = new Date().toISOString();
       const evidenceId = randomUUID();
@@ -344,6 +372,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
       if (result === 'FORBIDDEN' || result === 'SESSION_EXPIRED' || result === 'WORKSPACE_CHANGED') return reply.code(result === 'FORBIDDEN' ? 403 : 409).send({ code: result, message: grantError(result), requestId: request.id });
       if (result === 'EXECUTION_NOT_FOUND' || result === 'CRITERION_NOT_FOUND') return reply.code(404).send({ code: result, message: result === 'EXECUTION_NOT_FOUND' ? '引用的执行记录不存在。' : '条件来源不存在或不属于此变更。', requestId: request.id });
       if (result === 'CRITERION_OUT_OF_RANGE') return reply.code(400).send({ code: result, message: '条件编号超出该来源的范围。', requestId: request.id });
+      if (result === 'TEST_REPORT_REQUIRED') return reply.code(422).send({ code: result, message: '此条件已关联测试，请用 evidence collect 采集对应报告。', requestId: request.id });
       if (result === 'CRITERION_INDEX_MISMATCH') return reply.code(400).send({ code: result, message: '条件编号与指定的基线条件不一致。', requestId: request.id });
       if (result === 'ATTACHMENT_NOT_FOUND') return reply.code(404).send({ code: result, message: '引用的附件不存在或不属于此项目。', requestId: request.id });
       return reply.code(result === 'NOT_FOUND' ? 404 : result === 'INVALID_STATE' ? 409 : 409).send({ code: result, message: result === 'NOT_FOUND' ? '变更不存在。' : result === 'INVALID_STATE' ? '当前变更状态不能记录证据。' : '请求标识已用于不同的内容。', requestId: request.id });
