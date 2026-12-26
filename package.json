@@ -1,6 +1,6 @@
 {
   "name": "specmill",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -28,7 +28,7 @@
     "start": "node dist-server/server/main.js",
     "cli": "node dist-cli/cli/main.js",
     "build": "tsc --noEmit && tsc -p tsconfig.server.json && tsc -p tsconfig.cli.json && vite build",
-    "verify:package": "node scripts/verify-package.mjs",
+    "verify:package": "npm run build && node scripts/verify-package.mjs",
     "package:windows": "node scripts/package-windows.mjs",
     "verify:windows": "node scripts/verify-windows.mjs",
     "verify:sdd": "node scripts/verify-sdd.mjs",

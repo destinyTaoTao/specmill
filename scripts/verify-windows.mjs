@@ -108,6 +108,7 @@ try {
   await replay.close();
   await button('打开示例项目').click();
   await page.getByRole('heading', { name: '需求看板', level: 1 }).waitFor();
+  assert.equal(await page.locator('.local .version').innerText(), 'v' + version, '工作台与安装包版本不一致');
   await page.getByText('订单满 99 元免运费').waitFor();
   if (screenshot) {
     await page.getByText(/示例项目已就绪/).waitFor({ state: 'hidden' });
