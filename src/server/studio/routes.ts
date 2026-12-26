@@ -39,9 +39,9 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
   async function continuation(issue: Ticket, source: string, commit: string) {
     const previous = issue.previous;
     if (!previous || issue.base) return;
-    const prior = db().read(previous.id);
-    const delivered = prior.rounds.find(r => r.target === previous.target && r.deliveredAt);
-    if (!delivered || prior.projectId !== issue.projectId) return 'unavailable';
+    const sourceRound = db().previousDelivery(issue);
+    if (!sourceRound) return 'unavailable';
+    const { prior, delivered } = sourceRound;
     try {
       const repo = new Repository(dir, prior);
       return await matchesDelivery(source, commit, repo.repo, delivered) ? 'included' : 'different';

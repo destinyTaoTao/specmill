@@ -154,6 +154,7 @@ function Rule({ spec, book, differences }: { spec: PublishedSpec; book: SpecBook
       <details><summary>交付依据</summary>
         <div><p>交付提交 <code>{spec.target}</code></p>
           <p>改动文件　{spec.files.join('、')}</p>
+          {!!spec.inheritedFiles?.length && <p>沿用上次交付　{spec.inheritedFiles.join('、')}</p>}
           {!!differences?.length && <p>与原项目提交有差异　{differences.join('、')}</p>}
           {spec.questions.map((q, i) => <p key={i}><b>{q.prompt}</b>　{q.answer}</p>)}
           {spec.checks.map((c, i) => <p key={i}>标准 {i + 1} · {proofLabels[c.via]} · 测试 {spec.round}/{c.run}</p>)}

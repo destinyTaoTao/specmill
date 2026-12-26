@@ -130,6 +130,13 @@ export class StudioStore {
     requireThat(row, 'NOT_FOUND', '没有找到需求。', 404);
     return parse<Ticket>(row);
   }
+  previousDelivery(issue: Ticket) {
+    const ref = issue.previous;
+    if (!ref) return;
+    const prior = this.read(ref.id);
+    const delivered = prior.rounds.find(r => r.target === ref.target && r.revision === ref.revision && r.deliveredAt);
+    if (delivered && prior.projectId === issue.projectId) return { prior, delivered };
+  }
   save(issue: Ticket) {
     const impacts = ticketImpacts(issue, this.specs(issue.projectId));
     if (issue.rounds.some(r => r.publication)) this.books.delete(issue.projectId);

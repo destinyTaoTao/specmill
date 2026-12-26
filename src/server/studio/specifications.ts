@@ -19,7 +19,8 @@ export function publications(ticket: Ticket): PublishedSpec[] {
     return [{
       ...publication, source: { id: ticket.id, number: ticket.number, title: frozen.title },
       revision: frozen.revision, round: round.number, target: round.target, files: round.files ?? [],
-      fileStates: round.fileStates, goal: frozen.goal, scope: frozen.scope, reason: frozen.reason, questions: frozen.questions, checks,
+      inheritedFiles: round.inheritedFiles, fileStates: round.fileStates, goal: frozen.goal, scope: frozen.scope,
+      reason: frozen.reason, questions: frozen.questions, checks,
     }];
   });
 }
@@ -89,6 +90,7 @@ export function ruleDocument(book: SpecBook, current: PublishedSpec, comparison?
     bullet(current.questions.map(q => q.prompt + '　' + q.answer)),
     '## 交付依据', '[' + sourceLabel(current) + '](' + folder + '/07-交付.md) · ' + current.at,
     '交付版本 ' + current.target, '交付时的改动文件', bullet(current.files),
+    current.inheritedFiles?.length && '沿用上次交付的文件（不在本次补丁内）', bullet(current.inheritedFiles ?? []),
     comparison?.commit && '核对原项目提交 ' + comparison.commit + '（不含未提交的改动）',
     comparisonLabel(differences), differences && bullet(differences),
     '[测试记录](' + folder + '/04-测试.md) · [评审](' + folder + '/05-评审.md)',

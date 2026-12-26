@@ -200,7 +200,10 @@ class Work {
     if (kind === 'plan') return this.plan(engine(this.input.worker));
     if (kind === 'develop' || kind === 'collect') return this.develop(kind === 'collect');
     if (kind === 'integrate') {
-      const result = await this.repo.integrate(this.initial, this.signal);
+      const retain = this.initial.previous && this.initial.fromDelivery !== false;
+      const prior = retain ? this.db.previousDelivery(this.initial)?.delivered : undefined;
+      requireThat(!retain || prior?.files?.length, 'MISSING_SOURCE', '无法核对上次交付的文件，请检查原交付记录。');
+      const result = await this.repo.integrate(this.initial, this.signal, prior);
       this.save(issue => {
         Object.assign(issue.rounds.at(-1)!, result);
         issue.stage = 'test';

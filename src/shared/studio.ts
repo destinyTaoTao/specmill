@@ -48,6 +48,9 @@ export type Round = {
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
   evidence?: Evidence[];
   publication?: Publication;
+  // File states follow the patch files, then the inherited paths. Only
+  // the patch files are part of this round's diff and task permissions.
+  inheritedFiles?: string[];
   fileStates?: string[];
   impacts?: ImpactRef[];
   priorReviews?: { review: Review; tests: number; version: number }[];

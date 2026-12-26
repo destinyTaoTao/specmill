@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { Round, Ticket } from '../../shared/studio.js';
-import { currentSpecs, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
+import { currentSpecs, deliveryFiles, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { pathKey } from '../workspace/git.js';
 import { checkedPath, safePath } from './files.js';
 import { directory, existingDirectory, inside, regular } from './paths.js';
@@ -86,13 +86,14 @@ async function fileState(repo: string, target: string) {
 }
 export async function matchesDelivery(repo: string, commit: string, previousRepo: string, delivered: Round) {
   if (!delivered.target || !delivered.files?.length) return false;
+  const paths = deliveryFiles(delivered);
   let expected = delivered.fileStates;
   if (!expected) {
     existingDirectory(dirname(previousRepo), basename(previousRepo), '.git');
-    expected = delivered.files.map(await fileState(previousRepo, delivered.target));
+    expected = paths.map(await fileState(previousRepo, delivered.target));
   }
   const current = await fileState(repo, commit);
-  return delivered.files.length === expected.length && delivered.files.every((path, i) => current(path) === expected[i]);
+  return paths.length === expected.length && paths.every((path, i) => current(path) === expected[i]);
 }
 
 export async function compareProject(repo: string, book: SpecBook): Promise<ProjectComparison> {
@@ -106,8 +107,9 @@ export async function compareProject(repo: string, book: SpecBook): Promise<Proj
     const differences: Record<string, string[]> = {};
     for (const spec of currentSpecs(book)) {
       const states = spec.fileStates;
-      if (spec.files.length && states?.length === spec.files.length)
-        differences[spec.key] = spec.files.filter((name, i) => read(name) !== states[i]);
+      const paths = deliveryFiles(spec);
+      if (paths.length && states?.length === paths.length)
+        differences[spec.key] = paths.filter((name, i) => read(name) !== states[i]);
     }
     return await head(repo) === commit ? { ...empty, commit, differences } : empty;
   } catch (error) {
@@ -236,7 +238,7 @@ export class Repository {
     await patch(this.repo, parent, commit);
     return commit;
   }
-  async integrate(issue: Ticket, signal: AbortSignal) {
+  async integrate(issue: Ticket, signal: AbortSignal, prior?: Round) {
     const round = issue.rounds.at(-1)!;
     const dir = await this.worktree(round.parent, 'merge' + round.number, signal);
     for (const task of round.tasks) {
@@ -249,7 +251,10 @@ export class Repository {
     const files = await changedFiles(this.repo, issue.base, target);
     await patch(this.repo, issue.base, target);
     await cleanAt(dir, target);
-    return { target, directory: dir, files, fileStates: files.map(await fileState(this.repo, target)) };
+    const changed = new Set(files);
+    const inheritedFiles = prior && deliveryFiles(prior).filter(path => !changed.has(path));
+    const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target));
+    return { target, directory: dir, files, inheritedFiles, fileStates };
   }
   async diff(issue: Ticket, target: string) {
     return patch(this.repo, issue.base, target);

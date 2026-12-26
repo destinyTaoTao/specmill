@@ -266,6 +266,60 @@ it('serializes concurrent decisions on the same rules and allows an explicit sup
   expect(current).toContain('requirements/' + book.history[2].root + '.md');
 }, 80000);
 
+it('detects a missing earlier delivery when only a later patch was applied in a chain of follow-ups', async () => {
+  const seed = await practice();
+  ask = async ({ purpose }) => JSON.stringify(purpose === 'review' ? { summary: '检查实现', findings: [] } : { reasoning: '一致', fix: [] });
+  await seed.run('test', { runner: 'node', trusted: true });
+  await seed.run('review', { panel });
+  const first = await seed.act('accept', { target: seed.target, spec: { mode: 'add', edition: 0 } });
+  const project = '/projects/' + first.projectId;
+  const repo = (await call('')).projects.find((p: { id: string }) => p.id === first.projectId).repo;
+  async function follow(source: TicketView, title: string) {
+    const draft = await call(project + '/issues', { fromIssue: source.id, expectedVersion: source.version, title }, 201);
+    const actions = actionsFor('/issues/' + draft.id);
+    await actions.act('confirm');
+    return actions;
+  }
+  const second = await follow(first, '补充金额规则文档');
+  await second.run('chooseStart', { from: 'delivery', base: seed.target });
+  const tasks = [{ title: '补充说明', files: ['pricing.md'], worker: 'manual' }];
+  const prepared = await second.run('develop', { base: seed.target, tasks });
+  await writeFile(join(prepared.rounds[0].tasks[0].directory!, 'pricing.md'), '# Pricing\n');
+  await second.run('collect', { index: 0 });
+  const merged = await second.run('integrate');
+  const target = merged.rounds[0].target;
+  expect(merged.rounds[0].files).toEqual(['pricing.md']);
+  await second.run('test', { runner: 'node', trusted: true });
+  await second.run('review', { panel });
+  const delivered = await second.act('accept', { target,
+    spec: { mode: 'replace', edition: 1, basis: first.rounds[0].publication!.key } });
+  const key = delivered.rounds[0].publication!.key;
+  expect(delivered.rounds[0].inheritedFiles).toEqual(['total.cjs']);
+  expect(delivered.documents['07-交付.md']).toContain('沿用的交付文件');
+  expect((await call(second.path + '/diff')).files).toEqual(['pricing.md']);
+  const third = await follow(delivered, '继续计算');
+  // A person copied only the second patch into the original repository.
+  await writeFile(join(repo, 'pricing.md'), '# Pricing\n');
+  git(repo, 'add', 'pricing.md'); git(repo, 'commit', '-qm', 'docs only');
+  const partial = await call(third.path + '/files');
+  expect(partial.continuation).toBe('different');
+  expect((await call(project + '/handoff')).comparison.differences[key]).toEqual(['total.cjs']);
+  expect(await third.act('develop', { base: partial.base, tasks }, 409)).toMatchObject({ code: 'CHOOSE_START' });
+  // Explicitly choosing the original project starts a new comparison baseline.
+  const separate = await follow(await call(second.path), '以原项目为准');
+  await separate.run('chooseStart', { from: 'project', base: partial.base });
+  const reset = await separate.run('develop', { base: partial.base, tasks });
+  await writeFile(join(reset.rounds[0].tasks[0].directory!, 'pricing.md'), '# Current project\n');
+  await separate.run('collect', { index: 0 });
+  const independent = await separate.run('integrate');
+  expect(independent.rounds[0].files).toEqual(['pricing.md']);
+  expect(independent.rounds[0].inheritedFiles ?? []).toEqual([]);
+  await writeFile(join(repo, 'total.cjs'), await readFile(join(seed.directory, 'total.cjs')));
+  git(repo, 'add', 'total.cjs'); git(repo, 'commit', '-qm', 'apply missing first delivery');
+  expect((await call(third.path + '/files')).continuation).toBe('included');
+  expect((await call(project + '/handoff')).comparison.differences[key]).toEqual([]);
+}, 70000);
+
 it('keeps stale tags, duplicate case names, skipped checks and unlinked passes out of the current criteria', async () => {
   const { act, run } = await repoTicket();
   await act('revise', { reason: '扩充范围' });
