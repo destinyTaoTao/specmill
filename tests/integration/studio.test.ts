@@ -149,6 +149,24 @@ it('publishes only owner-confirmed rules, atomically replaces a version and keep
   expect(md).toContain('空购物车金额为 0');
   expect(md).toContain('../S-005/04-测试.md');
   expect(md).toContain(target);
+  // Reading a ticket should leave unchanged files alone, restore missing
+  // or edited output, and never trust a substituted link in a warm cache.
+  await call(path);
+  await writeFile(file, md.replace('订单金额', '手动改写'));
+  expect((await call(path)).documentError).toBeUndefined();
+  expect(await readFile(file, 'utf8')).toBe(md);
+  await unlink(file);
+  await call(path);
+  expect(await readFile(file, 'utf8')).toBe(md);
+  const privateFile = join(root, 'keep.md');
+  await writeFile(privateFile, 'private');
+  await unlink(file);
+  await link(privateFile, file);
+  expect((await call(path)).documentError).toBeTruthy();
+  expect(await readFile(privateFile, 'utf8')).toBe('private');
+  await unlink(file);
+  await act('rebuild');
+  expect(await readFile(file, 'utf8')).toBe(md);
   await act('archive');
   expect((await book()).history[0].key).toBe(first.key);
   await act('restore');

@@ -36,6 +36,13 @@ export function regular(path: string) {
     pathKey(realpathSync.native(path)) === pathKey(path)), 'UNSAFE_FILE', '文件路径包含链接或别名，请检查。');
   return stat;
 }
+// This only avoids re-reading unchanged generated output while polling.
+// Any actual write still goes through regular() and atomic replacement.
+export function documentStamp(file: string) {
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n) return;
+  return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
+}
 export function writeDocument(file: string, body: string) {
   const stat = regular(file);
   if (stat && stat.size === Buffer.byteLength(body) && readFileSync(file, 'utf8') === body) return;

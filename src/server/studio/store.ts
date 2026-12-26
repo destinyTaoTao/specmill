@@ -7,7 +7,7 @@ import { attentionFor, nextStep, ticketKey, type AgentRun, type Project, type Re
 import { documents, projectNotes } from './documents.js';
 import { currentSpecs, ticketImpacts, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { publications, ruleDocument } from './specifications.js';
-import { directory, regular, writeDocument } from './paths.js';
+import { directory, documentStamp, regular, writeDocument } from './paths.js';
 import { field, requireThat, type Input } from './validation.js';
 
 export function event(issue: Ticket, title: string, detail = '', actor = '我', run?: AgentRun) {
@@ -58,6 +58,7 @@ export class StudioStore {
   private db: Database.Database;
   private books = new Map<string, SpecBook>();
   private comparisons = new Map<string, ProjectComparison>();
+  private renderedRules = new Map<string, { source: string; stamp: string }>();
   private cli: { command: string; args: string };
   constructor(readonly dataDir: string, port: number) {
     const windows = process.platform === 'win32';
@@ -164,7 +165,7 @@ export class StudioStore {
     this.books.set(id, book);
     return book;
   }
-  projectHandoff(id: string, observed?: ProjectComparison) {
+  projectHandoff(id: string, observed?: ProjectComparison, rebuild = false) {
     const project = this.project(id);
     const summaries = this.db.prepare('SELECT summary AS body FROM tickets WHERE project=? ORDER BY number DESC').all(id).map(parse<TicketSummary>);
     const book = this.specs(id);
@@ -175,7 +176,18 @@ export class StudioStore {
     const folder = directory(this.dataDir, 'studio', 'documents', project.id);
     if (book.edition) {
       const rules = directory(folder, 'requirements');
-      for (const spec of currentSpecs(book)) writeDocument(join(rules, spec.root + '.md'), ruleDocument(book, spec, comparison));
+      for (const spec of currentSpecs(book)) {
+        const file = join(rules, spec.root + '.md');
+        const source = spec.key + ':' + (comparison?.commit ?? '');
+        const last = this.renderedRules.get(file);
+        // Opening project documents and explicit rebuilds always verify
+        // contents. A ticket poll can reuse a matching immutable edition.
+        if (!observed && !rebuild && last?.source === source && documentStamp(file) === last.stamp) continue;
+        this.renderedRules.delete(file);
+        writeDocument(file, ruleDocument(book, spec, comparison));
+        const stamp = documentStamp(file);
+        if (stamp) this.renderedRules.set(file, { source, stamp });
+      }
     }
     const path = join(folder, 'PROJECT.md');
     writeDocument(path, markdown);
@@ -199,7 +211,7 @@ export class StudioStore {
         .iterate(id) as Iterable<{ version: number; body: string }>;
       for (const row of pending) writeDocument(join(history, historyName(row.version)), row.body);
       for (const [file, body] of Object.entries(md)) writeDocument(join(folder, file), body);
-      this.projectHandoff(project.id);
+      this.projectHandoff(project.id, undefined, rebuild);
       this.db.prepare('UPDATE snapshots SET written=1 WHERE issue=? AND written=0').run(id);
       return result;
     } catch {
