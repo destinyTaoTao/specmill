@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
-import { coverage, pendingFailures, repairHint, testsReady } from '../../src/shared/studio-checks.js';
+import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
-import { javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
+import { checkTestSelection, javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
 import { attentionFor, nextStep, type TestCase, type TestResult, type Ticket } from '../../src/shared/studio.js';
 
 let root: string;
@@ -116,6 +116,72 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('asks the owner to pair existing tests even when an imported Java marker happens to match', () => {
+  const issue = ticket(), round = issue.rounds[0];
+  round.baseline = true;
+  const legacy = { ...example, name: 'stockIsAvailable' };
+  recordTest(issue, result([example, legacy, { ...example, status: 'skipped', name: 'never' },
+    { ...legacy, name: 'twice' }, { ...legacy, name: 'twice' }]), {});
+  expect(coverage(issue).map(c => c.proof)).toEqual([undefined, undefined]);
+  const link = (caseNumbers: unknown) => linkEvidence(issue, round, {
+    target: round.target, run: 1, checks: [2, 1], caseNumbers,
+  });
+  for (const invalid of [[2], [1, -1], [1, 6], [1, 3], [1, 4], [2, '1']]) {
+    expect(() => link(invalid)).toThrow();
+    expect(coverage(issue).some(c => c.proof)).toBe(false);
+  }
+  link([2, 1]);
+  expect(coverage(issue).map(c => c.proof)).toMatchObject([
+    { via: 'owner', run: 1, names: ['orders:example.StockTests#s007v2c1_rejectOverselling'] },
+    { via: 'owner', run: 1, names: ['orders:example.StockTests#stockIsAvailable'] },
+  ]);
+  recordTest(issue, result([example]), {});
+  expect(() => link([2, 1])).toThrow();
+  expect(coverage(issue).some(c => c.proof)).toBe(false);
+});
+
+it('requires every retained case on the new commit, including after reordering, supplements and a new round', () => {
+  const issue = ticket();
+  const first = { name: 'legacy', suite: 'orders:example.StockTests' };
+  const second = { name: 'boundary', suite: 'db:example.StockTests' };
+  issue.previous = { id: 'old', number: 3, title: '库存', revision: 1, target: 'previous',
+    checks: [{ text: '改掉的旧标准' }, { text: '拒绝超卖', regression: { command: 'mvn test', cases: [first, second] } }] };
+  issue.stage = 'test';
+  const round = issue.rounds[0];
+  const a = { ...first, status: 'passed' as const }, b = { ...second, status: 'passed' as const };
+  expect(regressionGaps(issue)[0].run).toBeUndefined();
+  const reasons = ['未找到', '未找到', '重名', '已跳过', '未找到'];
+  for (const cases of [[a], [a, { ...b, suite: 'other:example.StockTests' }], [a, b, b],
+    [a, { ...b, status: 'skipped' as const }], [a, { ...b, name: 'renamed' }]]) {
+    recordTest(issue, result([...cases, example]), {});
+    expect(testsReady(issue)).toBe(false);
+    expect(coverage(issue)[0].proof).toBeUndefined();
+    expect(nextStep(issue)).toBe('补齐回归用例');
+    expect(attentionFor(issue)).toBe('blocked');
+    expect(regressionGaps(issue)[0]).toMatchObject({ run: round.tests.length,
+      missing: [{ name: 'db:example.StockTests#boundary', reason: reasons.shift() }] });
+  }
+  expect(() => linkEvidence(issue, round, { target: 'commit', checks: [1], run: 5, reason: '替代' })).toThrow();
+  expect(() => checkTestSelection(issue, { runner: 'manual', passed: true, checks: [1], target: 'commit' })).toThrow();
+  recordTest(issue, { ...result([a, b]), source: 'manual' }, {});
+  expect(testsReady(issue)).toBe(false);
+  recordTest(issue, result([b, a]), {});
+  expect(testsReady(issue)).toBe(true);
+  expect(coverage(issue)[0].proof).toMatchObject({ run: 7, regression: true, via: 'case',
+    names: ['orders:example.StockTests#legacy', 'db:example.StockTests#boundary'] });
+  expect(coverage(issue)[1].proof).toBeUndefined();
+  recordTest(issue, result([a]), {});
+  expect(testsReady(issue)).toBe(false);
+  expect(coverage(issue)[0].proof).toBeUndefined();
+  issue.rounds.push({ number: 2, revision: 2, target: 'next', parent: 'commit', reason: 'repair', tasks: [], tests: [] });
+  expect(nextStep(issue)).toBe('运行测试');
+  recordTest(issue, result([a, b]), {});
+  expect(testsReady(issue)).toBe(false);
+  recordTest(issue, { ...result([a, b]), target: 'next' }, {});
+  expect(testsReady(issue)).toBe(true);
+  expect(coverage(issue)[0].proof?.run).toBe(2);
+});
+
 it('shows the same Maven action on the board and the ticket across a repair', () => {
   const issue = ticket();
   issue.stage = 'test';

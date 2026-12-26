@@ -44,7 +44,7 @@ function evidence(ticket: Ticket, round: Round) {
   return join('### 验收标准 · 已关联 ' + rows.filter(r => r.proof).length + '/' + rows.length,
     bullets(rows.map(({ text, criterion, proof }) => {
       if (!proof) return criterion + '. ' + text + ' · 待补充测试依据';
-      return criterion + '. ' + text + ' · ' + proofLabels[proof.via] + ' · 测试 ' + round.number + '/' + proof.run +
+      return criterion + '. ' + text + ' · ' + (proof.regression ? '本轮回归通过' : proofLabels[proof.via]) + ' · 测试 ' + round.number + '/' + proof.run +
         (proof.names ? ' · ' + proof.names.slice(0, 5).join('、') + (proof.names.length > 5 ? ' 等 ' + proof.names.length + ' 项' : '') : '') +
         (proof.reason ? ' · ' + proof.reason : '');
     })));
@@ -139,6 +139,8 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
   const notes = ticket.events.filter(e => relevant(e) && e.title === '补充进展').slice(-5);
   const recent = log.filter((_, i) => relevant(ticket.events[i]) && ticket.events[i].title !== '补充进展' &&
     ticket.events[i].version > (active?.priorReviews?.at(-1)?.version ?? 0)).slice(-5);
+  const required = active ? coverage(ticket, active).flatMap(({ criterion, regression, proof }) => regression && !proof
+    ? ['标准 ' + criterion + ' · ' + regression.command + ' · ' + regression.cases.length + ' 个用例'] : []) : [];
   const handoff = join(title, summary, '阶段 ' + steps[ticket.stage] + ' · 进度版本 ' + ticket.version + ' · ' + ticket.updatedAt,
     tip, brief, clarified, '## 代码位置', project.repo || '尚未关联本机 Git 仓库',
     ticket.base && '原始基线 ' + ticket.base, !ticket.archived && plan, active && ticket.stage === 'develop' && dev.at(-1),
@@ -146,6 +148,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
       bullets(active.files ?? []), ticket.stage === 'done' ? '已交付。后续修改请发起新变更。' : '仅供验证，修改请退回开发。'),
     active?.publication && '本次交付已记入[项目规则](../requirements/' + active.publication.root + '.md)，请以其中的当前版本为准。',
     !!impacts?.length && '## ' + regressionNotes(impacts),
+    !!required.length && '## 本轮需重跑\n\n' + bullets(required),
     !!active?.tests.length && '## 最近测试\n\n' + tests(active, true),
     active && active.tests.length > 0 && evidence(ticket, active),
     unresolved.length > 0 && '## 未处理的失败\n\n' + bullets(unresolved.map(f => f.key + ' ' + f.test.command + ' · ' + f.test.target +

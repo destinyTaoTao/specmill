@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { coverage, currentPasses, proofLabels } from '../../shared/studio-checks';
+import { coverage, currentPasses, proofLabels, selectableCases } from '../../shared/studio-checks';
 import { stamp } from './api';
 import { Icon } from './icons';
 import { TestLog } from './test-results';
@@ -26,22 +26,54 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
   const [run, choose] = useState(runs[0]);
   const [checks, select] = useState<number[]>([]);
   const [reason, edit] = useState('');
+  const [pair, pairing] = useState(!!round.baseline);
+  const [picked, pick] = useState<Record<number, number>>({});
+  const [query, search] = useState('');
+  const cases = selectableCases(round.tests[run - 1]);
+  const matched = cases.filter(c => c.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const options = matched.slice(0, 100);
+  const choosing = pair && cases.length > 0;
+  const ids = choosing ? gaps.map(g => g.criterion).filter(id => picked[id]) : checks;
   return <Dialog title="核对已有测试" onClose={close}>
     <div className="vertical">
       {runs.length > 1 && <label className="field">已通过的测试
-        <select value={run} onChange={e => { choose(Number(e.target.value)); select([]); edit(''); }}>
+        <select value={run} onChange={e => { choose(Number(e.target.value)); select([]); edit(''); pick({}); search(''); }}>
           {runs.map(n => <option key={n} value={n}>第 {n} 次 · {round.tests[n - 1].command} · {stamp(round.tests[n - 1].at)}</option>)}
         </select>
       </label>}
-      <TestLog result={round.tests[run - 1]} open/>
-      <CheckPicker rows={gaps} selected={checks} set={select}/>
-      <label className="field">核对依据
-        <textarea value={reason} onChange={e => edit(e.target.value)} maxLength={1000} rows={2}
-          placeholder="哪条用例或实际结果证明了这些标准？"/>
-      </label>
+      <TestLog key={run + ':' + choosing} result={round.tests[run - 1]} open={!choosing}/>
+      {choosing ? <>
+        <p>选择能证明每条标准的用例。以后沿用这条标准时，工作台会核对它是否重新通过。</p>
+        {cases.length > 8 && <input type="search" aria-label="筛选回归用例" placeholder="按类名或用例名筛选"
+          value={query} onChange={e => search(e.target.value)}/>}
+        {matched.length > options.length && <p className="hint">显示前 100 个匹配项，请输入关键词缩小范围。</p>}
+        {!matched.length && <p className="hint">没有匹配的通过用例，换个关键词试试。</p>}
+        {gaps.map(({ criterion, text }) => {
+          const selected = cases.find(c => c.number === picked[criterion]);
+          const choices = selected && !options.includes(selected) ? [selected, ...options] : options;
+          return <label key={criterion} className="field pair-case">{criterion}. {text}
+            <select aria-label={'标准 ' + criterion + ' 的回归用例'} value={picked[criterion] || ''}
+              onChange={e => pick({ ...picked, [criterion]: Number(e.target.value) })}>
+              <option value="">选择通过的用例</option>
+              {choices.map(({ number, item }) => <option key={number} value={number}>
+                {item.name}{item.suite && ' · ' + item.suite}</option>)}
+            </select>
+            {selected?.item.suite && <span className="hint">{selected.item.suite}</span>}
+          </label>;
+        })}
+      </> : <>
+        <CheckPicker rows={gaps} selected={checks} set={select}/>
+        <label className="field">核对依据
+          <textarea value={reason} onChange={e => edit(e.target.value)} maxLength={1000} rows={2}
+            placeholder="哪条用例或实际结果证明了这些标准？"/>
+        </label>
+      </>}
+      {cases.length > 0 && <div><Btn small kind="link" onClick={() => pairing(!pair)}>
+        {choosing ? '改用文字说明' : '选择回归用例'}</Btn></div>}
       <div className="buttons"><Btn onClick={close}>取消</Btn>
-        <Btn kind="primary" disabled={busy || !!ticket.job || !checks.length || !reason.trim()} onClick={async () => {
-          if (await act('linkEvidence', { target: round.target, run, checks, reason }, '已关联测试依据')) close();
+        <Btn kind="primary" disabled={busy || !!ticket.job || !ids.length || (!choosing && !reason.trim())} onClick={async () => {
+          const link = choosing ? { caseNumbers: ids.map(id => picked[id]) } : { reason };
+          if (await act('linkEvidence', { target: round.target, run, checks: ids, ...link }, '已关联测试依据')) close();
         }}>保存依据</Btn>
       </div>
     </div>
@@ -61,7 +93,7 @@ export function EvidenceList() {
     </div>
     {rows.map(({ criterion, text, proof }) => proof ?
       <details key={criterion}>
-        <summary><span>{text}</span><span className="source">{proofLabels[proof.via]} <Icon name="next" size={13}/></span></summary>
+        <summary><span>{text}</span><span className="source">{proof.regression ? '回归通过' : proofLabels[proof.via]} <Icon name="next" size={13}/></span></summary>
         <div className="proof">
           <b>第 {proof.run} 次测试 · {round.tests[proof.run - 1].command}</b>
           {proof.via === 'case' && <p>按用例名称关联，请结合代码差异核对断言。</p>}

@@ -34,10 +34,23 @@ export function coverage(ticket: Ticket, round = ticket.rounds.at(-1)) {
       if (valid.has(entry.run)) proofs.set(entry.criterion, entry);
     }
   }
-  return (frozen?.criteria ?? ticket.criteria).map((text, i) => ({ criterion: i + 1, text, proof: proofs.get(i + 1) }));
+  return (frozen?.criteria ?? ticket.criteria).map((text, i) => {
+    const regression = ticket.previous?.checks?.find(check => check.text === text)?.regression;
+    const proof = proofs.get(i + 1);
+    return { criterion: i + 1, text, regression, proof: !regression || proof?.regression ? proof : undefined };
+  });
 }
-export const caseLabel = (item: TestCase) => item.suite ? item.suite + '#' + item.name : item.name;
-const caseId = (item: TestCase) => JSON.stringify([item.suite, item.name]);
+export const caseLabel = (item: Pick<TestCase, 'suite' | 'name'>) => item.suite ? item.suite + '#' + item.name : item.name;
+// Numbers are one-based positions in this run, never stable IDs. Require
+// an unambiguous label as it is also the human-readable evidence on disk.
+export function selectableCases(test: TestResult) {
+  const cases = test.source === 'runner' && test.passed ? test.report?.cases ?? [] : [];
+  const seen = new Map<string, number>();
+  for (const item of cases) seen.set(caseLabel(item), (seen.get(caseLabel(item)) ?? 0) + 1);
+  return cases.flatMap((item, index) => item.status === 'passed' && seen.get(caseLabel(item)) === 1
+    ? [{ number: index + 1, label: caseLabel(item), item }] : []);
+}
+const caseId = (item: Pick<TestCase, 'suite' | 'name'>) => JSON.stringify([item.suite, item.name]);
 function uniqueCases(test: TestResult) {
   const seen = new Map<string, TestCase | null>();
   for (const item of test.report?.cases ?? []) {
@@ -45,6 +58,28 @@ function uniqueCases(test: TestResult) {
     seen.set(key, seen.has(key) ? null : item);
   }
   return seen;
+}
+export function missingCases(required: Pick<TestCase, 'suite' | 'name'>[], test?: TestResult) {
+  const current = test && uniqueCases(test);
+  return required.flatMap(item => {
+    const match = current?.get(caseId(item));
+    if (match?.status === 'passed') return [];
+    const reason = !test ? '未运行' : match === null ? '重名' : !match ? '未找到' :
+      match.status === 'skipped' ? '已跳过' : '未通过';
+    return [{ name: caseLabel(item), reason }];
+  });
+}
+export function regressionGaps(ticket: Ticket) {
+  if (!ticket.previous?.checks?.length) return [];
+  const round = ticket.rounds.at(-1);
+  if (!round?.target) return [];
+  const latest = latestTests(round);
+  return coverage(ticket, round).flatMap(({ criterion, text, regression, proof }) => {
+    if (!regression || proof) return [];
+    const run = latest.get('runner:' + regression.command);
+    const result = run ? round.tests[run - 1] : undefined;
+    return [{ criterion, text, command: regression.command, run, missing: missingCases(regression.cases, result) }];
+  });
 }
 function notRetested(before: TestResult, after: TestResult) {
   const known = uniqueCases(before);
@@ -90,7 +125,7 @@ export function pendingFailures(ticket: Ticket) {
 // The board and the test page should point to the same action.
 export function nextTestAction(ticket: Ticket) {
   const open = pendingFailures(ticket);
-  if (!open.length) return 'run';
+  if (!open.length) return ticket.rounds.at(-1)?.tests.at(-1)?.passed && regressionGaps(ticket).length ? 'regression' : 'run';
   if (open.every(f => isMaven(f.test))) {
     const last = ticket.rounds.at(-1)?.tests.at(-1);
     if (!last) return 'run';
@@ -101,6 +136,10 @@ export function nextTestAction(ticket: Ticket) {
 }
 
 export function repairHint(ticket: Ticket) {
+  if (nextTestAction(ticket) === 'regression') {
+    const names = regressionGaps(ticket).flatMap(g => g.missing.map(item => item.reason + ' · ' + item.name)).slice(0, 5);
+    return ['请恢复以下回归用例，保留原有名称和断言，重新运行原测试。', ...names].join('\n');
+  }
   const names = new Map<string, TestCase>();
   for (const { test, retest } of pendingFailures(ticket)) {
     if (retest || !isMaven(test)) continue;
@@ -120,5 +159,5 @@ export function repairHint(ticket: Ticket) {
 export function testsReady(ticket: Ticket) {
   const round = ticket.rounds.at(-1);
   const last = round?.tests.at(-1);
-  return !!round?.target && !!last?.passed && last.target === round.target && !pendingFailures(ticket).length;
+  return !!round?.target && !!last?.passed && last.target === round.target && !pendingFailures(ticket).length && !regressionGaps(ticket).length;
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, nextTestAction } from '../../shared/studio-checks';
+import { coverage, nextTestAction, regressionGaps } from '../../shared/studio-checks';
+import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
@@ -25,6 +26,8 @@ function Clarify() {
   const [prompt, type] = useState('');
   const data = { goal, scope, criteria: criteria.split('\n').map(c => c.trim()).filter(Boolean), questions };
   const available = board.agents.codex || board.agents.pi;
+  const prior = ticket.previous?.checks;
+  const changes = prior && ruleChanges(prior.map(row => row.text), data.criteria);
   const missing = questions.filter(q => !q.answer.trim()).length;
   const ready = !!goal.trim() && data.criteria.length && missing === 0 && !prompt.trim() && !!title.trim();
   const canEdit = !ticket.job && !busy && !draft.conflict;
@@ -42,7 +45,7 @@ function Clarify() {
       <div><Btn small kind="link" onClick={draft.reset}>使用已保存的版本</Btn></div></Callout>}
     {draft.ephemeral && <Callout tone="warn">浏览器无法保留临时输入，请在刷新前保存草案。</Callout>}
     {ticket.changeReason && <Callout>本次变更 · {ticket.changeReason}</Callout>}
-    {ticket.previous && <Callout>这是「{ticket.previous.title}」的后续变更。范围和标准已从上一条需求带入，请按这次目标调整。</Callout>}
+    {ticket.previous && <Callout>沿用「{ticket.previous.title}」的范围和标准。修改标准后需要重新关联测试。</Callout>}
     <details className="original">
       <summary><span className="original-label">最初的想法</span><span className="ellipsis">{ticket.brief || ticket.title}</span></summary>
       <p>{ticket.brief || ticket.title}</p>
@@ -96,6 +99,11 @@ function Clarify() {
         <textarea rows={Math.min(10, Math.max(3, data.criteria.length + 1))} value={criteria} aria-label="验收标准"
           placeholder={'怎样才算完成？例如\n订单金额为 99 元时免运费\n低于 99 元时收取 6 元'} onChange={e => draft.edit({ criteria: e.target.value })}/>
       </label>
+      {changes && <details className="criteria">
+        <summary>沿用 {changes.retained.length} 条 · 新增 {changes.added.length} 条{changes.removed.length > 0 && ' · 不再沿用 ' + changes.removed.length + ' 条'}</summary>
+        {prior?.map((c, i) => <p key={i}>{changes.removed.includes(c.text) ? '不再沿用' :
+          c.regression ? '需重跑 ' + c.regression.cases.length + ' 个用例' : '需重新验证'}　{c.text}</p>)}
+      </details>}
     </fieldset>
     <div className="action-end">
       <span className="hint">{missing ? '还有 ' + missing + ' 个问题待回答' : !data.criteria.length ? '填写至少一条验收标准' :
@@ -115,9 +123,26 @@ function TestStep({ back }: {back: () => void}) {
   const disabled = !!ticket.job || busy;
   const manual = runner === 'manual';
   const next = nextTestAction(ticket);
+  const gaps = next === 'regression' ? regressionGaps(ticket) : [];
+  const needsRun = gaps.some(gap => !gap.run);
+  const manualRows = manual ? coverage(ticket).filter(row => !row.regression) : [];
   const repair = next === 'repair';
   const rechecked = next === 'confirm';
   const preferRepair = repair && !trusted && !manual;
+  if (!more && gaps.length) return <div className="vertical">
+    <div><h2>补齐回归用例</h2><p>本次测试通过，但有 {gaps.length} 条沿用标准缺少原用例的通过记录。</p></div>
+    {gaps.map(gap => <div key={gap.criterion} className="regression-gap">
+      <h3>{gap.text}</h3>
+      <p className="hint">{gap.run ? '请核对 ' + gap.command + ' 的用例和报告。' : '请在本轮运行 ' + gap.command + '。'}</p>
+      {gap.missing.slice(0, 4).map(({ name, reason }) => <p key={name}>{reason} · <code>{name}</code></p>)}
+      {gap.missing.length > 4 && <details><summary>其余 {gap.missing.length - 4} 个用例</summary>
+        {gap.missing.slice(4).map(({ name, reason }) => <p key={name}>{reason} · <code>{name}</code></p>)}</details>}
+    </div>)}
+    <div className="row">
+      <Btn disabled={disabled} kind={needsRun ? 'quiet' : 'primary'} icon="back" onClick={back}>退回开发</Btn>
+      <Btn kind={needsRun ? 'primary' : 'link'} disabled={disabled} onClick={() => showMore(true)}>重新测试</Btn>
+    </div>
+  </div>;
   if (!more && (rechecked || repair)) {
     return <div className="vertical">
       <h2>{rechecked ? '核对补测结果' : 'Maven 测试未通过'}</h2>
@@ -155,7 +180,8 @@ function TestStep({ back }: {back: () => void}) {
       <label className="field">测试结论<select disabled={disabled} value={passed} onChange={e => draft.edit({ passed: e.target.value })}>
         <option value="">选择结果</option><option value="pass">通过</option><option value="fail">未通过</option>
       </select></label>
-      {passed === 'pass' && <CheckPicker rows={coverage(ticket)} selected={checks} disabled={disabled}
+      {manualRows.length < ticket.criteria.length && <p className="hint">沿用的回归用例需要自动重跑，不能用手动记录替代。</p>}
+      {passed === 'pass' && !!manualRows.length && <CheckPicker rows={manualRows} selected={checks} disabled={disabled}
         set={checks => draft.edit({ checks })}/>}
     </> : <>
       <p className="hint">{runner === 'maven' ?

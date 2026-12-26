@@ -32,7 +32,9 @@ function localBinaries() {
 }
 export function spec(issue: Ticket) {
   const { title, brief, revision, goal, scope, questions, criteria } = issue;
-  return { title, brief, revision, goal, scope, questions, criteria, testMarkers: testMarkers(issue), javaMarkers: javaMarkers(issue) };
+  const retained = criteria.flatMap((text, i) => issue.previous?.checks?.some(c => c.text === text && c.regression) ? [i + 1] : []);
+  return { title, brief, revision, goal, scope, questions, criteria, testMarkers: testMarkers(issue), javaMarkers: javaMarkers(issue),
+    ...(retained.length ? { regressionCriteria: retained } : {}) };
 }
 export class Agents {
   private local = localBinaries();
@@ -76,6 +78,7 @@ export const refinePrompt = [
   'Format: {"goal":"...","scope":"...","criteria":["..."],"questions":["..."],"tasks":[{"title":"...","instructions":"...","files":["..."],"worker":"codex"}]}. worker must be "codex" or "pi". If repository context is insufficient use tasks: [].',
 ].join('\n');
 export const developPrompt = [
+  'For any 1-based spec.regressionCriteria keep the original tests, names, markers and assertions unchanged. Only add new tests for new behavior.',
   'Implement just the assigned task, including the requested fixes, against the given file contents. Files named in inputs are the actual read-only results of completed peer tasks. Only edit files with writable=true. Use exact relative paths and preserve existing public APIs unless required.',
   'If assigned tests, prefix Node test titles or Python unittest method docstrings with the corresponding spec.testMarkers entry and one space. Use the exact marker only for an acceptance criterion the case directly checks. Use distinct titles and meaningful assertions. Never claim coverage through a title alone.',
   'For Maven/JUnit, prefix each new test method identifier with the exact corresponding spec.javaMarkers entry followed by a meaningful method name. Do not rely on @DisplayName alone. Preserve existing tests, especially previously failing methods. Never weaken assertions, skip cases or alter the build to hide failures.',

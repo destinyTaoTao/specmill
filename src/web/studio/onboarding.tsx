@@ -95,17 +95,29 @@ export function Popups({ name }: {name: NonNullable<Popup>}) {
   const [text, set] = useState('');
   const [priority, setPriority] = useState<Priority>('normal');
   const [brief, detail] = useState('');
+  const [prior, choose] = useState('');
   const follow = name === 'followUp';
   if (follow && !source) return null;
+  const delivered = name === 'issue' ? board.issues.filter(item => item.projectId === project.id &&
+    !item.archived && !item.job && item.stage === 'done') : [];
+  const previous = follow ? source : delivered.find(item => item.id === prior);
   if (name === 'issue' || follow) return <Dialog title={follow ? '发起后续变更' : '新建需求'} onClose={close}>
     <form className="form vertical" onSubmit={e => {
       e.preventDefault();
-      const link = follow ? { fromIssue: source.id, expectedVersion: source.version } : {};
+      if (prior && !previous) return;
+      const link = previous ? { fromIssue: previous.id, expectedVersion: previous.version } : {};
       void write<TicketView>('/projects/' + project.id + '/issues', { title: text, brief, priority, ...link }, ticket => {
         go('board', ticket.id); notice('需求已创建');
       });
     }}>
-      {follow && <p>沿用 {ticketKey(source.number)}「{source.title}」的范围和标准作为草案。开发前会核对上次交付，测试和评审重新进行。</p>}
+      {(!!delivered.length || !!prior) && <label className="field">沿用已交付需求
+        <select aria-label="沿用已交付需求" value={prior} onChange={e => choose(e.target.value)}>
+          <option value="">不沿用，独立创建</option>
+          {prior && !previous && <option value={prior} disabled>原需求已变化，请重选</option>}
+          {delivered.map(item => <option key={item.id} value={item.id}>{ticketKey(item.number)} · {item.title}</option>)}
+        </select>
+      </label>}
+      {previous && <p>沿用 {ticketKey(previous.number)}「{previous.title}」的范围和标准作为草案。开发前会核对上次交付，测试和评审重新进行。</p>}
       <label className="field">需求标题
         <input value={text} data-focus required maxLength={160} placeholder="一句话描述要做的事" onChange={e => set(e.target.value)}/>
       </label>
@@ -117,7 +129,7 @@ export function Popups({ name }: {name: NonNullable<Popup>}) {
           {Object.entries(priorities).map(([v, label]) => <option key={v} value={v}>{label}优先级</option>)}
         </select></label>
       </div>
-      <div className="buttons form-end"><Btn onClick={close}>取消</Btn><Btn type="submit" kind="primary" disabled={busy || !text.trim()}>创建需求</Btn></div>
+      <div className="buttons form-end"><Btn onClick={close}>取消</Btn><Btn type="submit" kind="primary" disabled={busy || !text.trim() || (!!prior && !previous)}>创建需求</Btn></div>
     </form>
   </Dialog>;
   if (name === 'search') {

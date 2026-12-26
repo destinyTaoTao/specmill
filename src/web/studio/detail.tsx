@@ -249,7 +249,7 @@ export function ReturnDialog({ revise, close }: {revise: boolean; close: () => v
         '从当前代码开启下一轮开发。修好后需要重新测试和评审。'}</p>
       <label className="field">{revise ? '变更原因' : '需要修正什么'}
         <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={hint ? 8 : 4}/></label>
-      {hint && <p className="hint">已带入失败用例名，可直接修改。分工或开发时会把这段说明发给所选 Agent，不会附上测试日志。</p>}
+      {hint && <p className="hint">已带入待修复用例名，可直接修改。分工或开发时会把这段说明发给所选 Agent，不会附上测试日志。</p>}
       <div className="buttons"><Btn onClick={close}>取消</Btn><Btn kind="primary" type="submit" disabled={busy || !reason.trim()}>{title}</Btn></div>
     </form>
   </Dialog>;

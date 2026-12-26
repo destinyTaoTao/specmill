@@ -157,6 +157,19 @@ it('verifies an existing feature on the selected commit without manufacturing a 
   expect(await readFile(join(repo, 'sum.cjs'), 'utf8')).toBe('uncommitted local edits\n');
   const handoff = await call('/projects/' + project.id + '/handoff');
   expect(handoff.comparison.differences['S-001-R1']).toEqual([]);
+  const next = await call('/projects/' + project.id + '/issues', {
+    title: '扩大加法范围', fromIssue: done.id, expectedVersion: done.version, previous: { checks: [] },
+  }, 201);
+  expect(next.previous.checks).toEqual([{ text: '1 + 2 = 3', regression: {
+    command: 'node --test', cases: [{ name: '1 + 2 = 3' }],
+  } }]);
+  expect(next.rounds).toEqual([]);
+  const follow = actionsFor('/issues/' + next.id);
+  await follow.act('confirm', { goal: '支持负数', scope: '', questions: [], criteria: ['1 + 2 = 3', '1 + 2 = 3'] }, 400);
+  await follow.act('confirm', { goal: '支持负数', scope: '', questions: [], criteria: ['负数求和', '1 + 2 = 3'] });
+  await server.close(); await boot();
+  expect((await call(follow.path)).previous).toEqual(next.previous);
+  expect((await call(follow.path)).documents['NEXT.md']).toContain('本轮需重跑');
 }, 45000);
 
 it('rejects a stale checkout, missing files and unsafe paths before verifying existing code', async () => {

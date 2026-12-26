@@ -125,6 +125,76 @@ test('brings an existing repository into verification without editing, applying 
   } finally { await finish(); }
 });
 
+test('reuses a delivered requirement from the board and blocks a green run that skipped its selected case', async ({ page }) => {
+  test.setTimeout(100000);
+  const { repo, git, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true }).last();
+  const add = async (label: string, file: string) => {
+    const input = page.getByLabel(label, { exact: true });
+    await input.fill(file); await input.press('Enter');
+  };
+  const verify = async () => {
+    await page.getByLabel(/我信任/).check({ timeout: 18000 });
+    await button('运行测试').click();
+  };
+  try {
+    const original = "const test = require('node:test'), assert = require('node:assert');\n" +
+      "test('legacyZero', () => assert.equal(require('./sum.cjs')(), 0));\n";
+    await writeFile(join(repo, 'sum.test.cjs'), original);
+    git('add', '.'); git('commit', '-qm', 'existing tests');
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目目录').fill(repo);
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('金额初始值');
+    await button('创建需求').click();
+    await page.getByLabel('验收标准').fill('起始金额为零');
+    await button('确认需求，进入开发').click();
+    await button('核验已有功能').click();
+    await add('核验文件', 'sum.cjs'); await add('核验文件', 'sum.test.cjs');
+    await button('准备测试').click();
+    await verify();
+    await button('核对已有测试').click({ timeout: 15000 });
+    await expect(button('保存依据')).toBeDisabled();
+    await page.getByLabel('标准 1 的回归用例').selectOption({ label: 'legacyZero' });
+    await button('保存依据').click();
+    await expect(page.getByText('已关联 1/1', { exact: true })).toBeVisible();
+    await button('发起并行评审').click();
+    await button('确认交付').click({ timeout: 18000 });
+    await button('返回需求看板').click();
+    await button('新建需求').click();
+    await page.getByLabel('沿用已交付需求').selectOption({ label: 'S-001 · 金额初始值' });
+    await page.getByLabel('需求标题').fill('空输入返回零');
+    await button('创建需求').click();
+    await expect(page.getByLabel('验收标准')).toHaveValue('起始金额为零');
+    await page.getByLabel('验收标准').fill('空输入返回零\n起始金额为零');
+    await expect(page.getByText(/沿用 1 条.*新增 1 条/)).toBeVisible();
+    await button('确认需求，进入开发').click();
+    await page.getByLabel('执行者 1').selectOption('manual');
+    await add('要修改的文件 1', 'sum.test.cjs');
+    await button('创建工作目录').click();
+    await expect(button('收集改动')).toBeVisible({ timeout: 18000 });
+    const issue = origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
+    const state: TicketView = await (await page.request.get(issue)).json();
+    const extra = "test('空输入返回零', () => assert.equal(require('./sum.cjs')(null), 0));\n";
+    await writeFile(join(state.rounds[0].tasks[0].directory!, 'sum.test.cjs'), original.replace("test('legacy", "test.skip('legacy") + extra);
+    await button('收集改动').click();
+    await button('合并改动').click({ timeout: 18000 });
+    await verify();
+    await expect(page.locator('.workflow').getByRole('heading', { name: '补齐回归用例' })).toBeVisible({ timeout: 17000 });
+    await page.reload();
+    await expect(page.getByText('legacyZero', { exact: true }).first()).toBeVisible();
+    await expect(page.locator('.regression-gap')).toContainText('已跳过');
+    await expect(button('发起并行评审')).toHaveCount(0);
+    await expect(button('确认交付')).toHaveCount(0);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await screenshot('missing-regression-mobile');
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await button('退回开发').click();
+    await expect(page.getByRole('dialog').getByRole('textbox')).toHaveValue(/legacyZero/);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('a committed root POM suggests Maven without authorizing a run or resetting a manual selection', async ({ page }) => {
   test.setTimeout(55000);
   const { repo, git, origin, screenshot, finish } = await start(page);

@@ -29,6 +29,7 @@ export type DevelopmentTask = TaskPlan & {
 };
 export type CaseStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'expected';
 export type TestCase = { name: string; status: CaseStatus; suite?: string };
+export type PriorCheck = { text: string; regression?: { command: string; cases: Pick<TestCase, 'name' | 'suite'>[] } };
 export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
 export type TestResult = {
   target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual';
@@ -39,6 +40,7 @@ export type FailureResolution = {
 };
 export type Evidence = {
   criterion: number; run: number; at: string; via: 'case' | 'manual' | 'owner'; names?: string[]; reason?: string;
+  regression?: true;
 };
 export type Reviewer = { worker: Worker; role: string };
 export type Opinion = Reviewer & { summary: string; findings: string[]; withheld?: true };
@@ -70,7 +72,7 @@ export type Activity = { run?: AgentRun; version: number; revision?: number; rou
 export type TicketLink = { id: string; number: number; title: string };
 export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
-  previous?: TicketLink & { target: string; revision: number }; followUps?: TicketLink[];
+  previous?: TicketLink & { target: string; revision: number; checks?: PriorCheck[] }; followUps?: TicketLink[];
   fromDelivery?: boolean;
   suggestions?: TaskPlan[];
   revisions: Revision[]; originalTitle: string; changeReason?: string;
@@ -114,7 +116,8 @@ export function nextStep(ticket: Ticket) {
       if (round && developmentBatch(round.tasks).length) return '继续开发';
       if (round?.tasks.length && round.tasks.every(t => t.status === 'done')) return '合并改动';
       return ticket.suggestions?.length ? '核对开发分工' : round?.reason ? '处理返修' : '分配开发任务';
-    case 'test': return { run: '运行测试', repair: '返修失败用例', confirm: '核对补测', resolve: '处理测试失败' }[nextTestAction(ticket)];
+    case 'test': return { run: '运行测试', repair: '返修失败用例', confirm: '核对补测', resolve: '处理测试失败',
+      regression: '补齐回归用例' }[nextTestAction(ticket)];
     case 'review': return round?.review?.state === 'disputed' ? '解决评审分歧' :
       round?.review?.state === 'discussing' ? '核对评审意见' : round?.review ? '收集评审意见' : '发起并行评审';
     case 'accept': {

@@ -156,6 +156,10 @@
 .review-pass.incomplete { background: #fff8eb; }
 .review-pass.incomplete :is(h2,p,span), .needs-proof { color: var(--warn); }
 .evidence-list { font-size: 13px; overflow-wrap: anywhere; }
+.pair-case, .regression-gap { min-width: 0; overflow-wrap: anywhere; }
+.pair-case select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.regression-gap { padding-left: 12px; border-left: 3px solid var(--warn); }
+.regression-gap p { margin-top: 6px; }
 .evidence-list > .row:first-child { margin-bottom: 7px; }
 .evidence-list > details, .missing-proof { border-bottom: 1px solid var(--line); }
 .evidence-list > details > summary, .missing-proof {

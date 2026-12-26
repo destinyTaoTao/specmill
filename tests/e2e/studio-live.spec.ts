@@ -174,7 +174,7 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     await file.fill('sum.test.cjs'); await file.press('Enter');
     await expect(page.getByText('预计影响 1 组规则')).toBeVisible();
     await page.getByText('任务说明与参考文件').click();
-    await page.getByLabel('任务说明 1').fill(assignments[1][3] + ' 将旧标记替换为本轮 spec.testMarkers，第三条标准单独写一个测试。');
+    await page.getByLabel('任务说明 1').fill('保留原有两条标准下的所有测试、名称和断言不变。只追加一个带本轮 spec.testMarkers[2] 的测试，直接用 assert.strictEqual 验证两种顺序。不用循环、数组和外部模块。');
     const reference = page.getByLabel('参考文件 1');
     await reference.fill('sum.cjs'); await reference.press('Enter');
     await screenshot('follow-up');
@@ -187,6 +187,7 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     await page.getByLabel(/我信任/).check();
     const regression = await run('运行测试', 'test');
     expect(regression.rounds[0].evidence?.map(e => e.criterion)).toEqual([1, 2, 3]);
+    expect(regression.rounds[0].evidence?.map(e => !!e.regression)).toEqual([true, true, false]);
     const review = await run('发起并行评审', 'review');
     expect(review.rounds[0].review).toMatchObject({ target: follow.target, state: 'approved' });
     await expect(button('确认交付')).toBeDisabled({ timeout: 15000 });

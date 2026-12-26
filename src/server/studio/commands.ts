@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
 import { coverage, decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
-import { linkEvidence } from './evidence.js';
+import { linkEvidence, priorChecks } from './evidence.js';
 import { confirmImpacts, publish } from './specifications.js';
 import { confirmRequirement, newRound } from './rounds.js';
 import { plans } from './files.js';
@@ -24,7 +24,8 @@ export function createTicket(store: StudioStore, projectId: string, data: Input,
     requireThat(previous.projectId === projectId && previous.stage === 'done' && !previous.archived && !previous.job && target,
       'NOT_DELIVERED', '只能基于同一项目中已交付且未归档的需求发起变更。');
     checkVersion(previous, data);
-    issue.previous = { id: previous.id, number: previous.number, title: previous.title, target, revision: previous.revision };
+    issue.previous = { id: previous.id, number: previous.number, title: previous.title, target, revision: previous.revision,
+      checks: priorChecks(previous) };
     issue.criteria = previous.criteria;
     issue.scope = previous.scope;
     (previous.followUps ??= []).push({ id: issue.id, number: issue.number, title });
@@ -60,6 +61,8 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
       if (data.title !== undefined) issue.title = field(data.title, '标题', 160);
       requireThat(!issue.questions.some(q => !q.answer), 'OPEN_QUESTIONS', '请先回答或移除未解决的问题。');
       requireThat(issue.goal && issue.criteria.length, 'INCOMPLETE', '请填写目标和至少一条验收标准。');
+      requireThat(!issue.previous?.checks?.some(check => check.regression && issue.criteria.filter(c => c === check.text).length > 1),
+        'DUPLICATE_REGRESSION', '同一条回归标准只保留一次，请合并重复项。', 400);
       confirmRequirement(issue);
       event(issue, '确认第 ' + issue.revision + ' 版需求', issue.criteria.join('\n'));
       break;
