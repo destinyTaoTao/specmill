@@ -1,5 +1,6 @@
 import { coverage } from '../../shared/studio-checks.js';
-import { currentSpecs, precedingSpec, ruleChanges, specActions, type PublishedSpec, type SpecBook } from '../../shared/studio-specs.js';
+import { comparisonLabel, currentSpecs, precedingSpec, ruleChanges, specActions, type ProjectComparison,
+  type PublishedSpec, type SpecBook } from '../../shared/studio-specs.js';
 import { ticketKey, type Round, type Ticket } from '../../shared/studio.js';
 import { field, object, requireThat, type Input } from './validation.js';
 
@@ -18,7 +19,7 @@ export function publications(ticket: Ticket): PublishedSpec[] {
     return [{
       ...publication, source: { id: ticket.id, number: ticket.number, title: frozen.title },
       revision: frozen.revision, round: round.number, target: round.target, files: round.files ?? [],
-      goal: frozen.goal, scope: frozen.scope, reason: frozen.reason, questions: frozen.questions, checks,
+      fileStates: round.fileStates, goal: frozen.goal, scope: frozen.scope, reason: frozen.reason, questions: frozen.questions, checks,
     }];
   });
 }
@@ -46,22 +47,25 @@ export function publish(ticket: Ticket, round: Round, book: SpecBook, data: Inpu
 
 const checkText = (spec: PublishedSpec) => spec.checks.map(c => c.text);
 const sourceLabel = (spec: PublishedSpec) => ticketKey(spec.source.number) + ' · 需求第 ' + spec.revision + ' 版 · 第 ' + spec.round + ' 轮';
-export function rulesIndex(book: SpecBook) {
+export function rulesIndex(book: SpecBook, comparison?: ProjectComparison) {
   const current = currentSpecs(book);
   if (!current.length) return '';
-  return ['## 当前有效规则', '由负责人在交付后确认。工作台交付与原项目提交分别核对。', ...current.map(s =>
+  return ['## 当前有效规则', '负责人确认的交付规则。只核对交付文件在指定提交的内容和模式，不含未提交的改动。',
+    comparison?.commit ? '核对原项目提交 ' + comparison.commit : '', ...current.map(s =>
     '### [' + s.topic + '](requirements/' + s.root + '.md) · ' + sourceLabel(s) + '\n\n' +
-    checkText(s).map(text => '- ' + text).join('\n'))].join('\n\n');
+    comparisonLabel(comparison?.differences[s.key]) + '\n\n' +
+    checkText(s).map(text => '- ' + text).join('\n'))].filter(Boolean).join('\n\n');
 }
-export function ruleDocument(book: SpecBook, current: PublishedSpec) {
+export function ruleDocument(book: SpecBook, current: PublishedSpec, comparison?: ProjectComparison) {
   const versions = book.history.filter(s => s.root === current.root).reverse();
+  const differences = comparison?.differences[current.key];
   const folder = '../' + ticketKey(current.source.number);
   const bullet = (values: string[]) => values.map(s => '- ' + s).join('\n');
   const decision = (s: PublishedSpec) => {
     const before = book.history.find(t => t.key === s.basis);
     const changes = ruleChanges(s.mode === 'replace' && before ? checkText(before) : [], checkText(s));
     return ['### ' + s.key + ' · ' + specActions[s.mode] + (s.basis ? ' ' + s.basis : ''),
-      s.at + ' · ' + s.source.title, s.reason, '交付版本 ' + s.target,
+      s.at + ' · [' + s.source.title + '](../' + ticketKey(s.source.number) + '/07-交付.md)', s.reason, '交付版本 ' + s.target,
       bullet(changes.removed.map(c => '移除　' + c)), bullet(changes.added.map(c => '新增　' + c)),
       bullet(changes.retained.map(c => '保留　' + c)),
     ].filter(Boolean).join('\n\n');
@@ -71,6 +75,8 @@ export function ruleDocument(book: SpecBook, current: PublishedSpec) {
     bullet(current.questions.map(q => q.prompt + '　' + q.answer)),
     '## 交付依据', '[' + sourceLabel(current) + '](' + folder + '/07-交付.md) · ' + current.at,
     '交付版本 ' + current.target, '交付时的改动文件', bullet(current.files),
+    comparison?.commit && '核对原项目提交 ' + comparison.commit + '（不含未提交的改动）',
+    comparisonLabel(differences), differences && bullet(differences),
     '[测试记录](' + folder + '/04-测试.md) · [评审](' + folder + '/05-评审.md)',
     bullet(current.checks.map((c, i) => '标准 ' + (i + 1) + ' · 测试 ' + current.round + '/' + c.run)),
     '## 版本记录', ...versions.map(decision),

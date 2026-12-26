@@ -48,6 +48,7 @@ export type Round = {
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
   evidence?: Evidence[];
   publication?: Publication;
+  fileStates?: string[];
   priorReviews?: { review: Review; tests: number; version: number }[];
 };
 export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {

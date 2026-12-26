@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { attentionFor, nextStep, ticketKey, type AgentRun, type Project, type Review, type Ticket, type TicketSummary, type TicketView } from '../../shared/studio.js';
 import { documents, projectNotes } from './documents.js';
-import { currentSpecs, type SpecBook } from '../../shared/studio-specs.js';
+import { currentSpecs, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { publications, ruleDocument } from './specifications.js';
 import { directory, regular, writeDocument } from './paths.js';
 import { field, requireThat, type Input } from './validation.js';
@@ -57,6 +57,7 @@ export class StudioStore {
   readonly root: string;
   private db: Database.Database;
   private books = new Map<string, SpecBook>();
+  private comparisons = new Map<string, ProjectComparison>();
   private cli: { command: string; args: string };
   constructor(readonly dataDir: string, port: number) {
     const windows = process.platform === 'win32';
@@ -155,19 +156,22 @@ export class StudioStore {
     this.books.set(id, book);
     return book;
   }
-  projectHandoff(id: string) {
+  projectHandoff(id: string, observed?: ProjectComparison) {
     const project = this.project(id);
     const summaries = this.db.prepare('SELECT summary AS body FROM tickets WHERE project=? ORDER BY number DESC').all(id).map(parse<TicketSummary>);
     const book = this.specs(id);
-    const markdown = projectNotes(project, summaries, book);
+    if (observed?.edition === book.edition) this.comparisons.set(id, observed);
+    const last = this.comparisons.get(id);
+    const comparison = last?.edition === book.edition ? last : undefined;
+    const markdown = projectNotes(project, summaries, book, comparison);
     const folder = directory(this.dataDir, 'studio', 'documents', project.id);
     if (book.edition) {
       const rules = directory(folder, 'requirements');
-      for (const spec of currentSpecs(book)) writeDocument(join(rules, spec.root + '.md'), ruleDocument(book, spec));
+      for (const spec of currentSpecs(book)) writeDocument(join(rules, spec.root + '.md'), ruleDocument(book, spec, comparison));
     }
     const path = join(folder, 'PROJECT.md');
     writeDocument(path, markdown);
-    return { path, markdown };
+    return { path, markdown, comparison };
   }
   view(id: string, rebuild = false): TicketView {
     const ticket = this.read(id);

@@ -6,11 +6,16 @@ export type Publication = {
   key: string; root: string; order: number; topic: string; mode: SpecAction; basis?: string; at: string;
 };
 export type PublishedSpec = Publication & {
-  source: TicketLink; revision: number; round: number; target: string; files: string[];
+  source: TicketLink; revision: number; round: number; target: string; files: string[]; fileStates?: string[];
   goal: string; scope: string; reason: string; questions: Question[];
   checks: { text: string; via: Evidence['via']; run: number }[];
 };
 export type SpecBook = { edition: number; history: PublishedSpec[] };
+export type ProjectComparison = { edition: number; commit?: string; differences: Record<string, string[]> };
+export function comparisonLabel(files?: string[]) {
+  if (!files) return '原项目提交未核对';
+  return files.length ? files.length + ' 个文件有差异' : '交付文件一致';
+}
 export function currentSpecs(book: SpecBook) {
   const retired = new Set(book.history.filter(s => s.mode === 'replace').map(s => s.basis));
   return book.history.filter(s => !retired.has(s.key)).reverse();

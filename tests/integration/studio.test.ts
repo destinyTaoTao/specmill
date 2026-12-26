@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, link, unlink, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, link, unlink, rename, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Ask } from '../../src/server/studio/agents.js';
@@ -800,7 +800,13 @@ it('respects source line endings, refuses to overwrite local edits and links a f
   await run('test', { runner: 'node', trusted: true });
   await act('linkEvidence', { run: 1, target, checks: [1], reason: 'sum 用例直接核对 1 + 2 = 3' });
   await run('review', { panel });
-  const done = await act('accept', { target });
+  const done = await act('accept', { target, spec: { mode: 'add', edition: 0 } });
+  const handoff = () => call('/projects/' + project.id + '/handoff');
+  const key = done.rounds[0].publication!.key;
+  const pending = await handoff();
+  expect(pending.comparison).toMatchObject({ edition: 1, commit: git(repo, 'rev-parse', 'HEAD'),
+    differences: { [key]: ['sum.cjs', 'sum.test.cjs'] } });
+  expect(pending.markdown).toContain('2 个文件有差异');
   const before = await readFile(join(repo, 'sum.cjs'), 'utf8');
   await writeFile(join(repo, 'sum.cjs'), 'user change\r\n');
   expect((await run('apply', { target, confirmed: true }, true)).applied).toBeFalsy();
@@ -808,6 +814,7 @@ it('respects source line endings, refuses to overwrite local edits and links a f
   await writeFile(join(repo, 'sum.cjs'), before);
   const applied = await run('apply', { target, confirmed: true });
   expect(applied.applied).toBe(true);
+  expect((await handoff()).comparison).toEqual(pending.comparison);
   expect(await readFile(join(repo, 'sum.cjs'), 'utf8')).toBe('module.exports = (a, b) => a + b;\r\n');
   expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
   expect(applied.documents['NEXT.md']).toContain('后续还需要小数运算');
@@ -844,4 +851,23 @@ it('respects source line endings, refuses to overwrite local edits and links a f
   const updated = await call(laterActions.path + '/files');
   expect(updated.continuation).toBe('included');
   expect((await laterActions.run('develop', { base: updated.base, tasks })).base).toBe(updated.base);
+  const merged = await handoff();
+  expect(merged.comparison.commit).toBe(updated.base);
+  expect(merged.comparison.differences[key]).toEqual([]);
+  expect(merged.markdown).toContain('交付文件一致');
+  await writeFile(join(repo, 'README.md'), 'unrelated\r\n');
+  git(repo, '-c', 'core.autocrlf=true', 'commit', '-qam', 'unrelated');
+  expect((await handoff()).comparison.differences[key]).toEqual([]);
+  await writeFile(join(repo, 'sum.cjs'), 'module.exports = () => 99;\r\n');
+  git(repo, '-c', 'core.autocrlf=true', 'commit', '-qam', 'change again');
+  const changed = await handoff();
+  expect(changed.comparison.differences[key]).toEqual(['sum.cjs']);
+  const report = await readFile(join(changed.path, '..', 'requirements', key + '.md'), 'utf8');
+  expect(report).toContain(changed.comparison.commit);
+  expect(report).toContain('1 个文件有差异');
+  await rename(repo, repo + '-moved');
+  const missing = await handoff();
+  expect(missing.comparison.commit).toBeUndefined();
+  expect(missing.markdown).toContain('原项目提交未核对');
+  expect(missing.markdown).not.toContain(changed.comparison.commit);
 }, 45000);

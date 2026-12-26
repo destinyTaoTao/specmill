@@ -7,7 +7,9 @@
 .rule-changes .check { margin-top: 12px; }
 .rule-tabs.tabs { margin-bottom: 20px; }
 .rules { max-width: 920px; min-width: 0; }
-.rule-search { position: relative; display: block; max-width: 340px; }
+.rule-query { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.rule-query .row { flex-wrap: wrap; }
+.rule-search { position: relative; display: block; flex: 1 1 290px; min-width: 0; max-width: 340px; }
 .rule-search svg { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--sub); }
 .rule-search input[type="search"] { padding: 8px 12px 8px 36px; font-size: 13px; }
 .rule { padding: 25px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }

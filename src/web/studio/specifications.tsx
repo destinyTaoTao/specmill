@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { currentSpecs, precedingSpec, ruleChanges, type PublishedSpec, type SpecAction, type SpecBook } from '../../shared/studio-specs';
+import { comparisonLabel, currentSpecs, precedingSpec, ruleChanges, type ProjectComparison, type PublishedSpec,
+  type SpecAction, type SpecBook } from '../../shared/studio-specs';
 import { ticketKey } from '../../shared/studio';
 import { proofLabels } from '../../shared/studio-checks';
 import { stamp } from './api';
@@ -7,9 +8,13 @@ import { Btn, Callout, Loading, useData, useStudio } from './ui';
 import { Icon } from './icons';
 import { useDraft } from './drafts';
 
-export function useSpecs() {
+export function useEdition() {
   const { project, board } = useStudio();
-  const edition = board.issues.reduce((v, t) => t.projectId === project.id ? Math.max(v, t.specEdition ?? 0) : v, 0);
+  return board.issues.reduce((v, t) => t.projectId === project.id ? Math.max(v, t.specEdition ?? 0) : v, 0);
+}
+export function useSpecs() {
+  const { project } = useStudio();
+  const edition = useEdition();
   return useData<SpecBook>('/projects/' + project.id + '/specs?edition=' + edition);
 }
 
@@ -98,7 +103,7 @@ function Proposal({ book, children, disabled, close }: Controls & { book: SpecBo
   </>;
 }
 
-function Rule({ spec, book }: { spec: PublishedSpec; book: SpecBook }) {
+function Rule({ spec, book, differences }: { spec: PublishedSpec; book: SpecBook; differences?: string[] }) {
   const { go, copy } = useStudio();
   const history = book.history.filter(s => s.root === spec.root).reverse();
   const key = ticketKey(spec.source.number);
@@ -109,7 +114,8 @@ function Rule({ spec, book }: { spec: PublishedSpec; book: SpecBook }) {
       <Btn small kind="link" end="next" onClick={() => go('documents', spec.source.id)}>查看来源 {key}</Btn>
     </div>
     <div className="hint">第 {spec.revision} 版 · 第 {spec.round} 轮 · {stamp(spec.at)} 确认交付
-      {spec.mode === 'extend' && ' · 补充 ' + spec.basis}</div>
+      {spec.mode === 'extend' && ' · 补充 ' + spec.basis} · <span className={differences && !differences.length ? 'green' : ''}>
+        {comparisonLabel(differences)}</span></div>
     {spec.goal !== spec.topic && <p>{spec.goal}</p>}
     {spec.scope && <p>{spec.scope}</p>}
     <ul>{spec.checks.map((c, i) => <li key={i}>{c.text}</li>)}</ul>
@@ -117,6 +123,7 @@ function Rule({ spec, book }: { spec: PublishedSpec; book: SpecBook }) {
       <details><summary>交付依据</summary>
         <div><p>交付提交 <code>{spec.target}</code></p>
           <p>改动文件　{spec.files.join('、')}</p>
+          {!!differences?.length && <p>与原项目提交有差异　{differences.join('、')}</p>}
           {spec.questions.map((q, i) => <p key={i}><b>{q.prompt}</b>　{q.answer}</p>)}
           {spec.checks.map((c, i) => <p key={i}>标准 {i + 1} · {proofLabels[c.via]} · 测试 {spec.round}/{c.run}</p>)}
           <Btn kind="link" small onClick={() => open(spec)}>查看原始文档</Btn>
@@ -135,12 +142,13 @@ function Rule({ spec, book }: { spec: PublishedSpec; book: SpecBook }) {
   </article>;
 }
 
-export function ProjectRules() {
+export function ProjectRules({ comparison, refresh }: { comparison?: ProjectComparison; refresh: () => void }) {
   const { value, error, retry } = useSpecs();
   const [text, set] = useState('');
   if (error) return <Callout tone="warn">{error} <Btn small onClick={retry}>重试</Btn></Callout>;
   if (!value) return <Loading/>;
   const current = currentSpecs(value);
+  const observed = comparison?.edition === value.edition ? comparison : undefined;
   if (!current.length) return <div className="empty-rules">
     <h2>还没有确认的项目规格</h2><p>确认交付时，可以将验收标准加入这里。每条需求的工作记录可在「需求记录」查看。</p>
   </div>;
@@ -148,10 +156,17 @@ export function ProjectRules() {
   const matches = current.filter(s => [s.topic, s.goal, s.key, s.scope, s.source.title, ...s.files,
     ...s.questions.flatMap(q => [q.prompt, q.answer]), ...s.checks.map(c => c.text)].some(t => t.toLowerCase().includes(term)));
   return <div className="rules">
-    <label className="rule-search"><Icon name="search" size={16}/>
-      <input type="search" aria-label="搜索当前规格" placeholder="搜索规则、需求编号或文件" value={text} onChange={e => set(e.target.value)}/>
-    </label>
+    <div className="rule-query">
+      <label className="rule-search"><Icon name="search" size={16}/>
+        <input type="search" aria-label="搜索当前规格" placeholder="搜索规则、需求编号或文件" value={text} onChange={e => set(e.target.value)}/>
+      </label>
+      <div className="row hint">
+        <span>{observed?.commit ? <>只核对原项目提交 <code title={observed.commit}>{observed.commit.slice(0, 8)}</code></> :
+          observed ? '无法读取原项目提交' : '未核对原项目提交'}</span>
+        <Btn kind="link" small onClick={() => { refresh(); retry(); }}>重新核对</Btn>
+      </div>
+    </div>
     {!matches.length && <p className="empty-rules">没有匹配的规则</p>}
-    {matches.map(s => <Rule key={s.key} spec={s} book={value}/>)}
+    {matches.map(s => <Rule key={s.key} spec={s} book={value} differences={observed?.differences[s.key]}/>)}
   </div>;
 }

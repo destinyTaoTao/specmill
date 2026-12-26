@@ -3,7 +3,8 @@ import { attentionLabels, priorities, stages, ticketKey, workerNames, type Prior
 import { ago, stamp } from './api';
 import { Icon } from './icons';
 import { ExampleButton } from './onboarding';
-import { ProjectRules } from './specifications';
+import { ProjectRules, useEdition } from './specifications';
+import type { ProjectComparison } from '../../shared/studio-specs';
 import { preference, remember } from './drafts';
 import { Avatar, Blank, Btn, Callout, Circle, CopyPath, DirectoryField, Menu, People, Rank, useData, useStudio } from './ui';
 
@@ -104,7 +105,8 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
   const mine = route.view === 'todo';
   const docs = route.view === 'documents';
   const [records, setRecords] = useState(false);
-  const index = useData<{path: string; markdown: string}>(docs ? '/projects/' + project.id + '/handoff' : '');
+  const edition = useEdition();
+  const index = useData<{path: string; comparison?: ProjectComparison}>(docs ? '/projects/' + project.id + '/handoff?edition=' + edition : '');
   const [showGuide, guide] = useState(() => !preference('guide:' + project.id));
   const active = tasks.filter(t => !t.archived);
   const visible = route.view === 'archive' ? tasks.filter(t => t.archived) :
@@ -151,12 +153,12 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
         <Btn kind="link" small icon="copy" onClick={() => copy(index.value!.path, '已复制项目交接文件路径')}>复制文件路径</Btn></div>
       <p>让本机 Agent 先读这份文件，了解当前规则、交付依据和下一步。</p>
     </div>}
-    {docs && index.error && <Callout tone="warn">{index.error}</Callout>}
+    {docs && index.error && <Callout tone="warn">{index.error} <Btn small onClick={index.retry}>重试</Btn></Callout>}
     {docs && <div className="tabs rule-tabs">
       <button aria-pressed={!records} onClick={() => setRecords(false)}>当前规格</button>
       <button aria-pressed={records} onClick={() => setRecords(true)}>需求记录</button>
     </div>}
-    {docs && !records ? <ProjectRules/> : !results.length ? <Blank icon={docs ? 'files' : mine ? 'inbox' : 'board'}
+    {docs && !records ? <ProjectRules comparison={index.value?.comparison} refresh={index.retry}/> : !results.length ? <Blank icon={docs ? 'files' : mine ? 'inbox' : 'board'}
       title={visible.length ? '没有符合筛选条件的需求' : mine ? '暂时没有等待你的事项' : route.view === 'archive' ? '还没有归档需求' : '写下第一条需求'}>
       {visible.length ? <Btn onClick={() => { setFilter(''); hide(false); }}>清除筛选</Btn> :
         mine || route.view === 'archive' ? <Btn onClick={() => go('board')}>返回看板</Btn> :

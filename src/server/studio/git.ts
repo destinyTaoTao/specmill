@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { Round, Ticket } from '../../shared/studio.js';
+import { currentSpecs, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { pathKey } from '../workspace/git.js';
 import { checkedPath, safePath } from './files.js';
 import { directory, existingDirectory, inside, regular } from './paths.js';
@@ -65,20 +66,55 @@ export async function head(cwd: string) { return oid(await git(cwd, ['rev-parse'
 async function tree(cwd: string, commit: string) {
   return oid(await git(cwd, ['rev-parse', '--verify', oid(commit) + '^{tree}']));
 }
+// One tree read per commit, including tree IDs for file-to-folder changes.
+// A deletion is only equivalent when no file obstructs its parent path.
+async function fileState(repo: string, target: string) {
+  const entries = new Map<string, string>();
+  for (const line of split(await git(repo, ['ls-tree', '-r', '-t', '-z', oid(target)]))) {
+    const tab = line.indexOf('\t');
+    entries.set(line.slice(tab + 1), line.slice(0, tab));
+  }
+  return (path: string) => {
+    const entry = entries.get(path);
+    if (entry) return entry;
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+      const parent = entries.get(path.slice(0, i));
+      if (parent && !parent.startsWith('040000 ')) return 'blocked ' + i + ' ' + parent;
+    }
+    return 'absent';
+  };
+}
 export async function matchesDelivery(repo: string, commit: string, previousRepo: string, delivered: Round) {
   if (!delivered.target || !delivered.files?.length) return false;
-  existingDirectory(dirname(previousRepo), basename(previousRepo), '.git');
-  const paths = new Set(delivered.files);
-  const parents = (p: string) => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
-  const folders = new Set(delivered.files.flatMap(parents));
-  const entries = async (cwd: string, target: string) =>
-    split(await git(cwd, ['ls-tree', '-r', '-z', oid(target)]))
-      .filter(line => {
-        const path = line.slice(line.indexOf('\t') + 1);
-        return paths.has(path) || folders.has(path) || parents(path).some(p => paths.has(p));
-      });
-  const [current, expected] = await Promise.all([entries(repo, commit), entries(previousRepo, delivered.target)]);
-  return current.length === expected.length && current.every((line, i) => line === expected[i]);
+  let expected = delivered.fileStates;
+  if (!expected) {
+    existingDirectory(dirname(previousRepo), basename(previousRepo), '.git');
+    expected = delivered.files.map(await fileState(previousRepo, delivered.target));
+  }
+  const current = await fileState(repo, commit);
+  return delivered.files.length === expected.length && delivered.files.every((path, i) => current(path) === expected[i]);
+}
+
+export async function compareProject(repo: string, book: SpecBook): Promise<ProjectComparison> {
+  const empty = { edition: book.edition, differences: {} };
+  if (!repo || !book.edition) return empty;
+  try {
+    if (pathKey(await realpath(repo)) !== pathKey(repo) ||
+      pathKey((await git(repo, ['rev-parse', '--show-toplevel'])).trim()) !== pathKey(repo)) return empty;
+    const commit = await head(repo);
+    const read = await fileState(repo, commit);
+    const differences: Record<string, string[]> = {};
+    for (const spec of currentSpecs(book)) {
+      const states = spec.fileStates;
+      if (spec.files.length && states?.length === spec.files.length)
+        differences[spec.key] = spec.files.filter((name, i) => read(name) !== states[i]);
+    }
+    return await head(repo) === commit ? { ...empty, commit, differences } : empty;
+  } catch (error) {
+    // A missing source must never make the owner's recorded rules unreadable.
+    if (error instanceof StudioError || (error as NodeJS.ErrnoException).code) return empty;
+    throw error;
+  }
 }
 async function cleanAt(cwd: string, expected: string, eol: EolPolicy = 'false') {
   requireThat(await head(cwd) === expected && !await git(cwd, ['status', '--porcelain=v1', '--untracked-files=all'], undefined, undefined, eol),
@@ -213,7 +249,7 @@ export class Repository {
     const files = await changedFiles(this.repo, issue.base, target);
     await patch(this.repo, issue.base, target);
     await cleanAt(dir, target);
-    return { target, directory: dir, files };
+    return { target, directory: dir, files, fileStates: files.map(await fileState(this.repo, target)) };
   }
   async diff(issue: Ticket, target: string) {
     return patch(this.repo, issue.base, target);

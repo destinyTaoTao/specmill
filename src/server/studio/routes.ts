@@ -7,7 +7,7 @@ import { Jobs } from './jobs.js';
 import { createExample } from './example.js';
 import { pickDirectory } from './picker.js';
 import type { StudioOptions } from './agents.js';
-import { catalog, head, matchesDelivery, Repository } from './git.js';
+import { catalog, compareProject, head, matchesDelivery, Repository } from './git.js';
 import type { Ticket } from '../../shared/studio.js';
 import { inside } from './paths.js';
 import { StudioStore } from './store.js';
@@ -62,9 +62,28 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
     choosing = true;
     try { return await pickDirectory(); } finally { choosing = false; }
   });
-  app.addHook('onClose', async () => { await running?.close(); active?.close(); });
+  // A client can leave the page while Git is still reading the tree. Finish
+  // the resulting document write before closing the SQLite connection.
+  const handoffs = new Map<string, Promise<ReturnType<StudioStore['projectHandoff']>>>();
+  app.addHook('onClose', async () => {
+    await running?.close();
+    await Promise.allSettled(handoffs.values());
+    active?.close();
+  });
   app.get(api, async () => ({ projects: db().projects(), issues: db().list(), agents: jobs().agents.status() }));
-  app.get<Params>(api + '/projects/:id/handoff', async request => db().projectHandoff(request.params.id));
+  app.get<Params>(api + '/projects/:id/handoff', async request => {
+    const project = db().project(request.params.id);
+    const book = db().specs(project.id);
+    const key = project.id + ':' + book.edition;
+    let pending = handoffs.get(key);
+    if (!pending) {
+      pending = compareProject(project.repo, book)
+        .then(comparison => db().projectHandoff(project.id, comparison))
+        .finally(() => handoffs.delete(key));
+      handoffs.set(key, pending);
+    }
+    return pending;
+  });
   app.get<Params>(api + '/projects/:id/specs', async request => db().specs(request.params.id));
   app.get<Params>(api + '/projects/:id/files', async request => {
     const project = db().project(request.params.id);

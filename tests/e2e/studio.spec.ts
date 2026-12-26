@@ -12,7 +12,8 @@ async function start(page: Page, dispute = false) {
   const repo = join(root, 'checkout'); await mkdir(repo);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
     '-c', 'core.hooksPath=disabled', '-c', 'core.autocrlf=false', '-c', 'commit.gpgSign=false', ...args], { windowsHide: true, encoding: 'utf8' }).trim();
-  git('init', '-q'); await writeFile(join(repo, 'sum.cjs'), 'module.exports = () => 0;\n');
+  git('init', '-q'); git('config', 'core.autocrlf', 'false');
+  await writeFile(join(repo, 'sum.cjs'), 'module.exports = () => 0;\n');
   git('add', '.'); git('commit', '-qm', 'initial');
   const app = await buildApp({ dataDir: join(root, 'data'), port: 43418, ownerToken: 'test-only', agentToken: 'test-cli',
     launchToken: 'temporary-login', webDir: resolve('dist'), studio: { ask: async ({ purpose, worker, prompt }) => {
@@ -36,8 +37,11 @@ async function start(page: Page, dispute = false) {
       return JSON.stringify({ reasoning: '两份意见一致', fix: [] });
     } },
   });
-  await app.listen({ host: '127.0.0.1', port: 43418 });
   const errors: string[] = [];
+  app.addHook('onError', async (request, _reply, error) => {
+    if (request.url.includes('/handoff')) errors.push(error.message);
+  });
+  await app.listen({ host: '127.0.0.1', port: 43418 });
   page.on('pageerror', err => errors.push(err.message));
   const screenshot = async (name: string) => {
     if (process.env.SPECMILL_STUDIO_CAPTURES) await page.screenshot({
@@ -137,6 +141,16 @@ test('new console creates a real project, hands off, develops twice in parallel,
     await page.getByLabel('参考文件 1').fill('made-up-path');
     await page.getByLabel('参考文件 1').press('Enter');
     await expect(button('移除 made-up-path')).toHaveCount(0);
+    await button('项目文档').click();
+    await expect(page.getByText('2 个文件有差异', { exact: true })).toBeVisible();
+    await expect(page.getByText(/只核对原项目提交/)).toBeVisible();
+    await screenshot('project-differs');
+    git('add', '.'); git('commit', '-qm', 'accept in synthetic source');
+    expect(git('show', 'HEAD:sum.test.cjs')).not.toContain('\r');
+    await button('重新核对').click();
+    await expect(page.getByText('交付文件一致', { exact: true })).toBeVisible();
+    await expect(page.getByText(git('rev-parse', 'HEAD').slice(0, 8), { exact: true })).toBeVisible();
+    await screenshot('project-matches');
   } finally { await finish(); }
 });
 

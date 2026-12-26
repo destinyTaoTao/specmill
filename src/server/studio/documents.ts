@@ -3,7 +3,7 @@ import { findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNa
 import { countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
 import { testMarkers } from './evidence.js';
 import { rulesIndex } from './specifications.js';
-import { specActions, type SpecBook } from '../../shared/studio-specs.js';
+import { specActions, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 
 const bullets = (lines: string[]) => lines.map(line => '- ' + line).join('\n');
 const status = { running: '执行中', manual: '待接手', done: '已完成', waiting: '未开始', error: '中断' };
@@ -68,14 +68,14 @@ function reviews(round: Round) {
     panel.state === 'changes' && '### 确认需要修复\n\n' + bullets(agreedItems(panel)));
 }
 
-export function projectNotes(project: Project, items: TicketSummary[], book: SpecBook) {
+export function projectNotes(project: Project, items: TicketSummary[], book: SpecBook, comparison?: ProjectComparison) {
   const rows = items.map(i => {
     const key = ticketKey(i.number);
     return '- [' + key + '](' + key + '/NEXT.md) ' + i.title + ' · ' + steps[i.stage] + ' · ' + i.next;
   });
   return join('# ' + project.name + ' · 需求与进度', project.repo, '## 项目交接',
     '先打开对应需求的 NEXT.md，核对最新目标、验收标准与工作目录。已确认的需求版本和变更原因保存在 01-需求.md。',
-    rulesIndex(book), '## 需求记录', rows.join('\n') || '暂时没有需求。') + '\n';
+    rulesIndex(book, comparison), '## 需求记录', rows.join('\n') || '暂时没有需求。') + '\n';
 }
 export function documents(ticket: Ticket, project: Project, cli: { command: string; args: string }): DocumentMap {
   const title = '# ' + ticketKey(ticket.number) + ' ' + ticket.title;
