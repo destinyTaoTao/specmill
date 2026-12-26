@@ -106,7 +106,7 @@
 .peer-files label span { color: var(--sub); max-width: 45%; }
 .chips .peer-tag { background: var(--accent-bg); color: var(--accent); }
 .plan .action-end > p, .assigned p { overflow-wrap: anywhere; }
-.file-input .combo > .btn { height: 39px; width: 39px; }
+.file-input .combo > .btn { height: 39px; min-width: 39px; }
 .chips { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .chips .file-tag { padding: 5px 8px; overflow-wrap: anywhere; }
 .chips button { display: inline-flex; color: var(--muted); }

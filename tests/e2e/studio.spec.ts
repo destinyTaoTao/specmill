@@ -82,6 +82,33 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await expect(button('开始并行开发')).toBeEnabled();
 }
 
+test('Enter creates a new output and closes the suggestions above peer files', async ({ page }) => {
+  const { repo, origin, finish, screenshot } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openPlan(page, origin, repo);
+    await button('添加任务').click();
+    await page.getByLabel('执行者 3').selectOption('manual');
+    await page.getByLabel('任务名称 3').fill('核对价格边界');
+    const editor = page.locator('.task-editor').nth(2);
+    const input = page.getByLabel('要修改的文件 3');
+    await input.fill('examples.md');
+    const create = editor.getByRole('button', { name: '新建文件' });
+    const fits = await create.evaluate(e => e.scrollWidth <= e.clientWidth + 1);
+    await screenshot('new-file');
+    await input.press('Enter');
+    await expect(button('移除 examples.md')).toBeVisible({ timeout: 2500 });
+    await expect(input).toHaveValue('');
+    await expect(editor.locator('.suggestions')).toHaveCount(0);
+    expect(fits).toBe(true);
+    await editor.getByText('参考本轮结果', { exact: true }).click();
+    await editor.getByRole('checkbox', { name: '参考任务 1 的 sum.cjs' }).check();
+    await expect(button('按分工开发')).toBeEnabled();
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+  } finally { await finish(); }
+});
+
 test('an unavailable worker never redirects saved files to another provider', async ({ page }) => {
   const { repo, origin, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

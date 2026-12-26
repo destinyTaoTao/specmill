@@ -18,8 +18,8 @@ function FileField({ files, set, paths, n, readOnly = false, limited }: {
   const term = value.trim().replaceAll('\\', '/');
   const suggestions = paths.filter(p => (!term || p.toLowerCase().includes(term.toLowerCase())) && !files.includes(p)).slice(0, 8);
   const exact = paths.includes(term);
-  const candidate = exact ? term : suggestions[0];
   const canAdd = term && !files.includes(term) && (exact || !readOnly || limited);
+  const candidate = exact ? term : suggestions[0] ?? (canAdd ? term : undefined);
   const add = (text: string) => {
     type(''); focus(false);
     if (text && !files.includes(text)) set([...files, text]);
@@ -46,7 +46,8 @@ function FileField({ files, set, paths, n, readOnly = false, limited }: {
           {suggestions.map(p => <button type="button" key={p} className={term && p === candidate ? 'matched' : ''}
             onMouseDown={e => e.preventDefault()} onClick={() => add(p)}>
             <Icon name="file" size={15}/>{p}</button>)}
-          {canAdd && !exact && <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => add(term)}>
+          {canAdd && !exact && <button type="button" className={candidate === term ? 'matched' : ''}
+            onMouseDown={e => e.preventDefault()} onClick={() => add(term)}>
             <Icon name="plus" size={15}/>{readOnly ? '添加' : '新建'} {term}</button>}
           {readOnly && !limited && !suggestions.length && <p className="hint">请选择已有文件</p>}
         </div>}
