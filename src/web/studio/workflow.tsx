@@ -219,7 +219,7 @@ function Delivery({ back }: {back: () => void}) {
     <div className={'review-pass' + (missing ? ' incomplete' : '')}>
       <span><Icon name={missing ? 'info' : 'checked'} size={26}/></span>
       <div><h2>{ticket.applied ? '已应用到本机项目' : done ? '需求已交付' : missing ? '还有 ' + missing + ' 条标准缺少依据' : '评审一致通过'}</h2>
-        <p>{ticket.applied ? '请在原项目查看未提交的改动。' : done && round.baseline ? '已有功能核验完成。可以从这里继续迭代，原项目未改动。' : done ? '代码保留在独立目录。你可以下载补丁，或将改动应用到原项目。' :
+        <p>{ticket.applied ? '改动由你在原项目提交。提交后可到「项目文档」核对交付文件。' : done && round.baseline ? '已有功能核验完成。可以从这里继续迭代，原项目未改动。' : done ? '代码保留在独立目录。你可以下载补丁，或将改动应用到原项目。' :
           missing ? '评审已通过，补齐测试依据后才能交付。' : '请核对验收标准和测试结果，再确认交付。'}</p></div>
     </div>
     <div className="row spread">

@@ -537,6 +537,12 @@ test('new console creates a real project, hands off, develops twice in parallel,
     await expect(page.getByText('交付文件一致', { exact: true })).toBeVisible();
     await expect(page.getByText(git('rev-parse', 'HEAD').slice(0, 8), { exact: true })).toBeVisible();
     await screenshot('project-matches');
+    await button('查看来源 S-001').click();
+    await page.reload();
+    const delivery = page.locator('.review-pass');
+    await expect(delivery).toContainText('已应用到本机项目');
+    await expect(delivery).not.toContainText('未提交的改动');
+    await expect(delivery).toContainText('项目文档');
   } finally { await finish(); }
 });
 
@@ -547,6 +553,11 @@ test('new board has an actionable example, search, revision history and a usable
   try {
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.goto(origin + '#start=temporary-login');
+    await button('使用指南').click();
+    const guide = page.getByRole('dialog');
+    await expect(guide).toContainText('核验已有功能');
+    await expect(guide).toContainText('沿用已交付需求');
+    await button('知道了').click();
     await button('打开示例项目').click();
     await expect(page.getByRole('heading', { level: 1, name: '需求看板' })).toBeVisible({ timeout: 25000 });
     await expect(page.getByText('订单满 99 元免运费')).toBeVisible();
