@@ -1,6 +1,7 @@
-import { caseLabel, coverage, currentPasses, missingCases, selectableCases } from '../../shared/studio-checks.js';
-import { ticketKey, type PriorCheck, type Round, type TestResult, type Ticket } from '../../shared/studio.js';
+import { caseLabel, coverage, currentPasses, matchingCases, missingCases, selectableCases } from '../../shared/studio-checks.js';
+import type { PriorCheck, Round, TestResult, Ticket } from '../../shared/studio.js';
 import { field, list, requireThat, type Input } from './validation.js';
+export { javaMarkers, testMarkers } from '../../shared/studio-checks.js';
 
 // Freeze only test identities from the actual delivered report. Never carry
 // a result, review, manual statement or user-supplied case name into a draft.
@@ -19,16 +20,6 @@ export function priorChecks(ticket: Ticket): PriorCheck[] {
   });
 }
 
-export function testMarkers(ticket: Ticket) {
-  return ticket.criteria.map((_, i) => '[' + ticketKey(ticket.number) + '.V' + ticket.revision + '.C' + (i + 1) + ']');
-}
-// The default Surefire reporter normally writes method identifiers, even
-// when JUnit exposes a different @DisplayName in an IDE.
-const javaPrefix = (ticket: Ticket, criterion: number) =>
-  's' + ticketKey(ticket.number).slice(2) + 'v' + ticket.revision + 'c' + criterion + '_';
-export function javaMarkers(ticket: Ticket) {
-  return ticket.criteria.map((_, i) => javaPrefix(ticket, i + 1));
-}
 function selection(ticket: Ticket, data: Input) {
   const ids = list(data.checks, '验收标准', ticket.criteria.length, 1);
   requireThat(ids.every((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0 &&
@@ -43,17 +34,6 @@ export function checkTestSelection(issue: Ticket, data: Input) {
   requireThat(!coverage(issue).some(row => row.regression && checks.includes(row.criterion)),
     'REGRESSION_REQUIRED', '沿用的回归用例需要在当前提交重新运行。');
 }
-function matching(ticket: Ticket, test: TestResult, criterion: number, marker: string) {
-  const text = ticket.criteria[criterion - 1];
-  const unique = ticket.criteria.filter(t => t === text).length === 1;
-  // Imported projects may use numbers assigned by a different workbench.
-  if (ticket.rounds.at(-1)?.baseline) return (test.report?.cases ?? []).filter(c => unique && c.name === text);
-  const prefix = javaPrefix(ticket, criterion);
-  return (test.report?.cases ?? []).filter(c => c.name === marker || c.name.startsWith(marker + ' ') ||
-    (test.source === 'runner' && test.command === 'mvn test' && c.suite && c.name.startsWith(prefix) &&
-      c.name.slice(prefix.length).trim().length > 0) ||
-    (unique && c.name === text));
-}
 export function recordTest(ticket: Ticket, test: TestResult, data: Input) {
   const round = ticket.rounds.at(-1)!;
   const run = round.tests.push(test);
@@ -66,9 +46,9 @@ export function recordTest(ticket: Ticket, test: TestResult, data: Input) {
     return;
   }
   const rows = coverage(ticket, round);
-  testMarkers(ticket).forEach((marker, index) => {
+  ticket.criteria.forEach((_, index) => {
     const criterion = index + 1;
-    const matches = matching(ticket, test, criterion, marker);
+    const matches = matchingCases(ticket, test, criterion);
     if (matches.some(c => c.status !== 'passed')) return;
     const names = matches.map(caseLabel);
     if (names.length !== new Set(names).size) return;
@@ -92,11 +72,10 @@ export function linkEvidence(ticket: Ticket, round: Round, data: Input) {
   const reason = picked ? '负责人从本次报告中选定通过的用例' : field(data.reason, '核对依据', 1000);
   const available = picked && selectableCases(round.tests[run - 1]);
   const rows = coverage(ticket);
-  const markers = testMarkers(ticket);
   const evidence = checks.map((criterion, index) => {
     requireThat(!rows[criterion - 1].regression, 'REGRESSION_REQUIRED', '请先运行原回归用例。');
     requireThat(!rows[criterion - 1].proof, 'ALREADY_LINKED', '这条标准已经有测试依据。');
-    const cases = matching(ticket, round.tests[run - 1], criterion, markers[criterion - 1]);
+    const cases = matchingCases(ticket, round.tests[run - 1], criterion);
     requireThat(!cases.some(c => c.status !== 'passed'), 'SKIPPED_CHECK', '对应的用例没有通过，请补测后再核对。');
     const selected = available?.find(item => item.number === picked?.[index]);
     requireThat(!picked || selected, 'INVALID_CASE', '请选择本次报告中唯一且通过的用例。', 400);

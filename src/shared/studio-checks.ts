@@ -22,6 +22,28 @@ export function currentPasses(round: Round) {
   return [...latestTests(round).values()].filter(n => round.tests[n - 1].passed).sort((a, b) => b - a);
 }
 export const proofLabels = { case: '匹配用例', owner: '人工关联', manual: '手动验证' } as const;
+export const ticketKey = (n: number) => 'S-' + String(n).padStart(3, '0');
+const marker = (ticket: Ticket, criterion: number) =>
+  '[' + ticketKey(ticket.number) + '.V' + ticket.revision + '.C' + criterion + ']';
+// Surefire usually writes method identifiers even when the IDE shows @DisplayName.
+const javaPrefix = (ticket: Ticket, criterion: number) =>
+  's' + ticketKey(ticket.number).slice(2) + 'v' + ticket.revision + 'c' + criterion + '_';
+export const testMarkers = (ticket: Ticket) => ticket.criteria.map((_, i) => marker(ticket, i + 1));
+export const javaMarkers = (ticket: Ticket) => ticket.criteria.map((_, i) => javaPrefix(ticket, i + 1));
+
+// Use the same matches to grant proof and to explain why proof was withheld.
+export function matchingCases(ticket: Ticket, test: TestResult, criterion: number) {
+  const text = ticket.criteria[criterion - 1];
+  const unique = ticket.criteria.filter(t => t === text).length === 1;
+  const cases = test.report?.cases ?? [];
+  // Imported projects may use numbers assigned by a different workbench.
+  if (ticket.rounds.at(-1)?.baseline) return cases.filter(c => unique && c.name === text);
+  const tag = marker(ticket, criterion);
+  const prefix = javaPrefix(ticket, criterion);
+  return cases.filter(c => c.name === tag || c.name.startsWith(tag + ' ') ||
+    (isMaven(test) && c.suite && c.name.startsWith(prefix) && c.name.slice(prefix.length).trim().length > 0) ||
+    (unique && c.name === text));
+}
 
 // The criterion position belongs to a frozen requirement revision. Run numbers
 // are scoped to one integration, so earlier rounds can only be read as history.
@@ -78,7 +100,9 @@ export function regressionGaps(ticket: Ticket) {
     if (!regression || proof) return [];
     const run = latest.get('runner:' + regression.command);
     const result = run ? round.tests[run - 1] : undefined;
-    return [{ criterion, text, command: regression.command, run, missing: missingCases(regression.cases, result) }];
+    const extra = result ? matchingCases(ticket, result, criterion) : [];
+    const all = new Map([...regression.cases, ...extra].map(c => [caseId(c), c]));
+    return [{ criterion, text, command: regression.command, run, missing: missingCases([...all.values()], result) }];
   });
 }
 function notRetested(before: TestResult, after: TestResult) {

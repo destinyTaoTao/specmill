@@ -182,6 +182,41 @@ it('requires every retained case on the new commit, including after reordering, 
   expect(coverage(issue)[0].proof?.run).toBe(2);
 });
 
+it('explains a blocked regression when only an additional matching case is skipped or ambiguous', () => {
+  const issue = ticket();
+  const prior = { name: 'legacy', suite: 'orders:example.StockTests' };
+  issue.previous = { id: 'old', number: 3, title: '库存', revision: 1, target: 'previous',
+    checks: [{ text: '拒绝超卖', regression: { command: 'mvn test', cases: [prior] } }] };
+  issue.stage = 'test';
+  const original = { ...prior, status: 'passed' as const };
+  for (const [extra, reason] of [[[{ ...example, status: 'skipped' }], '已跳过'], [[example, example], '重名']] as const) {
+    recordTest(issue, result([original, ...extra]), {});
+    expect(nextStep(issue)).toBe('补齐回归用例');
+    expect(regressionGaps(issue)[0].missing).toEqual([{ name: example.suite + '#' + example.name, reason }]);
+    expect(repairHint(issue)).toContain(example.name);
+  }
+  recordTest(issue, result([original, example]), {});
+  expect(regressionGaps(issue)).toEqual([]);
+  expect(coverage(issue)[0].proof?.names).toEqual([prior.suite + '#' + prior.name, example.suite + '#' + example.name]);
+});
+
+it('tells reviewers which criterion was restored without disclosing test names or logs', () => {
+  const issue = ticket();
+  const legacy = { name: 'privateName', suite: 'orders:example.StockTests', status: 'passed' as const };
+  issue.previous = { id: 'old', number: 3, title: '库存', revision: 1, target: 'previous',
+    checks: [{ text: '拒绝超卖', regression: { command: 'mvn test', cases: [legacy] } }] };
+  recordTest(issue, result([{ ...legacy, name: 'renamed' }]), {});
+  expect(reviewEvidence(issue).criteriaEvidence[0].regression).toBeUndefined();
+  issue.rounds.push({ number: 2, revision: 2, target: 'next', parent: 'commit', reason: 'repair', tasks: [], tests: [] });
+  recordTest(issue, { ...result([legacy, example]), target: 'next' }, {});
+  const packet = reviewEvidence(issue);
+  expect(packet.criteriaEvidence[0]).toEqual({ criterion: 1, via: 'case', run: 1, regression: { passed: 1, restored: 1 } });
+  expect(packet.criteriaEvidence[1].regression).toBeUndefined();
+  expect(JSON.stringify(packet)).not.toMatch(/privateName|renamed|StockTests|never-share-this-log/);
+  recordTest(issue, { ...result([{ ...legacy, status: 'skipped' }]), target: 'next' }, {});
+  expect(reviewEvidence(issue).criteriaEvidence[0].regression).toBeUndefined();
+});
+
 it('shows the same Maven action on the board and the ticket across a repair', () => {
   const issue = ticket();
   issue.stage = 'test';

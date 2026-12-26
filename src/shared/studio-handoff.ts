@@ -1,4 +1,4 @@
-import { countLabel, coverage, decisions, failures, outcome, proofLabels } from './studio-checks.js';
+import { countLabel, coverage, decisions, failures, latestTests, missingCases, outcome, proofLabels } from './studio-checks.js';
 import { findings, sharedVotes, type DevelopmentTask, type Review, type TaskPlan, type Ticket, type TicketView } from './studio.js';
 import { taskInputs } from './studio-inputs.js';
 import { regressionNotes } from './studio-specs.js';
@@ -7,13 +7,23 @@ import { regressionNotes } from './studio-specs.js';
 // Keep terminal output, case names, manual commands and owner notes local.
 export function reviewEvidence(ticket: Ticket) {
   const round = ticket.rounds.at(-1)!;
+  const parent = ticket.rounds.at(-2);
+  const earlier = parent?.target && parent.target === round.parent && parent.revision === round.revision
+    ? latestTests(parent) : undefined;
   const tests = round.tests.map(t => ({
     source: t.source, passed: t.passed, unverified: t.unverified, target: t.target, at: t.at,
     command: t.source === 'runner' ? t.command : undefined,
     counts: t.report && { ...t.report, cases: undefined },
   }));
   return {
-    criteriaEvidence: coverage(ticket).map(({ criterion, proof }) => ({ criterion, via: proof?.via, run: proof?.run })),
+    criteriaEvidence: coverage(ticket).map(({ criterion, proof, regression }) => {
+      const evidence = { criterion, via: proof?.via, run: proof?.run };
+      if (!proof?.regression || !regression) return { ...evidence, regression: undefined };
+      const run = earlier?.get('runner:' + regression.command);
+      const before = run && parent?.tests[run - 1];
+      const restored = before && before.report?.cases ? missingCases(regression.cases, before).length : 0;
+      return { ...evidence, regression: { passed: regression.cases.length, restored } };
+    }),
     tests, test: tests.at(-1),
     failures: failures(ticket).map(({ key, test, resolution, missing }) => ({
       key, source: test.source, target: test.target, command: test.source === 'runner' ? test.command : undefined,
@@ -33,7 +43,12 @@ function verifyBrief(ticket: TicketView) {
       '\n查看完整改动\n    git diff ' + ticket.base + ' ' + round.target),
     regressionNotes(ticket.impacts),
     '标准已关联 ' + checks.filter(c => c.run).length + '/' + checks.length + '\n' +
-    checks.map(c => c.criterion + '. ' + (c.via ? proofLabels[c.via] + ' · 测试 ' + c.run : '缺少依据')).join('\n'),
+    checks.map(c => {
+      if (!c.via) return c.criterion + '. 缺少依据';
+      const label = c.regression ? '原用例重跑通过 ' + c.regression.passed +
+        (c.regression.restored ? '，其中本轮恢复 ' + c.regression.restored : '') : proofLabels[c.via];
+      return c.criterion + '. ' + label + ' · 测试 ' + c.run;
+    }).join('\n'),
     ...packet.tests.map((t, i) => '测试 ' + (i + 1) + ' · ' + (t.command ?? '手动验证') + ' · ' + outcome(round.tests[i]) +
       (t.counts ? ' · ' + countLabel(t.counts) : '')),
     ...packet.failures.map(f => '失败 ' + f.key + ' · ' + (f.disposition ? decisions[f.disposition] : '未处理') +

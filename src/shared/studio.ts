@@ -93,7 +93,7 @@ export type TicketSummary = Pick<Ticket, 'id' | 'projectId' | 'number' | 'title'
   };
 export type AgentStatus = { codex: boolean; pi: boolean; model?: string };
 export type Board = { projects: Project[]; issues: TicketSummary[]; agents: AgentStatus };
-export const ticketKey = (n: number) => 'S-' + String(n).padStart(3, '0');
+export { ticketKey } from './studio-checks.js';
 export const jobNames: Record<JobKind, string> = {
   chooseStart: '正在准备开发起点',
   baseline: '正在准备现有代码',
