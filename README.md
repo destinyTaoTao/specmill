@@ -1,6 +1,8 @@
 # SpecMill
 
-SpecMill 0.5 把一条需求从一句想法推进到可交付的代码。独立任务可以并行开发，后续任务可以等前一项完成再使用选定的文件。看板显示每条需求的下一步。**待我处理** 集中显示阻塞、需要确认的决定、手动接手和可以交付的需求。合并代码后，**交付概览** 显示开发进度、标准关联数、最近测试和评审结论。
+SpecMill 0.6 帮你在本机把一条需求从想法推进到可交付的代码。你可以让 Codex 和 Pi 分工开发、互相评审，也可以随时手动接手。看板显示每条需求的下一步，**待我处理** 集中显示需要你决定的事项。
+
+本版新增 [Java Maven 测试与返修](#java-项目怎么测试和返修)。工作台能识别失败的 JUnit 用例，带入返修说明，并在补测后逐一核对。**交付概览** 显示开发进度、标准关联数、最近测试和评审结论。
 
 ## 先体验一遍
 
@@ -43,6 +45,8 @@ SpecMill 0.5 把一条需求从一句想法推进到可交付的代码。独立�
 **让 JUnit 测试直接关联标准。** 例如在 S-001 第 1 版，用 `@Test void s001v1c2_rejectDuplicateName()` 验证第 2 条标准。方法名前缀见需求文档。若 XML 已使用显示名，也可用下文的方括号编号。普通方法名仍能参加测试和补测，可在 **核对已有测试** 中补充关联依据。
 
 工作台在命令中加入本次运行的报告标记，读取各模块 `target/surefire-reports` 下的 Surefire XML 并核对 Maven 汇总。无可核实的通过用例时，即使命令成功也不能直接进入评审。使用自定义目录、静默输出、仅有 Maven Wrapper 或复杂重试报告的项目，可在验证目录执行自己的命令，选择 **手动测试或使用其他命令** 记录结果。
+
+**实测示例**　在 Spring Petclinic 中查找宠物名时忽略两端空白。Pi 先加了 3 个 JUnit 测试，原实现下 80 个通过、3 个失败。Codex 只修改了 `Owner.getPet`，复测 83 个通过。两次均有 4 个依赖 Docker 的测试跳过。评审发现测试没有证明遇到空名字后会继续查找，补上断言并重跑后，两个 Agent 一致通过。浏览器脚本在临时副本中完成交付和写回核对。
 
 ## 验收标准和测试依据
 
@@ -89,7 +93,7 @@ $task = $board.issues | Where-Object { $_.number -eq 4 }
 
 - 默认查找本机已安装的 Codex 和 Pi。可在启动前设置 `SPECMILL_CODEX_BIN`（Windows 原生 exe 绝对路径）、`SPECMILL_PI_BIN`（Pi CLI 的 js 入口绝对路径）和 `SPECMILL_PI_MODEL`（供应商/模型）。存在 `DEEPSEEK_API_KEY` 且未指定 Pi 模型时使用 `deepseek/deepseek-flash`。程序可检测不代表已登录或有额度。
 - 选择模型会向对应提供方发送本步材料并可能计费。梳理和拆分可包含项目文件名，开发读取所选文件，评审包含需求、完整差异、测试摘要和讨论记录。先检查是否含敏感信息。内置 Agent 通过受限 CLI 返回结构化文本修改。单个输入文件上限 96 KiB，集成差异上限 256 KiB。大需求建议拆分。
-- 只关联可信项目。运行测试会在本机以你的权限执行项目代码。内置 Node 测试、`npm test` 和 Python unittest，最长运行 3 分钟。npm、Python 和项目依赖需自行准备。自动测试要求退出码为零、无失败且有实际通过的用例。只跳过、仅预期失败或不能识别结果时标为待核实。支持常见的 Node、Vitest、Jest、Mocha 汇总格式，其他命令和人工体验可在集成目录验证后手动记录。测试输出只保留末尾 16,000 个字符。
+- 只关联可信项目。运行测试会在本机以你的权限执行项目代码。Node 测试、`npm test` 和 Python unittest 最长运行 3 分钟，`mvn test` 最长 10 分钟。npm、Python、Maven、JDK 和项目依赖需自行准备。自动测试要求退出码为零、无失败且有实际通过的用例。只跳过、仅预期失败或不能识别结果时标为待核实。支持常见的 Node、Vitest、Jest、Mocha 汇总格式和标准 Surefire XML。其他命令和人工体验可在集成目录验证后手动记录。测试输出只保留末尾 16,000 个字符。
 - 双击启动使用 `%LOCALAPPDATA%\SpecMill-Studio`，只监听本机。按 Ctrl+C 停止服务。换版本前停服，保留工作台目录和原仓库，恢复时使用原路径。当前版不自动迁移 0.1 记录。旧入口保留在 `/?classic`，须使用对应的数据目录。
 - 不要分享启动窗口、含登录参数的链接或整个数据目录。交接给第三方前检查文件、路径和测试日志。
 
@@ -103,7 +107,7 @@ npm run build
 npm start -- --data-dir "$env:LOCALAPPDATA\SpecMill-Studio" --port 43147 --open
 ```
 
-开发验证使用 `npm run lint`、`npm test`、`npm run test:e2e` 和 `python -B -m unittest discover -s tests/python`。安装包验证使用 `npm run verify:package -- --browser --out-dir <新目录>`。Windows 构建使用 `npm run package:windows -- <已验证的tgz> <SHA-256> <新目录>`，需要本机已缓存生产依赖和原生模块。用 `npm run verify:windows -- <ZIP路径>` 解压校验并在隔离目录检查浏览器、CLI 和测试执行器。需先腾出本机 43147 端口。
+开发验证使用 `npm run lint`、`npm test`、`npm run test:e2e` 和 `python -B -m unittest discover -s tests/python`。完整单元和集成测试需要 JDK 11 或更高版本来读取 Surefire 样本。安装包验证使用 `npm run verify:package -- --browser --out-dir <新目录>`。Windows 构建使用 `npm run package:windows -- <已验证的tgz> <SHA-256> <新目录>`，需要本机已缓存生产依赖和原生模块。用 `npm run verify:windows -- <ZIP路径>` 解压校验并在隔离目录检查浏览器、CLI 和测试执行器。需先腾出本机 43147 端口。
 
 在配置好 Codex、Pi 和模型后，设置 `SPECMILL_REAL_REPAIR=1` 并运行 `npm test -- tests/integration/studio-live.test.ts`，可对临时算术项目执行真实的发现缺陷、返修、复测和复审。这条流程会核对两轮评审，验证算术结果，在临时仓库写回和提交，再检查后续变更的起点。
 
@@ -620,7 +624,7 @@ CLI 生成审阅预览前，可先把 `review show --change <变更ID> --json` �
 <details>
 <summary>本地安装包</summary>
 
-`npm run build && npm pack` 生成 `specmill-<版本>.tgz`，内容仅含编译后的服务（dist-server）、静态页面和前端依赖的许可文本（`dist/THIRD-PARTY-NOTICES.md`）、CLI（dist-cli）、Python 标准库脚本、package.json 与 README；不含个人数据库、凭据、附件、测试产物或源码。`npm run verify:package` 输出实际安装的 tgz 的 SHA-256，在隔离目录完成打包内容检查、安装（先严格离线，失败后允许联网并记录结果）、从安装产物启动服务、登录/项目/会话/保存/交接最小闭环与静态页面验证。需要保留验证过的原文件时执行 `npm run verify:package -- --out-dir <目录>`。只在成功后写入，不覆盖同名文件。设置 `SPECMILL_TEST_PYTHON` 为本机 Python 的绝对路径，可以一并检验安装包中的 Python 采集、字段核对和变异测试。
+`npm run build && npm pack` 生成 `specmill-<版本>.tgz`，内含编译后的服务（dist-server）、静态页面和前端依赖的许可文本（`dist/THIRD-PARTY-NOTICES.md`）、CLI（dist-cli）、`java/Surefire.java`、Python 标准库脚本、package.json 与 README。不含个人数据库、凭据、附件、测试产物或工作台 TypeScript 源码。`npm run verify:package` 输出实际安装的 tgz 的 SHA-256，在隔离目录完成打包内容检查、安装（先严格离线，失败后允许联网并记录结果）、从安装产物启动服务、登录/项目/会话/保存/交接最小闭环与静态页面验证。需要保留验证过的原文件时执行 `npm run verify:package -- --out-dir <目录>`。只在成功后写入，不覆盖同名文件。设置 `SPECMILL_TEST_PYTHON` 为本机 Python 的绝对路径，可以一并检验安装包中的 Python 采集、字段核对和变异测试。
 
 在源码目录执行 `--browser` 检查前，请准备 Playwright Chromium 或把 `SPECMILL_TEST_CHROME` 指向已安装的 Chrome。该检查使用刚安装的服务、CLI 和静态页面，测试工具来自开发依赖。默认不调用模型。需要实际运行 Codex 和 Pi 时请参阅[真实执行器和交接复验](docs/04-首版使用与验证.md)，这会发送合成任务并消耗模型额度。
 

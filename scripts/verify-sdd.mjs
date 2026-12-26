@@ -29,7 +29,7 @@ async function prepareSample() {
   await mkdir(repo);
   const sources = git('-C', source, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'src')
     .split('\0').filter(path => /^src\/[\w/-]+\.(tsx?|css)$/.test(path));
-  const files = [...sources, '.gitignore', 'package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
+  const files = [...sources, 'java/Surefire.java', '.gitignore', 'package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
     'tsconfig.json', 'tsconfig.server.json', 'tsconfig.cli.json', 'vitest.config.ts', 'playwright.config.ts',
     'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts', 'tests/integration/spec-quality.test.ts',
     'tests/e2e/review.spec.ts', 'tests/e2e/retest.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/impact.spec.ts', 'tests/e2e/cleanup.ts', spec];
@@ -68,7 +68,7 @@ async function verifyRuntime(bundle) {
       return relative(base, join(file.parentPath, file.name));
     }).sort();
   }
-  for (const dir of ['dist', 'dist-server', 'dist-cli']) {
+  for (const dir of ['dist', 'dist-server', 'dist-cli', 'java']) {
     const paths = await files(join(repo, dir));
     assert.deepEqual(await files(join(bundle, dir)), paths, 'SDD 复验文件列表不匹配 ' + dir);
     for (const file of paths) {
