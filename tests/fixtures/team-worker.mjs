@@ -5,7 +5,7 @@ import { join } from 'node:path';
 // Replace only model inference. The fixture still creates the same Git evidence as a real coding attempt.
 process.once('message', async claim => {
   try {
-    const { createTeamWorkspace, commitTask, integrateTasks } = await tsImport('../../src/server/team/workspace.ts', import.meta.url);
+    const { createTeamWorkspace, commitTask, integrateTasks } = await tsImport('../../src/server/team/workspace.js', import.meta.url);
     const workspace = await createTeamWorkspace(claim.root, claim);
     const content = claim.task === 'dates' ? 'order_date BETWEEN :start_date AND :end_date' : "status = 'paid'";
     const result = claim.task === 'integrate'

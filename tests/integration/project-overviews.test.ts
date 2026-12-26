@@ -13,16 +13,17 @@ describe('project overview directory checks', () => {
     const release: Array<() => void> = [];
     try {
       db.exec(`CREATE TABLE projects (id TEXT, created_at TEXT);
-        CREATE TABLE workspaces (project_id TEXT, path TEXT, common_key TEXT, created_at TEXT, id TEXT);
+        CREATE TABLE workspaces (project_id TEXT, path TEXT, common_key TEXT, created_at TEXT, id TEXT, version INTEGER NOT NULL DEFAULT 1);
         CREATE TABLE project_repositories (project_id TEXT, common_key TEXT);
         CREATE TABLE changes (project_id TEXT, phase TEXT);
         INSERT INTO projects VALUES ('p', '1');
         INSERT INTO project_repositories VALUES ('p', 'repo');
-        INSERT INTO workspaces VALUES ('p', 'one', 'repo', '1', '1'), ('p', 'two', 'repo', '2', '2'), ('p', 'three', 'repo', '3', '3'), ('p', 'four', 'repo', '4', '4'), ('p', 'five', 'repo', '5', '5');`);
+        INSERT INTO workspaces (project_id, path, common_key, created_at, id) VALUES ('p', 'one', 'repo', '1', '1'), ('p', 'two', 'repo', '2', '2'), ('p', 'three', 'repo', '3', '3'), ('p', 'four', 'repo', '4', '4'), ('p', 'five', 'previous-repo', '5', '5');`);
       statMock.mockImplementation(() => new Promise(resolve => { release.push(() => resolve({ isDirectory: () => true })); }));
       registerProjectOverviews(app, db);
       const first = await app.inject({ method: 'GET', url: '/api/v1/project-overviews' });
-      expect(first.statusCode).toBe(200);
+      expect(first.statusCode, first.body).toBe(200);
+      expect(first.json().projects[0].workspaces.map((item: { needsBinding: boolean }) => item.needsBinding)).toEqual([false, false, false, false, true]);
       expect(first.json().projects[0].workspaces.map((item: { directoryStatus: string }) => item.directoryStatus)).toEqual(Array(5).fill('unknown'));
       expect(statMock).toHaveBeenCalledTimes(2);
       const second = await app.inject({ method: 'GET', url: '/api/v1/project-overviews' });

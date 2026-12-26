@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { applyFields, suggestFields } from '../../src/shared/field-suggestions.js';
 
 describe('field suggestions before saving the draft', () => {
+  it('keeps the operation column out of pasted table rows without losing a previous field or the response', () => {
+    const text = '[test:list] 引文包含 entry_id。| search_orders | 带 account_id 时返回 next_cursor、角色、时间、起止字符 | read |';
+    expect(suggestFields(text)[0].candidates.map(item => item.field))
+      .toEqual(['entry_id', 'next_cursor', 'role', 'occurred_at', 'start', 'end']);
+    expect(suggestFields('[test:list] 返回 a_id | b_id')[0].candidates.map(item => item.field)).toEqual(['a_id', 'b_id']);
+  });
   it('distinguishes returned fields from operation names, inputs and negated checks', () => {
     const excerpt = '| search_orders | 传入 `account_id`，带 page_number 时返回 next_cursor 和 `orderId` | read |';
     const draft = '[test:list] 不检查 `secret`，返回 createdAt';

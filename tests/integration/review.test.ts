@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { buildApp } from '../../src/server/app.js';
 import { buildZip, parseZip } from '../../src/server/recovery/zip.js';
 import * as attachmentStorage from '../../src/server/storage/attachments.js';
+import * as workspaceGit from '../../src/server/workspace/git.js';
 import { encodeSecret } from '../../src/shared/credentials.js';
 
 const testAgentToken = 'c'.repeat(64);
@@ -20,7 +21,7 @@ afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
-async function setup(maxProjectRecordsBytes?: number, criteria = ['功能通过', '文档齐全']) {
+async function setup(maxProjectRecordsBytes?: number, criteria = ['功能通过', '文档齐全'], listen = true) {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-review-data-')); dirs.push(dataDir);
   const repoDir = await mkdtemp(join(tmpdir(), 'specmill-review-repo-')); dirs.push(repoDir);
   const git = (args: string[]) => {
@@ -36,7 +37,7 @@ async function setup(maxProjectRecordsBytes?: number, criteria = ['功能通过'
   git(['commit', '-q', '-m', 'init']);
   const headSha = git(['rev-parse', 'HEAD']).trim();
   const app = await buildApp({ dataDir, port: 43220, ownerToken: 'owner-token', agentToken: testAgentToken, maxProjectRecordsBytes }); apps.push(app);
-  await app.listen({ host: '127.0.0.1', port: 43220 });
+  if (listen) await app.listen({ host: '127.0.0.1', port: 43220 });
   const login = await app.inject({ method: 'POST', url: '/api/v1/session', headers, payload: { token: 'owner-token' } });
   const ownerHeaders = { ...headers, cookie: login.headers['set-cookie'] as string, 'x-specmill-request': '1' };
   const project = await app.inject({ method: 'POST', url: `/api/v1/projects`, headers: ownerHeaders, payload: { name: '审阅项目', requestId: 'review-project' } });
@@ -49,13 +50,13 @@ async function setup(maxProjectRecordsBytes?: number, criteria = ['功能通过'
   const changeId = change.json().resourceId as string;
   return { app, dataDir, repoDir, projectId, workspaceId, changeId, ownerHeaders, git, headSha, specContent };
 }
-async function freeze(app: Awaited<ReturnType<typeof buildApp>>, changeId: string, workspaceId: string, ownerHeaders: Record<string, unknown>, expectedVersion: number, specContent: string) {
+async function freeze(app: Awaited<ReturnType<typeof buildApp>>, changeId: string, workspaceId: string, ownerHeaders: Record<string, string>, expectedVersion: number, specContent: string) {
   const frozen = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/baselines`, headers: ownerHeaders,
     payload: { requestId: `freeze-${expectedVersion}`, expectedVersion, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: createHash('sha256').update(specContent, 'utf8').digest('hex'), selection: '# 验收规格', criterionLinks: [null, null], previousSourceItemId: null } } });
   expect(frozen.statusCode).toBe(201);
   return frozen.json().resourceId as string;
 }
-async function formalEvidence(app: Awaited<ReturnType<typeof buildApp>>, changeId: string, workspaceId: string, ownerHeaders: Record<string, unknown>, requestId: string, criterionIndex: 1 | 2, criterionId: string, baselineId: string, headSha: string, attachmentIds: string[] = []) {
+async function formalEvidence(app: Awaited<ReturnType<typeof buildApp>>, changeId: string, workspaceId: string, ownerHeaders: Record<string, string>, requestId: string, criterionIndex: 1 | 2, criterionId: string, baselineId: string, headSha: string, attachmentIds: string[] = []) {
   const run = await app.inject({ method: 'POST', url: `/api/v1/changes/${changeId}/executions`, headers: ownerHeaders,
     payload: { requestId: `${requestId}-run`, workspaceId, payload: { method: 'node --test', result: 'passed', claimedCommit: headSha, claimedClean: true } } });
   expect(run.statusCode).toBe(201);
@@ -65,7 +66,308 @@ async function formalEvidence(app: Awaited<ReturnType<typeof buildApp>>, changeI
   return evidence.json().resourceId as string;
 }
 
+async function reviewingFixture(conditions?: string[]) {
+  const fixture = await setup(undefined, conditions, false);
+  const { app, changeId, workspaceId, ownerHeaders, headSha, specContent } = fixture;
+  const base = '/api/v1/changes/' + changeId;
+  const post = (route: string, payload: object) => app.inject({ method: 'POST', url: base + route, headers: ownerHeaders, payload });
+  const read = async () => (await app.inject({ url: base + '/review', headers: ownerHeaders })).json();
+  const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
+  const { criteria } = await read();
+  const proposal = await post('/acceptance-proposals', { requestId: 'propose', expectedVersion: 2, payload: { reason: '核对冻结提交' } });
+  expect(proposal.statusCode).toBe(201);
+  const confirmTarget = async (commit: string) => {
+    const target = await post('/acceptance-targets', { requestId: 'target-' + commit, payload: { commit, workspaceId } });
+    expect(target.statusCode).toBe(201);
+    const confirmed = await post('/acceptance-targets/' + target.json().resourceId + '/confirm', { requestId: 'confirm-' + commit });
+    expect(confirmed.statusCode).toBe(200);
+  };
+  await confirmTarget(headSha);
+  return { ...fixture, base, baselineId, criteria, post, read, confirmTarget };
+}
+
+async function failedAfterPass() {
+  const fixture = await reviewingFixture();
+  const { app, changeId, workspaceId, ownerHeaders, criteria, baselineId, headSha, post } = fixture;
+  const criterionId = criteria[0].criterionId;
+  const earlierPass = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'before-failure', 1, criterionId, baselineId, headSha);
+  const run = await post('/executions', { requestId: 'failed-run', workspaceId,
+    payload: { method: 'check', result: 'failed', claimedCommit: headSha, claimedClean: true } });
+  expect(run.statusCode, run.body).toBe(201);
+  const failure = await post('/evidence', { requestId: 'failed-evidence', payload: { executionId: run.json().resourceId,
+    criterion: { kind: 'baseline', baselineId, criterionId }, criterionIndex: 1, result: 'failed', actualCommit: headSha } });
+  expect(failure.statusCode, failure.body).toBe(201);
+  return { ...fixture, criterionId, earlierPass, failureId: failure.json().resourceId as string };
+}
+
 describe('review confirmation and acceptance', () => {
+  it('[review.report-replay] does not allow a new import of the identical pre-failure report as a retest', async () => {
+    const { post, read, workspaceId, headSha, baselineId } = await reviewingFixture(['[test:sort] 按时间排序', '说明顺序']);
+    const collect = async (requestId: string, sha: string, result: 'failed' | 'passed') => {
+      const response = await post('/executions', { requestId, workspaceId, payload: { method: 'vitest JSON', result,
+        claimedCommit: headSha, claimedClean: true, exitStatus: result === 'passed' ? '0' : '1',
+        report: { framework: 'vitest', baselineId, sha256: sha.repeat(64), tests: [{ key: 'sort', file: 'sort.test.ts', result }] } } });
+      expect(response.statusCode, response.body).toBe(201);
+      return response.json().resourceId;
+    };
+    await collect('original', 'a', 'passed');
+    await collect('failure', 'b', 'failed');
+    const reimport = await collect('reimport', 'a', 'passed');
+    const review = await read();
+    const item = review.criteria[0];
+    const dispose = (evidenceId: string) => post('/review/failure-dispositions/preview', {
+      requestId: 'dispose-' + evidenceId, expectedVersion: review.snapshot.version, payload: { rows: [{
+        criterionId: item.criterionId, failureEvidenceId: item.blockingFailures[0].id, outcome: 'resolved', supportingEvidenceIds: [evidenceId], reason: '已补测',
+      }] },
+    });
+    const stale = await dispose(item.evidence.find((row: { executionId: string }) => row.executionId === reimport).id);
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().code).toBe('SUPPORT_NOT_QUALIFIED');
+    const fresh = await collect('retested', 'c', 'passed');
+    const support = (await read()).criteria[0].evidence.find((row: { executionId: string }) => row.executionId === fresh);
+    expect((await dispose(support.id)).statusCode).toBe(201);
+  }, 45000);
+
+  it('[review.cycle] requires explicit reuse for a prior cycle even if the same baseline and commit are selected', async () => {
+    const { app, changeId, workspaceId, headSha, ownerHeaders, post, read, baselineId } = await reviewingFixture();
+    const before = await read();
+    const criterionId = before.criteria[0].criterionId;
+    const evidenceId = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'old-pass', 1, criterionId, baselineId, headSha);
+    const executionId = (await read()).criteria[0].evidence[0].executionId;
+    const closed = await post('/cancel', { requestId: 'stop', expectedVersion: before.snapshot.version, payload: { reason: '结束本轮' } });
+    expect(closed.statusCode, closed.body).toBe(200);
+    const reopened = await post('/reopen', { requestId: 'reopen', expectedVersion: closed.json().recordVersion, payload: { reason: '再核对', baselineId } });
+    expect(reopened.statusCode, reopened.body).toBe(200);
+    const proposal = await post('/acceptance-proposals', { requestId: 'again', expectedVersion: reopened.json().recordVersion, payload: { reason: '再次审阅' } });
+    expect(proposal.statusCode, proposal.body).toBe(201);
+    const review = await read();
+    expect(review.criteria[0].evidence).toMatchObject([{ id: evidenceId, cycle: 1, matchesCycle: false, matchesBaseline: true, matchesTarget: true }]);
+    expect(review.gate.gaps[0].reason).toBe('historical_only');
+    expect(review.rechecks).toMatchObject([{ previousCycle: 1, status: 'required', evidenceId }]);
+    const preview = (mode: string, reuseReason?: string) => post('/review/preview', {
+      requestId: 'preview-' + mode + (reuseReason ?? ''), payload: { selections: [{ criterionId, evidenceIds: [evidenceId], mode, reuseReason }] },
+    });
+    const stale = await preview('new');
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().code).toBe('EVIDENCE_VERSION_MISMATCH');
+    const attached = await post('/evidence', { requestId: 'relink', payload: { executionId, result: 'passed',
+      criterion: { kind: 'baseline', baselineId, criterionId }, criterionIndex: 1, actualCommit: headSha } });
+    expect(attached.statusCode, attached.body).toBe(409);
+    expect(attached.json().code).toBe('EXECUTION_CYCLE_MISMATCH');
+    expect((await preview('reuse')).statusCode).toBe(400);
+    const explicit = await preview('reuse', '同一冻结提交和条件已重新核对');
+    expect(explicit.statusCode, explicit.body).toBe(201);
+    expect((await read()).snapshot.decisionCount).toBe(0);
+  }, 30000);
+
+  it('[review.rebaseline] keeps an undisposed failure when only the other criterion changes', async () => {
+    const { app, base, changeId, workspaceId, ownerHeaders, specContent, headSha, post, read, criteria, criterionId, earlierPass, failureId } = await failedAfterPass();
+    const before = await read();
+    expect(before.criteria[0].blockingFailures).toMatchObject([{ id: failureId }]);
+    const continued = await post('/review/continue', { requestId: 'continue', expectedVersion: before.snapshot.version });
+    expect(continued.statusCode, continued.body).toBe(200);
+    const edited = await app.inject({ method: 'PATCH', url: base, headers: ownerHeaders, payload: {
+      requestId: 'edit-other', expectedVersion: continued.json().recordVersion,
+      payload: { title: '审阅变更', goal: '', scope: '', nonGoals: '', criteria: ['功能通过', '文档包含安装示例'] },
+    } });
+    expect(edited.statusCode, edited.body).toBe(200);
+    const frozen = await post('/baselines', { requestId: 'adopt', expectedVersion: edited.json().recordVersion, payload: {
+      workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: createHash('sha256').update(specContent).digest('hex'),
+      selection: '# 验收规格', criterionLinks: [criterionId, criteria[1].criterionId], previousSourceItemId: null,
+    } });
+    expect(frozen.statusCode, frozen.body).toBe(201);
+    const proposed = await post('/acceptance-proposals', { requestId: 'review-again', expectedVersion: frozen.json().recordVersion, payload: { reason: '复核文档' } });
+    expect(proposed.statusCode, proposed.body).toBe(201);
+    const after = await read();
+    expect(after.snapshot).toMatchObject({ targetId: before.snapshot.targetId, cycle: before.snapshot.cycle, dispositionCount: 0 });
+    expect(after.snapshot.baselineId).not.toBe(before.snapshot.baselineId);
+    expect(after.criteria[0].blockingFailures).toMatchObject([{ id: failureId }]);
+    expect(after.gate.gaps[0].reason).toBe('blocking_failure');
+    const freshPass = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'after-freeze', 1, criterionId, after.snapshot.baselineId, headSha);
+    for (const selection of [
+      { mode: 'reuse', evidenceIds: [earlierPass], reuseReason: '功能未改' },
+      { mode: 'new', evidenceIds: [freshPass] },
+    ]) {
+      const preview = await post('/review/preview', { requestId: 'preview-' + selection.mode, payload: { selections: [{ criterionId, ...selection }] } });
+      expect(preview.statusCode, preview.body).toBe(409);
+      expect(preview.json().code).toBe('BLOCKED_BY_FAILURE');
+    }
+    expect((await read()).snapshot).toMatchObject({ decisionCount: 0, dispositionCount: 0 });
+    const handoff = await post('/handoffs', { requestId: 'pending' });
+    const render = await app.inject({ url: '/api/v1/handoffs/' + handoff.json().resourceId + '/render', headers: ownerHeaders });
+    expect(render.json().markdown).toContain(failureId);
+    expect(render.json().markdown).toContain(before.snapshot.baselineId);
+    const dispose = await post('/review/failure-dispositions/preview', { requestId: 'retest', expectedVersion: after.snapshot.version,
+      payload: { rows: [{ criterionId, failureEvidenceId: failureId, outcome: 'resolved', supportingEvidenceIds: [freshPass], reason: '新基线复测通过' }] } });
+    expect(dispose.statusCode, dispose.body).toBe(201);
+    const confirmed = await post('/review/failure-dispositions/confirm', { requestId: 'confirm-retest', payload: { previewId: dispose.json().resourceId } });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    expect((await read()).criteria[0]).toMatchObject({ blockingFailures: [], decision: null,
+      dispositions: [{ baselineId: after.snapshot.baselineId, failureEvidenceId: failureId, supportingEvidenceIds: [freshPass] }] });
+  }, 30000);
+
+  it('[review.retest] rejects an earlier pass even if its execution is cited again after the failure', async () => {
+    const { post, read, earlierPass, failureId, criterionId, baselineId, headSha } = await failedAfterPass();
+    const { criteria, snapshot } = await read();
+    const executionId = criteria[0].evidence[0].executionId;
+    const late = await post('/evidence', { requestId: 'duplicate-old-pass', payload: { executionId,
+      criterion: { kind: 'baseline', baselineId, criterionId }, criterionIndex: 1, result: 'passed', actualCommit: headSha } });
+    expect(late.statusCode, late.body).toBe(201);
+    for (const id of [earlierPass, late.json().resourceId]) {
+      const preview = await post('/review/failure-dispositions/preview', { requestId: 'old-' + id, expectedVersion: snapshot.version,
+        payload: { rows: [{ criterionId, failureEvidenceId: failureId, outcome: 'resolved', supportingEvidenceIds: [id], reason: '尝试使用旧记录' }] } });
+      expect(preview.statusCode, preview.body).toBe(409);
+      expect(preview.json().code).toBe('SUPPORT_NOT_QUALIFIED');
+    }
+    expect((await read()).criteria[0].blockingFailures).toMatchObject([{ id: failureId }]);
+  }, 30000);
+
+  it('[review.retest-restore] keeps the retest boundary between two failures across export, restore and clock changes', async () => {
+    const { app, ownerHeaders, projectId, changeId, workspaceId, headSha, criterionId, baselineId, failureId, post, read, base } = await failedAfterPass();
+    const oldTime = vi.spyOn(Date.prototype, 'toISOString').mockReturnValue('2000-01-01T00:00:00.000Z');
+    let retest: string;
+    try {
+      retest = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'clock-retest', 1, criterionId, baselineId, headSha);
+    } finally { oldTime.mockRestore(); }
+    const run = await post('/executions', { requestId: 'again', workspaceId,
+      payload: { method: 'check', result: 'failed', claimedCommit: headSha, claimedClean: true } });
+    const second = await post('/evidence', { requestId: 'again-ev', payload: { executionId: run.json().resourceId,
+      criterion: { kind: 'baseline', baselineId, criterionId }, criterionIndex: 1, result: 'failed', actualCommit: headSha } });
+    expect(second.statusCode).toBe(201);
+    const exported = await app.inject({ method: 'POST', url: '/api/v1/projects/' + projectId + '/exports', headers: ownerHeaders, payload: { requestId: 'clock-export' } });
+    const archive = await app.inject({ url: '/api/v1/exports/' + exported.json().resourceId + '/download', headers: ownerHeaders });
+    const dataDir = await mkdtemp(join(tmpdir(), 'specmill-retest-restore-')); dirs.push(dataDir);
+    const other = await buildApp({ dataDir, port: 43220, ownerToken: 'owner-token', agentToken: testAgentToken }); apps.push(other);
+    const login = await other.inject({ method: 'POST', url: '/api/v1/session', headers, payload: { token: 'owner-token' } });
+    const owner = { ...ownerHeaders, cookie: login.headers['set-cookie'] as string };
+    const restored = await other.inject({ method: 'POST', url: '/api/v1/restore?requestId=clock-restore',
+      headers: { ...owner, 'content-type': 'application/octet-stream' }, payload: archive.rawPayload });
+    expect(restored.statusCode, restored.body).toBe(201);
+    const expectedVersion = (await read()).snapshot.version;
+    const tryResolve = (ids: string[]) => other.inject({ method: 'POST', url: base + '/review/failure-dispositions/preview', headers: owner,
+      payload: { requestId: ids.join('-'), expectedVersion, payload: { rows: ids.map(failureEvidenceId => ({
+        criterionId, failureEvidenceId, outcome: 'resolved', supportingEvidenceIds: [retest], reason: '核对补测',
+      })) } } });
+    const mixed = await tryResolve([failureId, second.json().resourceId]);
+    expect(mixed.statusCode).toBe(409);
+    expect(mixed.json().code).toBe('SUPPORT_NOT_QUALIFIED');
+    const correct = await tryResolve([failureId]);
+    expect(correct.statusCode, correct.body).toBe(201);
+    const confirmed = await other.inject({ method: 'POST', url: base + '/review/failure-dispositions/confirm', headers: owner,
+      payload: { requestId: 'confirm-clock', payload: { previewId: correct.json().resourceId } } });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    const review = (await other.inject({ url: base + '/review', headers: owner })).json();
+    expect(review.criteria[0].blockingFailures).toMatchObject([{ id: second.json().resourceId }]);
+    expect(review.snapshot).toMatchObject({ decisionCount: 0, dispositionCount: 1 });
+  }, 30000);
+
+  it('binds waivers and failure disposition previews to the target shown before submission', async () => {
+    const { post, read, git, confirmTarget, criteria, baselineId, workspaceId, headSha } = await reviewingFixture();
+    const run = await post('/executions', { requestId: 'failed-run', workspaceId,
+      payload: { method: 'check', result: 'failed', claimedCommit: headSha, claimedClean: true } });
+    expect(run.statusCode).toBe(201);
+    const failure = await post('/evidence', { requestId: 'failure', payload: { executionId: run.json().resourceId,
+      criterion: { kind: 'baseline', baselineId, criterionId: criteria[0].criterionId }, criterionIndex: 1, result: 'failed', actualCommit: headSha } });
+    expect(failure.statusCode).toBe(201);
+    const old = (await read()).snapshot;
+    git(['commit', '-q', '--allow-empty', '-m', 'second target']);
+    await confirmTarget(git(['rev-parse', 'HEAD']).trim());
+    const current = (await read()).snapshot;
+    expect(current.version).toBe(old.version);
+    expect(current.targetId).not.toBe(old.targetId);
+    const disposition = { requestId: 'dispose', expectedVersion: old.version, expectedSnapshot: old,
+      payload: { rows: [{ criterionId: criteria[0].criterionId, failureEvidenceId: failure.json().resourceId, outcome: 'not_applicable', reason: '与目标无关' }] } };
+    const waiver = { requestId: 'waive', expectedVersion: old.version, expectedSnapshot: old,
+      payload: { criterionId: criteria[1].criterionId, reason: '仅接受本目标的文档缺口' } };
+    const cases = [['/review/failure-dispositions/preview', disposition], ['/review/waive', waiver]] as const;
+    for (const [route, body] of cases) {
+      const stale = await post(route, body);
+      expect(stale.statusCode, stale.body).toBe(409);
+      expect(stale.json().code).toBe('REVIEW_CHANGED');
+    }
+    expect((await read()).snapshot).toEqual(current);
+    for (const [route, body] of cases) {
+      const command = { ...body, expectedSnapshot: current };
+      const saved = await post(route, command);
+      expect(saved.statusCode, saved.body).toBe(body === waiver ? 200 : 201);
+      expect((await post(route, command)).json().resourceId).toBe(saved.json().resourceId);
+      expect((await post(route, body)).json().code).toBe('REQUEST_ID_CONFLICT');
+    }
+    expect((await read()).snapshot).toMatchObject({ decisionCount: 1, dispositionCount: 0 });
+  }, 30000);
+
+  it('rechecks the frozen commit on preview and confirmation after independent recovery', async () => {
+    const { app, base, changeId, projectId, repoDir, git, workspaceId, headSha, ownerHeaders, criteria, baselineId, post } = await reviewingFixture();
+    const selections: { criterionId: string; mode: 'new'; evidenceIds: string[] }[] = [];
+    for (const index of [1, 2] as const) {
+      const criterionId = criteria[index - 1].criterionId;
+      const evidence = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'pass-' + index, index, criterionId, baselineId, headSha);
+      selections.push({ criterionId, mode: 'new', evidenceIds: [evidence] });
+    }
+    const initial = await post('/review/preview', { requestId: 'before-export', payload: { selections } });
+    expect(initial.statusCode).toBe(201);
+    const project = '/api/v1/projects/' + projectId;
+    const exported = await app.inject({ method: 'POST', url: project + '/exports', headers: ownerHeaders, payload: { requestId: 'export' } });
+    const archive = await app.inject({ url: '/api/v1/exports/' + exported.json().resourceId + '/download', headers: ownerHeaders });
+    expect(archive.statusCode).toBe(200);
+    const dataDir = await mkdtemp(join(tmpdir(), 'specmill-restore-review-')); dirs.push(dataDir);
+    const restored = await buildApp({ dataDir, port: 43220, ownerToken: 'owner-token', agentToken: testAgentToken }); apps.push(restored);
+    const login = await restored.inject({ method: 'POST', url: '/api/v1/session', headers, payload: { token: 'owner-token' } });
+    const owner = { ...headers, cookie: login.headers['set-cookie'] as string, 'x-specmill-request': '1' };
+    const imported = await restored.inject({ method: 'POST', url: '/api/v1/restore?requestId=restore',
+      headers: { ...owner, 'content-type': 'application/octet-stream' }, payload: archive.rawPayload });
+    expect(imported.statusCode).toBe(201);
+    const review = async () => (await restored.inject({ url: base + '/review', headers: owner })).json();
+    const preview = () => restored.inject({ method: 'POST', url: base + '/review/preview', headers: owner,
+      payload: { requestId: 'after-import', payload: { selections } } });
+    const confirm = (previewId: string) => restored.inject({ method: 'POST', url: base + '/review/confirm', headers: owner,
+      payload: { requestId: 'complete', payload: { previewId, complete: true } } });
+    async function blocked(code: string) {
+      for (const response of [await preview(), await confirm(initial.json().resourceId)]) {
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json().code).toBe(code);
+      }
+      expect(await review()).toMatchObject({ accepted: false, snapshot: { decisionCount: 0 } });
+      expect((await restored.inject({ url: base + '/handoffs', headers: owner })).json().snapshots).toEqual([]);
+    }
+    await blocked('WORKSPACE_CHANGED');
+    const replay = await restored.inject({ method: 'POST', url: base + '/review/preview', headers: owner,
+      payload: { requestId: 'before-export', payload: { selections } } });
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toMatchObject({ resourceId: initial.json().resourceId, stale: true, gate: { canComplete: false } });
+    const copy = await mkdtemp(join(tmpdir(), 'specmill-review-copy-')); dirs.push(copy);
+    git(['-C', copy, 'init', '-q']);
+    git(['-C', copy, 'commit', '-q', '--allow-empty', '-m', 'unrelated HEAD']);
+    const rebind = async (expectedVersion: number) => {
+      const response = await restored.inject({ method: 'POST', url: project + '/workspaces', headers: owner,
+        payload: { requestId: 'bind-' + expectedVersion, expectedVersion, payload: { workspaceId, path: copy } } });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    await rebind(1);
+    await blocked('COMMIT_UNVERIFIABLE');
+    // The recovered repository contains the target, but neither HEAD nor the dirty files match it.
+    git(['-C', copy, 'fetch', '-q', repoDir, 'HEAD']);
+    await writeFile(join(copy, 'local.txt'), '未采用的本机文件');
+    const verify = workspaceGit.containsCommits;
+    const spy = vi.spyOn(workspaceGit, 'containsCommits');
+    try {
+      spy.mockImplementationOnce(async (...args) => { const result = await verify(...args); await rebind(2); return result; });
+      expect((await preview()).json().code).toBe('WORKSPACE_CHANGED');
+      const ready = await preview();
+      expect(ready.statusCode, ready.body).toBe(201);
+      expect(ready.json().gate.canComplete).toBe(true);
+      spy.mockImplementationOnce(async (...args) => { const result = await verify(...args); await rebind(3); return result; });
+      expect((await confirm(ready.json().resourceId)).json().code).toBe('WORKSPACE_CHANGED');
+      expect((await review()).snapshot.decisionCount).toBe(0);
+      const accepted = await confirm(ready.json().resourceId);
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(await review()).toMatchObject({ accepted: true, snapshot: { decisionCount: 2 } });
+      spy.mockClear();
+      expect((await confirm(ready.json().resourceId)).json()).toEqual(accepted.json());
+      expect(spy).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  }, 45000);
+
   it('only clears a failure for the target that was explicitly dispositioned', async () => {
     const { app, dataDir, projectId, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
@@ -318,7 +620,7 @@ describe('review confirmation and acceptance', () => {
     expect((await readdir(join(dataDir, 'backups'))).some(name => name.startsWith('before-schema-17-'))).toBe(true);
   }, 30000);
   it('preserves accepted historical decisions when v16 target order is ambiguous', async () => {
-    const { app, dataDir, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
+    const { app, dataDir, projectId, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup(undefined, undefined, false);
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const criteria = (await app.inject({ url: `/api/v1/changes/${changeId}/baselines/${baselineId}`, headers: ownerHeaders })).json().criteria as { id: string }[];
     const targets: string[] = [];
@@ -350,6 +652,8 @@ describe('review confirmation and acceptance', () => {
     expect(after.context.target).toBeNull();
     expect(after.context.targetOrderUncertain).toBe(true);
     expect(after.criteria.map((item: { decision: unknown }) => item.decision)).toEqual(before.criteria.map((item: { decision: unknown }) => item.decision));
+    const list = await restarted.inject({ url: `/api/v1/projects/${projectId}/changes`, headers: owner });
+    expect(list.json().changes[0].flow.acceptedWaivers).toBe(2);
     const acceptedReceipt = accepted.json();
     expect((await restarted.inject({ url: '/api/v1/receipts/accepted-legacy-final', headers: owner })).json()).toEqual({ requestId: acceptedReceipt.requestId, resourceId: acceptedReceipt.resourceId, recordVersion: acceptedReceipt.recordVersion, committedAt: acceptedReceipt.committedAt });
   }, 30000);
@@ -583,7 +887,7 @@ describe('review confirmation and acceptance', () => {
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const base = `/api/v1/changes/${changeId}`;
     const review = async () => (await app.inject({ url: base + '/review', headers: ownerHeaders })).json();
-    const post = (path: string, payload: unknown) => app.inject({ method: 'POST', url: base + path, headers: ownerHeaders, payload });
+    const post = (path: string, payload: object) => app.inject({ method: 'POST', url: base + path, headers: ownerHeaders, payload });
     const initial = await review();
     expect(initial.gate).toMatchObject({ canComplete: false, gaps: [{ reason: 'target_required' }, { reason: 'target_required' }] });
     const criterionId = initial.criteria[0].criterionId;
@@ -626,7 +930,7 @@ describe('review confirmation and acceptance', () => {
     const { app, workspaceId, changeId, ownerHeaders, headSha, specContent } = await setup();
     const base = `/api/v1/changes/${changeId}`;
     const review = async () => (await app.inject({ url: base + '/review', headers: ownerHeaders })).json();
-    const post = (path: string, payload: unknown) => app.inject({ method: 'POST', url: base + path, headers: ownerHeaders, payload });
+    const post = (path: string, payload: object) => app.inject({ method: 'POST', url: base + path, headers: ownerHeaders, payload });
     const baselineId = await freeze(app, changeId, workspaceId, ownerHeaders, 1, specContent);
     const criterionId = (await review()).criteria[0].criterionId;
     const evidenceId = await formalEvidence(app, changeId, workspaceId, ownerHeaders, 'old-base', 1, criterionId, baselineId, headSha);

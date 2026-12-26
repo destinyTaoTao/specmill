@@ -11,11 +11,17 @@ import { createWriterGuard, writerCommand, writerGrantMessage, type WriterGrant 
 
 type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
 
-function captureAcceptance(db: Database.Database, changeId: string, cycle: number, basis: HandoffContent['basis']): HandoffAcceptance {
+function captureAcceptance(db: Database.Database, changeId: string, cycle: number, basis: HandoffContent['basis'], criteria: HandoffContent['criteria']): HandoffAcceptance {
   const baselineId = basis.kind === 'baseline' ? basis.baselineId : null;
   const { target, targetOrderUncertain } = confirmedTarget(db, changeId);
+  const pending = baselineId ? blockingFailures(db, changeId, cycle, baselineId, null, target?.id ?? null).map(row => row.id) : [];
   // Preserve the original context of evidence reused in a decision or a failure disposition.
   const rows = db.prepare(`WITH used_evidence AS (
+      SELECT value AS id FROM json_each(@pending)
+      UNION
+      SELECT failure_evidence_id FROM failure_dispositions
+      WHERE change_id = @changeId AND cycle = @cycle AND baseline_id = @baselineId AND target_id = @targetId
+      UNION
       SELECT j.value AS id FROM decisions d, json_each(d.evidence_ids_json) j
       WHERE d.change_id = @changeId AND d.cycle = @cycle AND d.baseline_id = @baselineId
         AND d.target_id = @targetId AND d.superseded_by IS NULL
@@ -27,14 +33,18 @@ function captureAcceptance(db: Database.Database, changeId: string, cycle: numbe
       e.criterion_id AS criterionId, e.criterion_index AS criterionIndex, e.result, e.actual_commit AS actualCommit, e.formal, e.notes
     FROM evidence_records e WHERE e.change_id = @changeId AND (
       (e.cycle = @cycle AND e.baseline_id IS @baselineId AND e.revision_id = @revisionId) OR e.id IN (SELECT id FROM used_evidence))
-    ORDER BY e.created_at, e.id`).all({ changeId, cycle, baselineId, revisionId: basis.revisionId, targetId: target?.id ?? null }) as
+    ORDER BY e.created_at, e.id`).all({ changeId, cycle, baselineId, revisionId: basis.revisionId, targetId: target?.id ?? null, pending: JSON.stringify(pending) }) as
     (Omit<HandoffEvidence, 'formal'> & { formal: number; notes: string })[];
-  const openFailureIds = baselineId
-    ? blockingFailures(db, changeId, cycle, baselineId, null, target?.id ?? null).map(row => row.id)
-    : rows.filter(row => row.result === 'failed').map(row => row.id);
+  const openFailureIds = baselineId ? pending : rows.filter(row => row.result === 'failed').map(row => row.id);
   const open = new Set(openFailureIds);
+  const positions = new Map<string, number>();
+  criteria.forEach((item, i) => { if (typeof item !== 'string') positions.set(item.id, i + 1); });
   return { target: target ? { id: target.id, commitSha: target.commitSha } : null, targetOrderUncertain, openFailureIds,
-    evidence: rows.map(({ formal, notes, ...ref }) => ({ ...ref, formal: formal === 1, ...(open.has(ref.id) && notes ? { notes } : {}) })) };
+    evidence: rows.map(({ formal, notes, ...ref }) => {
+      const current = ref.criterionId && positions.get(ref.criterionId);
+      return { ...ref, formal: formal === 1, ...(open.has(ref.id) && notes ? { notes } : {}),
+        ...(open.has(ref.id) && current && current !== ref.criterionIndex ? { currentCriterionIndex: current } : {}) };
+    }) };
 }
 
 // 捕获当前状态并写入固定交接快照（不含请求登记与容量校验，由调用方在同一事务内完成）。
@@ -71,7 +81,7 @@ export function createHandoffSnapshotRow(db: Database.Database, changeId: string
   const content: HandoffContent = {
     projectId: change.projectId, projectName: change.projectName, changeId, changeTitle: revision.title,
     snapshotId, createdAt: committedAt, phase: change.phase, cycle: change.cycle, capturedVersion: change.version,
-    goal, scope, nonGoals, criteria, basis, checkpoint, acceptance: captureAcceptance(db, changeId, change.cycle, basis),
+    goal, scope, nonGoals, criteria, basis, checkpoint, acceptance: captureAcceptance(db, changeId, change.cycle, basis, criteria),
   };
   db.prepare('INSERT INTO handoff_snapshots(id,change_id,project_id,cycle,version,phase,content_json,created_at) VALUES (?,?,?,?,?,?,?,?)').run(snapshotId, changeId, change.projectId, change.cycle, change.version, change.phase, JSON.stringify(content), committedAt);
   return { snapshotId, committedAt };
@@ -138,30 +148,61 @@ export function registerHandoffs(app: FastifyInstance, db: Database.Database, re
   });
 
   // 续做核对：把最近保存点（或最近观察）与当前真实文件对比；只读，不写记录。
-  app.get<{ Params: { changeId: string; workspaceId: string } }>('/api/v1/changes/:changeId/continuation/:workspaceId', async (request, reply) => {
-    const change = db.prepare('SELECT id, project_id AS projectId FROM changes WHERE id = ?').get(request.params.changeId) as { projectId: string } | undefined;
+  type ContinuationQuery = { checkpointId?: string; latest?: '1'; changeVersion?: string; bindingVersion?: string };
+  const version = { type: 'string', pattern: '^[1-9][0-9]{0,15}$' };
+  app.get<{ Params: { changeId: string; workspaceId: string }; Querystring: ContinuationQuery }>('/api/v1/changes/:changeId/continuation/:workspaceId', {
+    schema: { querystring: { type: 'object', additionalProperties: false,
+      properties: { checkpointId: { type: 'string', pattern: '^\\S{1,128}$' }, latest: { type: 'string', const: '1' }, changeVersion: version, bindingVersion: version },
+      oneOf: [{ maxProperties: 0 }, { required: ['checkpointId', 'changeVersion', 'bindingVersion'] }, { required: ['latest', 'changeVersion', 'bindingVersion'] }],
+    } },
+  }, async (request, reply) => {
+    const { changeId, workspaceId } = request.params;
+    const { checkpointId, changeVersion, bindingVersion } = request.query;
+    const change = db.prepare('SELECT project_id AS projectId, version, current_checkpoint_id AS checkpointId FROM changes WHERE id = ?')
+      .get(changeId) as { projectId: string; version: number; checkpointId: string | null } | undefined;
     if (!change) return reply.code(404).send({ code: 'NOT_FOUND', message: '变更不存在。', requestId: request.id });
-    const workspace = db.prepare('SELECT id, path, common_key AS commonKey, version FROM workspaces WHERE id = ? AND project_id = ?').get(request.params.workspaceId, change.projectId) as { id: string; path: string; commonKey: string; version: number } | undefined;
+    const workspace = db.prepare('SELECT id, path, common_key AS commonKey, version FROM workspaces WHERE id = ? AND project_id = ?').get(workspaceId, change.projectId) as { id: string; path: string; commonKey: string; version: number } | undefined;
     if (!workspace) return reply.code(404).send({ code: 'NOT_FOUND', message: '工作区不存在或不属于此项目。', requestId: request.id });
-    const projectRepo = db.prepare('SELECT common_key AS commonKey FROM project_repositories WHERE project_id = ?').get(change.projectId) as { commonKey: string } | undefined;
-    if (!projectRepo || projectRepo.commonKey !== workspace.commonKey) return reply.code(409).send({ code: 'WORKSPACE_CHANGED', message: '工作区需要重新绑定当前项目仓库。', requestId: request.id });
+    const staleChange = { code: 'VERSION_CONFLICT', message: '变更或当前保存点已更新，请刷新进度后重新核对。', requestId: request.id };
+    const staleBinding = { code: 'WORKSPACE_CHANGED', message: '工作区绑定已变化，请刷新进度后重新核对。', requestId: request.id };
+    // 交接页可以选择其他工作区。用页面版本锁定保存点，核对期间即使从无保存点变为有也须拒绝。
+    if (changeVersion && changeVersion !== String(change.version)) return reply.code(409).send(staleChange);
+    if (checkpointId && checkpointId !== change.checkpointId) return reply.code(409).send(staleChange);
+    if (bindingVersion && bindingVersion !== String(workspace.version)) return reply.code(409).send(staleBinding);
+    const currentChange = db.prepare('SELECT 1 FROM changes WHERE id = ? AND version = ? AND current_checkpoint_id IS ?');
+    const currentBinding = db.prepare(`SELECT 1 FROM workspaces w JOIN project_repositories r ON r.project_id = w.project_id AND r.common_key = w.common_key
+      WHERE w.id = ? AND w.project_id = ? AND w.version = ? AND w.path = ? AND w.common_key = ?`);
+    const conflict = () => {
+      if (!currentChange.get(changeId, change.version, change.checkpointId)) return staleChange;
+      if (!currentBinding.get(workspaceId, change.projectId, workspace.version, workspace.path, workspace.commonKey)) return staleBinding;
+    };
+    const before = conflict();
+    if (before) return reply.code(409).send(before === staleBinding ? { ...before, message: '工作区需要重新绑定当前项目仓库。' } : before);
     type SavedObservation = { id: string; workspaceId: string; path: string; bindingVersion: number; dataJson: string; createdAt: string };
     const columns = 'o.id, o.workspace_id AS workspaceId, o.path, o.binding_version AS bindingVersion, o.data_json AS dataJson, o.created_at AS createdAt';
-    const checkpoint = db.prepare(`SELECT ${columns} FROM checkpoints p JOIN workspace_observations o ON o.id = p.observation_id WHERE p.change_id = ? ORDER BY p.record_version DESC LIMIT 1`).get(request.params.changeId) as SavedObservation | undefined;
+    const checkpoint = change.checkpointId ? db.prepare(`SELECT ${columns} FROM checkpoints p JOIN workspace_observations o ON o.id = p.observation_id
+      WHERE p.change_id = ? AND p.id = ?`).get(changeId, change.checkpointId) as SavedObservation | undefined : undefined;
+    if (change.checkpointId && !checkpoint) return reply.code(409).send(staleChange);
+    if (checkpointId && checkpoint && (checkpoint.workspaceId !== workspaceId || checkpoint.bindingVersion !== workspace.version ||
+        pathKey(checkpoint.path) !== pathKey(workspace.path))) return reply.code(409).send(staleBinding);
     const savedObservation = checkpoint ?? db.prepare(`SELECT ${columns} FROM workspace_observations o WHERE o.workspace_id = ? ORDER BY o.rowid DESC LIMIT 1`).get(workspace.id) as SavedObservation | undefined;
     if (!savedObservation) return reply.code(409).send({ code: 'NO_CONTINUATION_BASE', message: '没有可对比的观察记录；请先在工作区执行观察。', requestId: request.id });
     const saved = JSON.parse(savedObservation.dataJson) as Awaited<ReturnType<typeof observeWorkspace>>;
     let fresh: Awaited<ReturnType<typeof observeWorkspace>>;
     try {
       const identity = await identifyWorkspace(workspace.path);
-      if (identity.pathKey !== pathKey(workspace.path) || identity.commonKey !== workspace.commonKey) return reply.code(409).send({ code: 'WORKSPACE_CHANGED', message: '工作目录或仓库身份已变化，请重新绑定。', requestId: request.id });
+      if (identity.pathKey !== pathKey(workspace.path) || identity.commonKey !== workspace.commonKey) return reply.code(409).send({ ...staleBinding, message: checkpointId ? '工作目录或仓库身份已变化，请刷新进度并重新绑定。' : '工作目录或仓库身份已变化，请重新绑定。' });
+      const changed = conflict();
+      if (changed) return reply.code(409).send(changed);
       fresh = await observeWorkspace(workspace.path, identity.commonDir, saved.files.filter(file => file.status === '??' && file.sha256).map(file => file.path));
     } catch (error) {
+      const changed = conflict();
+      if (changed) return reply.code(409).send(changed);
       if (error instanceof ObservationTempInsideWorkspace) return reply.code(503).send({ code: 'OBSERVATION_TEMP_INSIDE_WORKSPACE', message: '临时目录位于工作区内，请改用工作区外的临时目录。', requestId: request.id });
       return reply.code(503).send({ code: 'OBSERVATION_FAILED', message: '无法观察工作区，请检查目录和 Git 状态。', requestId: request.id });
     }
-    const bindingStillCurrent = db.prepare('SELECT 1 FROM workspaces w JOIN project_repositories p ON p.project_id = w.project_id AND p.common_key = w.common_key WHERE w.id = ? AND w.version = ?').get(workspace.id, workspace.version);
-    if (!bindingStillCurrent) return reply.code(409).send({ code: 'WORKSPACE_CHANGED', message: '核对期间工作区绑定发生变化，请重新核对。', requestId: request.id });
+    const after = conflict();
+    if (after) return reply.code(409).send(after);
     const comparison = savedObservation.workspaceId !== workspace.id ? 'differentWorkspace'
       : savedObservation.bindingVersion !== workspace.version || pathKey(savedObservation.path) !== pathKey(workspace.path) ? 'bindingChanged' : 'sameBinding';
     const savedKeys = new Map(saved.files.map(file => [`${file.status} ${file.path}`, file]));
@@ -176,13 +217,13 @@ export function registerHandoffs(app: FastifyInstance, db: Database.Database, re
     const trackedDiffChanged = saved.trackedDiffSha256 !== null && fresh.trackedDiffSha256 !== null ? saved.trackedDiffSha256 !== fresh.trackedDiffSha256 : null;
     const differences = headChanged || trackedDiffChanged === true || added.length > 0 || removed.length > 0 || changed.length > 0;
     const incomplete = !saved.stable || !fresh.stable || trackedDiffChanged === null || saved.files.length >= 10000 || fresh.files.length >= 10000 || saved.files.some(file => file.status === '??' && (!file.sha256 || (freshKeys.has(`${file.status} ${file.path}`) && !freshKeys.get(`${file.status} ${file.path}`)?.sha256)));
-    const baseLabel = checkpoint ? '最近保存点' : '最近工作区观察';
     let notice: string;
     if (comparison === 'differentWorkspace') notice = '跨工作区对比：当前目录与原观察来自不同的工作区。下列差异仅供参考，请选择原工作区核对未保存的工作。';
     else if (comparison === 'bindingChanged') notice = '工作区绑定已变化。下列差异仅供参考，请核对原观察的路径和绑定版本。';
-    else if (differences) notice = `检测到比${baseLabel}更新的文件状态：可能是未保存的新工作。请核对来源，不要自动回滚或覆盖；无法解释的并发改动先停止受影响的写操作。`;
+    // A checkpoint may refer to an earlier observation. A difference need not postdate the save.
+    else if (differences) notice = '当前文件和原观察有差异，请核对来源，不要自动回滚或覆盖。无法解释的并发改动先停止受影响的写操作。';
     else if (incomplete) notice = '未发现可确认的差异，但部分文件或差异未能核对；请手动检查工作区。';
-    else notice = `未检测到比${baseLabel}更新的文件状态。`;
+    else notice = '当前文件与原观察未发现差异。';
     return {
       comparison, baseSource: checkpoint ? 'checkpoint' : 'observation',
       savedObservation: { id: savedObservation.id, workspaceId: savedObservation.workspaceId, path: savedObservation.path, bindingVersion: savedObservation.bindingVersion, createdAt: savedObservation.createdAt, head: saved.head, branch: saved.branch, trackedDiffSha256: saved.trackedDiffSha256 },

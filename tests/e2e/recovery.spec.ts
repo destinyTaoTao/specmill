@@ -16,7 +16,7 @@ test('a restore request is visible to another tab before its response', async ({
   const started = new Promise<void>(resolveStarted => { captured = resolveStarted; });
   try {
     await app.listen({ host: '127.0.0.1', port: 43245 });
-    await page.goto('http://127.0.0.1:43245');
+    await page.goto('http://127.0.0.1:43245' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.route('**/api/v1/restore?*', async route => {
@@ -27,7 +27,7 @@ test('a restore request is visible to another tab before its response', async ({
     await started;
     const otherPage = await page.context().newPage();
     try {
-      await otherPage.goto('http://127.0.0.1:43245');
+      await otherPage.goto('http://127.0.0.1:43245' + '/?classic');
       await expect(otherPage.getByRole('alert')).toContainText(`恢复请求 ${requestId.slice(0, 8)}`);
       await otherPage.setViewportSize({ width: 390, height: 844 });
       await otherPage.screenshot({ path: testInfo.outputPath('pending-restore-mobile.png'), fullPage: true });
@@ -64,7 +64,7 @@ test('unavailable browser storage is disclosed before an uncertain restore', asy
       };
     });
     await page.route('**/api/v1/restore?*', route => route.abort('failed'));
-    await page.goto('http://127.0.0.1:43246');
+    await page.goto('http://127.0.0.1:43246' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('从恢复包恢复（.zip，仅恢复记录与附件，不含源码）').setInputFiles({ name: 'pending.zip', mimeType: 'application/zip', buffer: Buffer.from('isolated sample') });
@@ -85,7 +85,7 @@ test('unreadable restore pointers are reported at startup', async ({ page }) => 
     await page.addInitScript(() => {
       Object.defineProperty(Storage.prototype, 'length', { configurable: true, get() { throw new Error('storage read blocked'); } });
     });
-    await page.goto('http://127.0.0.1:43247');
+    await page.goto('http://127.0.0.1:43247' + '/?classic');
     await expect(page.getByRole('status').filter({ hasText: '无法读取未决恢复提示' })).toBeVisible();
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
@@ -106,7 +106,7 @@ test('a delayed export list cannot hide a newly created export', async ({ page }
   const ready = new Promise<void>(resolveReady => { captured = resolveReady; });
   try {
     await app.listen({ host: '127.0.0.1', port: 43242 });
-    await page.goto('http://127.0.0.1:43242');
+    await page.goto('http://127.0.0.1:43242' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('导出并发');
@@ -138,7 +138,7 @@ test('the user can cancel an export while preparation is pending', async ({ page
   const statusGate = new Promise<void>(resolveGate => { releaseStatus = resolveGate; });
   try {
     await app.listen({ host: '127.0.0.1', port: 43237 });
-    await page.goto('http://127.0.0.1:43237');
+    await page.goto('http://127.0.0.1:43237' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('导出测试');
@@ -169,7 +169,7 @@ test('the user can refresh an export after its status response is lost', async (
   const app = await buildApp({ dataDir, port: 43238, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43238 });
-    await page.goto('http://127.0.0.1:43238');
+    await page.goto('http://127.0.0.1:43238' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('状态核对');
@@ -225,7 +225,7 @@ test('the user restores a package in the browser, rebinds the workspace and cont
   const listCaptured = new Promise<void>(resolveReady => { capturedList = resolveReady; });
   try {
     await sourceApp.listen({ host: '127.0.0.1', port: 43236 });
-    await page.goto('http://127.0.0.1:43236');
+    await page.goto('http://127.0.0.1:43236' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('恢复源项目');
@@ -236,23 +236,24 @@ test('the user restores a package in the browser, rebinds the workspace and cont
     await page.getByRole('button', { name: '登记工作区' }).click();
     await expect(page.getByText(/绑定版本 1/)).toBeVisible();
     await page.getByRole('button', { name: '返回项目列表' }).click();
-    const cookie = ((await page.context().cookies(['http://127.0.0.1:43236'])).find(item => item.name === 'specmill_session'))!.value;
-    const ownerHeaders = { 'content-type': 'application/json', origin: 'http://127.0.0.1:43236', cookie: `specmill_session=${cookie}`, 'x-specmill-request': '1' };
-    const projectId = ((await (await fetch('http://127.0.0.1:43236/api/v1/projects', { headers: { origin: 'http://127.0.0.1:43236', cookie: `specmill_session=${cookie}` } })).json()).projects[0]).id as string;
+    const sessionCookie = (await page.context().cookies(['http://127.0.0.1:43236'])).find(item => item.name === 'specmill_session_43236')!;
+    const cookie = sessionCookie.name + '=' + sessionCookie.value;
+    const ownerHeaders = { 'content-type': 'application/json', origin: 'http://127.0.0.1:43236', cookie, 'x-specmill-request': '1' };
+    const projectId = ((await (await fetch('http://127.0.0.1:43236/api/v1/projects', { headers: { origin: 'http://127.0.0.1:43236', cookie } })).json()).projects[0]).id as string;
     const exported = await (await fetch(`http://127.0.0.1:43236/api/v1/projects/${projectId}/exports`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ requestId: 'recovery-e2e-export' }) })).json();
-    await fetch(`http://127.0.0.1:43236/api/v1/exports/${exported.resourceId}`, { headers: { origin: 'http://127.0.0.1:43236', cookie: `specmill_session=${cookie}` } });
-    const zip = Buffer.from(await (await fetch(`http://127.0.0.1:43236/api/v1/exports/${exported.resourceId}/download`, { headers: { origin: 'http://127.0.0.1:43236', cookie: `specmill_session=${cookie}` } })).arrayBuffer());
+    await fetch(`http://127.0.0.1:43236/api/v1/exports/${exported.resourceId}`, { headers: { origin: 'http://127.0.0.1:43236', cookie } });
+    const zip = Buffer.from(await (await fetch(`http://127.0.0.1:43236/api/v1/exports/${exported.resourceId}/download`, { headers: { origin: 'http://127.0.0.1:43236', cookie } })).arrayBuffer());
     const secondProject = await (await fetch('http://127.0.0.1:43236/api/v1/projects', { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ name: '刷新失败源', requestId: 'second-source-project' }) })).json();
     const secondExport = await (await fetch(`http://127.0.0.1:43236/api/v1/projects/${secondProject.resourceId}/exports`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ requestId: 'second-source-export' }) })).json();
-    const secondZip = Buffer.from(await (await fetch(`http://127.0.0.1:43236/api/v1/exports/${secondExport.resourceId}/download`, { headers: { origin: 'http://127.0.0.1:43236', cookie: `specmill_session=${cookie}` } })).arrayBuffer());
+    const secondZip = Buffer.from(await (await fetch(`http://127.0.0.1:43236/api/v1/exports/${secondExport.resourceId}/download`, { headers: { origin: 'http://127.0.0.1:43236', cookie } })).arrayBuffer());
     const thirdProject = await (await fetch('http://127.0.0.1:43236/api/v1/projects', { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ name: '恢复响应丢失源', requestId: 'third-source-project' }) })).json();
     const thirdExport = await (await fetch(`http://127.0.0.1:43236/api/v1/projects/${thirdProject.resourceId}/exports`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ requestId: 'third-source-export' }) })).json();
-    const thirdZip = Buffer.from(await (await fetch(`http://127.0.0.1:43236/api/v1/exports/${thirdExport.resourceId}/download`, { headers: { origin: 'http://127.0.0.1:43236', cookie: `specmill_session=${cookie}` } })).arrayBuffer());
+    const thirdZip = Buffer.from(await (await fetch(`http://127.0.0.1:43236/api/v1/exports/${thirdExport.resourceId}/download`, { headers: { origin: 'http://127.0.0.1:43236', cookie } })).arrayBuffer());
     await sourceApp.close();
     // 恢复实例：独立数据目录启动，用户在浏览器上传恢复包
     targetApp = await buildApp({ dataDir: dataDirB, port: 43236, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
     await targetApp.listen({ host: '127.0.0.1', port: 43236 });
-    await page.goto('http://127.0.0.1:43236');
+    await page.goto('http://127.0.0.1:43236' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -334,7 +335,7 @@ test('the user restores a package in the browser, rebinds the workspace and cont
     await expect(page.getByRole('alert')).toContainText(label);
     const otherPage = await page.context().newPage();
     try {
-      await otherPage.goto('http://127.0.0.1:43236');
+      await otherPage.goto('http://127.0.0.1:43236' + '/?classic');
       await expect(otherPage.getByRole('alert')).toContainText(label);
       await page.getByRole('button', { name: `已核对，关闭 ${label} 提示` }).click();
       await expect(otherPage.getByRole('alert')).toHaveCount(0);

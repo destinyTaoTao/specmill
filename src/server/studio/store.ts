@@ -1,0 +1,157 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { nextStep, ticketKey, type AgentRun, type Project, type Ticket, type TicketSummary, type TicketView } from '../../shared/studio.js';
+import { documents, projectNotes } from './documents.js';
+import { directory, regular, writeDocument } from './paths.js';
+import { field, requireThat, type Input } from './validation.js';
+
+export function event(issue: Ticket, title: string, detail = '', actor = '我', run?: AgentRun) {
+  issue.version++;
+  issue.updatedAt = new Date().toISOString();
+  issue.events.push({ version: issue.version, stage: issue.stage, at: issue.updatedAt, title, detail, actor, run });
+}
+export function interrupt(issue: Ticket, reason: string) {
+  for (const task of issue.rounds.at(-1)?.tasks ?? []) {
+    if (task.status === 'running') { task.status = 'error'; task.error = reason; }
+  }
+  delete issue.job;
+  issue.error = reason;
+  event(issue, '任务已停止', reason, '系统');
+}
+function summary(ticket: Ticket): TicketSummary {
+  const { id, projectId, number, title, priority, stage, version, updatedAt, job, error, archived } = ticket;
+  const round = ticket.rounds.at(-1);
+  const tasks = round?.tasks ?? [];
+  const planned = stage === 'develop' && !tasks.length && !!ticket.suggestions?.length;
+  const members = round?.review?.panel ?? (planned ? ticket.suggestions! : tasks);
+  return {
+    id, projectId, number, title, priority, stage, version, updatedAt, job, error, archived, next: nextStep(ticket),
+    workers: members.map(member => member.worker), planned, criteriaCount: ticket.criteria.length,
+    progress: tasks.length ? tasks.filter(task => task.status === 'done').length + '/' + tasks.length : '',
+    last: ticket.events.at(-1)?.title ?? '',
+  };
+}
+type Raw = { body: string };
+const parse = <T>(row: unknown) => JSON.parse((row as Raw).body) as T;
+const historyName = (version: number) => String(version).padStart(4, '0') + '.md';
+
+export class StudioStore {
+  readonly root: string;
+  private db: Database.Database;
+  private cli: { command: string; args: string };
+  constructor(readonly dataDir: string, port: number) {
+    const windows = process.platform === 'win32';
+    const quote = (s: string) => "'" + s.replaceAll("'", windows ? "''" : "'\\''") + "'";
+    const entry = fileURLToPath(new URL('../../../dist-cli/cli/main.js', import.meta.url));
+    this.cli = {
+      command: existsSync(entry) ? (windows ? '& ' : '') + quote(process.execPath) + ' ' + quote(entry) : 'specmill-cli',
+      args: ' --server http://127.0.0.1:' + port + ' --data-dir ' + quote(dataDir),
+    };
+    this.root = directory(dataDir, 'studio');
+    const path = join(this.root, 'studio.sqlite');
+    for (const suffix of ['', '-wal', '-shm', '-journal']) regular(path + suffix);
+    this.db = new Database(path);
+    try {
+      requireThat((this.db.pragma('user_version', {simple: true}) as number) <= 1,
+        'FUTURE_VERSION', '请使用更新版本的 SpecMill 打开此目录。');
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;' +
+        'CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, body TEXT NOT NULL);' +
+        'CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, number INTEGER UNIQUE, project TEXT REFERENCES projects(id), body TEXT NOT NULL, summary TEXT NOT NULL);' +
+        'CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, digest TEXT NOT NULL, resource TEXT NOT NULL);' +
+        'CREATE TABLE IF NOT EXISTS snapshots(issue TEXT, version INTEGER, body TEXT NOT NULL, written INTEGER DEFAULT 0, PRIMARY KEY(issue,version));' +
+        'PRAGMA user_version=1;');
+      for (const item of this.list()) {
+        if (item.job) {
+          const ticket = this.read(item.id);
+          interrupt(ticket, '服务曾中断。已保留完成的工作，请检查目录和进度后继续。');
+          this.save(ticket);
+        }
+        if (this.db.prepare('SELECT 1 FROM snapshots WHERE issue=? AND written=0').get(item.id)) this.view(item.id);
+      }
+    } catch (error) { this.db.close(); throw error; }
+  }
+  close() { this.db.close(); }
+
+  change(route: string, input: Input, mutate: () => string) {
+    const requestId = field(input.requestId, '操作标识', 128);
+    const digest = createHash('sha256').update(JSON.stringify([route, input])).digest('hex');
+    return this.db.transaction(() => {
+      const previous = this.db.prepare('SELECT digest,resource FROM receipts WHERE id=?').get(requestId) as
+        { digest: string; resource: string } | undefined;
+      if (previous) {
+        requireThat(previous.digest === digest, 'REQUEST_ID_CONFLICT', '此操作已用于其他内容。');
+        return { id: previous.resource, replay: true };
+      }
+      const id = mutate();
+      this.db.prepare('INSERT INTO receipts VALUES (?,?,?)').run(requestId, digest, id);
+      return { id, replay: false };
+    })();
+  }
+
+  projects() { return this.db.prepare('SELECT body FROM projects ORDER BY rowid').all().map(parse<Project>); }
+  project(id: string) {
+    const row = this.db.prepare('SELECT body FROM projects WHERE id=?').get(id);
+    requireThat(row, 'NOT_FOUND', '没有找到项目。', 404);
+    return parse<Project>(row);
+  }
+  saveProject(name: string, repo: string, existing?: Project, example = false) {
+    const project = { id: randomUUID(), createdAt: new Date().toISOString(), ...existing, name, repo,
+      version: (existing?.version ?? 0) + 1, example: existing?.example ?? example };
+    this.db.prepare('INSERT INTO projects VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body')
+      .run(project.id, JSON.stringify(project));
+    return project.id;
+  }
+  nextNumber() { return (this.db.prepare('SELECT COALESCE(MAX(number),0)+1 AS n FROM tickets').get() as {n: number}).n; }
+  list() { return this.db.prepare('SELECT summary AS body FROM tickets ORDER BY number DESC').all().map(parse<TicketSummary>); }
+  read(id: string) {
+    const row = this.db.prepare('SELECT body FROM tickets WHERE id=?').get(id);
+    requireThat(row, 'NOT_FOUND', '没有找到需求。', 404);
+    return parse<Ticket>(row);
+  }
+  save(issue: Ticket) {
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO tickets VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body, summary=excluded.summary')
+        .run(issue.id, issue.number, issue.projectId, JSON.stringify(issue), JSON.stringify(summary(issue)));
+      const md = documents(issue, this.project(issue.projectId), this.cli);
+      this.db.prepare('INSERT INTO snapshots (issue,version,body) VALUES (?,?,?)').run(issue.id, issue.version, md['NEXT.md']);
+    })();
+    return issue.id;
+  }
+  snapshot(id: string, version: number) {
+    const result = this.db.prepare('SELECT body FROM snapshots WHERE issue=? AND version=?').get(id, version) as Raw | undefined;
+    requireThat(result, 'NOT_FOUND', '没有找到该版本的记录。', 404);
+    return result.body;
+  }
+  projectHandoff(id: string) {
+    const project = this.project(id);
+    const summaries = this.db.prepare('SELECT summary AS body FROM tickets WHERE project=? ORDER BY number DESC').all(id).map(parse<TicketSummary>);
+    const markdown = projectNotes(project, summaries);
+    const folder = directory(this.dataDir, 'studio', 'documents', project.id);
+    const path = join(folder, 'PROJECT.md');
+    writeDocument(path, markdown);
+    return { path, markdown };
+  }
+  view(id: string, rebuild = false): TicketView {
+    const ticket = this.read(id);
+    const project = this.project(ticket.projectId);
+    const names = ['studio', 'documents', project.id, ticketKey(ticket.number)];
+    const folder = join(this.dataDir, ...names);
+    const md = documents(ticket, project, this.cli);
+    const result = { ...ticket, folder, documents: md };
+    try {
+      const history = directory(this.dataDir, ...names, 'history');
+      const pending = this.db.prepare('SELECT version, body FROM snapshots WHERE issue=?' + (rebuild ? '' : ' AND written=0'))
+        .iterate(id) as Iterable<{ version: number; body: string }>;
+      for (const row of pending) writeDocument(join(history, historyName(row.version)), row.body);
+      for (const [file, body] of Object.entries(md)) writeDocument(join(folder, file), body);
+      this.projectHandoff(project.id);
+      this.db.prepare('UPDATE snapshots SET written=1 WHERE issue=? AND written=0').run(id);
+      return result;
+    } catch {
+      return { ...result, documentError: '记录已保存，Markdown 写入失败。请检查目录权限和磁盘空间后重新生成。' };
+    }
+  }
+}

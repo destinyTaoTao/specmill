@@ -7,6 +7,17 @@ export const gapActions = {
   unselected: '请选择通过证据并重新生成预览',
 };
 
+/** The exact review state a person saw before preparing a decision. */
+export type ReviewSnapshot = {
+  version: number; cycle: number; baselineId: string; criterionRevisionId: string;
+  targetId: string | null; observationId: string | null;
+  evidenceCount: number; decisionCount: number; dispositionCount: number;
+};
+
+export function sameSnapshot(left: ReviewSnapshot, right: ReviewSnapshot) {
+  return (Object.keys(left) as (keyof ReviewSnapshot)[]).every(key => left[key] === right[key]);
+}
+
 export type ReviewGap = { criterionId: string; index: number; text: string; reason: keyof typeof gapActions };
 export type ReviewGate = { canComplete: boolean; gaps: ReviewGap[] };
 
@@ -16,6 +27,7 @@ export type EvidenceRecheck = {
   status: 'required' | 'current' | 'reused';
   testKeys: string[];
   previousText: string | null;
+  previousCycle?: number;
   evidenceId: string;
   actualCommit: string | null;
   targetCommit: string;

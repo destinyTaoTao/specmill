@@ -1,0 +1,294 @@
+import { expect, test, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { buildApp } from '../../src/server/app.js';
+import { rm } from './cleanup.js';
+
+async function start(page: Page, dispute = false) {
+  page.setDefaultTimeout(9000);
+  const root = await mkdtemp(join(tmpdir(), 'specmill-console-'));
+  const repo = join(root, 'checkout'); await mkdir(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'core.hooksPath=disabled', '-c', 'core.autocrlf=false', '-c', 'commit.gpgSign=false', ...args], { windowsHide: true, encoding: 'utf8' }).trim();
+  git('init', '-q'); await writeFile(join(repo, 'sum.cjs'), 'module.exports = () => 0;\n');
+  git('add', '.'); git('commit', '-qm', 'initial');
+  const app = await buildApp({ dataDir: join(root, 'data'), port: 43418, ownerToken: 'test-only', agentToken: 'test-cli',
+    launchToken: 'temporary-login', webDir: resolve('dist'), studio: { ask: async ({ purpose, worker, prompt }) => {
+      if (purpose === 'refine') return JSON.stringify({ goal: '计算两项价格之和', scope: '按分计算',
+        criteria: ['10 加 20 等于 30'], questions: ['需要小数吗？'], tasks: [
+          { title: '实现加法', files: ['sum.cjs'], worker: 'codex' }, { title: '补上自动化用例', files: ['sum.test.cjs'], worker: 'pi' },
+        ] });
+      if (purpose === 'develop') return JSON.stringify({ summary: '已完成', edits: [worker === 'codex' ?
+        { path: 'sum.cjs', content: 'module.exports = (a,b) => a+b;\n' } :
+        { path: 'sum.test.cjs', content: "require('node:test')('sum',()=>require('node:assert').equal(require('./sum.cjs')(10,20),30));\n" }] });
+      if (dispute && purpose === 'review') return JSON.stringify({ summary: worker === 'codex' ? '基础实现正确' : '缺少零价覆盖',
+        findings: worker === 'pi' ? ['补充零价商品用例'] : [] });
+      if (purpose === 'review') return JSON.stringify({ summary: worker === 'codex' ? '实现符合预期' : '已检查边界', findings: [] });
+      if (dispute && purpose === 'discuss') {
+        const revise = worker === 'pi' || prompt.includes('再检查零价');
+        return JSON.stringify({ reasoning: revise ? '同意补充验证' : '目前已符合标准', fix: revise ? ['B1'] : [] });
+      }
+      if (dispute && purpose === 'plan') return JSON.stringify({
+        tasks: [{ title: '补充零价边界测试', files: ['total.test.cjs'], worker: 'manual' }],
+      });
+      return JSON.stringify({ reasoning: '两份意见一致', fix: [] });
+    } },
+  });
+  await app.listen({ host: '127.0.0.1', port: 43418 });
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  const screenshot = async (name: string) => {
+    if (process.env.SPECMILL_STUDIO_CAPTURES) await page.screenshot({
+      path: join(process.env.SPECMILL_STUDIO_CAPTURES, name + '.png'), animations: 'disabled', fullPage: true,
+    });
+  };
+  const finish = async () => {
+    await app.close(); await rm(root, { recursive: true, force: true, maxRetries: 4 }); expect(errors).toEqual([]);
+  };
+  return { finish, repo, root, git, screenshot, origin: 'http://127.0.0.1:43418/' };
+}
+
+test('new console creates a real project, hands off, develops twice in parallel, tests and reviews one diff', async ({ page }) => {
+  const { repo, git, screenshot, origin, finish } = await start(page);
+  try {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(origin + '#start=temporary-login');
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await expect(page.getByLabel('项目名称')).toBeVisible();
+    expect(page.url()).not.toContain('temporary-login');
+    await screenshot('welcome');
+    await page.getByLabel('项目名称').fill('青羽记账');
+    await page.getByLabel('项目目录').fill(repo);
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('计算订单总价');
+    await page.getByLabel('需求描述').fill('需要对账单金额求和，不允许丢分。');
+    await button('创建需求').click();
+    await expect(page.getByRole('heading', { name: '计算订单总价', level: 1, exact: true })).toBeVisible();
+    await button('帮我梳理').click();
+    await page.getByLabel('需要小数吗？').fill('只需要整数');
+    await screenshot('clarify');
+    await button('确认需求，进入开发').click();
+    await expect(button('开始并行开发')).toBeVisible();
+    await screenshot('develop');
+    await button('开始并行开发').click();
+    await button('合并改动').click({ timeout: 30000 });
+    await expect(button('运行测试')).toBeVisible({ timeout: 15000 });
+    await screenshot('test');
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await button('发起并行评审').click({ timeout: 15000 });
+    await expect(button('确认交付')).toBeVisible({ timeout: 15000 });
+    await screenshot('accept');
+    await button('代码差异').click();
+    await expect(page.getByText(/module.exports = \(a,b\)/).first()).toBeVisible();
+    await screenshot('diff');
+    await button('当前步骤').click();
+    await button('确认交付').click();
+    await expect(button('下载补丁').first()).toBeVisible();
+    expect(git('status', '--porcelain')).toBe('');
+    await button('Markdown').click();
+    await expect(page.getByText('05-评审.md', { exact: true })).toBeVisible();
+    const download = page.waitForEvent('download');
+    await button('下载文档').click();
+    const doc = await download;
+    expect(doc.suggestedFilename()).toContain('NEXT.md');
+    expect(await readFile(await doc.path(), 'utf8')).toContain('只需要整数');
+    await screenshot('documents');
+    await page.reload();
+    await expect(page.getByRole('heading', { name: '计算订单总价', level: 1, exact: true })).toBeVisible();
+    await button('当前步骤').click();
+    await button('应用到项目').click();
+    await button('确认写入').click();
+    await expect(page.getByRole('heading', { name: '已应用到本机项目', exact: true })).toBeVisible({ timeout: 20000 });
+    expect(git('diff', '--cached', '--name-only')).toBe('');
+    expect(await readFile(join(repo, 'sum.cjs'), 'utf8')).toContain('a+b');
+    await button('发起后续变更').click();
+    await page.getByRole('dialog').getByLabel('需求标题').fill('支持订单折扣');
+    await button('创建需求').click();
+    await expect(page.getByLabel('验收标准')).toHaveValue('10 加 20 等于 30');
+    await page.locator('.overview').getByRole('button', { name: 'S-001' }).click();
+    await expect(page.locator('.overview').getByRole('button', { name: 'S-002' })).toBeVisible();
+  } finally { await finish(); }
+});
+
+test('new board has an actionable example, search, revision history and a usable small-screen layout', async ({ page, browser }) => {
+  const { screenshot, finish, origin } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const clean = await browser.newContext();
+  try {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await expect(page.getByRole('heading', { level: 1, name: '需求看板' })).toBeVisible({ timeout: 25000 });
+    await expect(page.getByText('订单满 99 元免运费')).toBeVisible();
+    const replay = await clean.newPage();
+    await replay.goto(origin + '#start=temporary-login');
+    await expect(replay.getByLabel('本次登录口令')).toBeVisible();
+    await expect(replay.getByText('订单满 99 元免运费')).toHaveCount(0);
+    await screenshot('board');
+    await button('列表').click();
+    await expect(page.locator('.list-row:not(.labels)')).toHaveCount(5);
+    await screenshot('list');
+    await button('筛选需求').click();
+    await button('高优先级').click();
+    await expect(page.locator('.list-row:not(.labels)')).toHaveCount(2);
+    await page.keyboard.press('Control+k');
+    await page.getByLabel('搜索内容').fill('免运费');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: '订单满 99 元免运费' })).toBeVisible();
+    await page.getByLabel('进展说明').fill('先覆盖临界值');
+    await button('记录').click();
+    await button('需求操作').click();
+    await button('变更需求').click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('变更原因').fill('将门槛改为 89 元');
+    await dialog.getByRole('button', { name: '变更需求' }).click();
+    await expect(button('确认需求，进入开发')).toBeVisible();
+    await button('全部动态').click();
+    await expect(page.getByText('将门槛改为 89 元', { exact: true })).toBeVisible();
+    await expect(page.getByText('先覆盖临界值', { exact: true })).toBeVisible();
+    await button('当时的文档').first().click();
+    await expect(dialog.getByText(/第 2 版/).first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await button('需求操作').click();
+    await button('归档需求').click();
+    await button('已归档').click();
+    await expect(page.getByText('订单满 99 元免运费')).toBeVisible();
+    await page.getByText('订单满 99 元免运费').click();
+    await button('恢复到看板').click();
+    await expect(button('确认需求，进入开发')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await screenshot('mobile');
+    expect(await page.locator('.main-scroll').evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    await button('切换侧栏').click();
+    await page.locator('nav').getByRole('button', { name: '需求看板' }).click();
+    await expect(page.locator('.list-row:not(.labels)')).toHaveCount(5);
+    await screenshot('mobile-list');
+    expect(await page.locator('.main-scroll').evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+  } finally { await clean.close(); await finish(); }
+});
+
+test('an unfinished requirement survives a doc lookup and reload but cannot overwrite a concurrent edit', async ({ page }) => {
+  const { origin, finish } = await start(page);
+  try {
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目名称').fill('草稿校验');
+    await page.getByRole('button', { name: '创建项目' }).click();
+    await page.getByLabel('需求标题').fill('补充搜索');
+    await page.getByRole('button', { name: '创建需求' }).click();
+    const goal = page.getByLabel('要实现什么');
+    await goal.fill('当前标签页尚未保存的目标');
+    await page.getByLabel('验收标准').fill('返回匹配项');
+    await page.getByRole('button', { name: 'Markdown', exact: true }).click();
+    await page.getByRole('button', { name: '当前步骤' }).click();
+    await expect(goal).toHaveValue('当前标签页尚未保存的目标');
+    await page.reload();
+    await expect(goal).toHaveValue('当前标签页尚未保存的目标');
+    const second = await page.context().newPage();
+    try {
+      await second.goto(page.url());
+      await second.getByLabel('要实现什么').fill('另一个标签页保存的目标');
+      await second.getByRole('button', { name: '保存草案' }).click();
+      await expect(second.getByText('已保存需求草案')).toBeVisible();
+    } finally { await second.close(); }
+    await page.reload();
+    await expect(page.getByText(/另一处已更新/)).toBeVisible();
+    await expect(goal).toHaveValue('当前标签页尚未保存的目标');
+    await expect(page.getByRole('button', { name: '确认需求，进入开发' })).toBeDisabled();
+    await page.getByRole('button', { name: '使用已保存的版本' }).click();
+    await expect(goal).toHaveValue('另一个标签页保存的目标');
+  } finally { await finish(); }
+});
+
+test('a disputed review stays open until a shared fix list, with editable assignments and preserved directories', async ({ page }) => {
+  const { origin, screenshot, finish } = await start(page, true);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.setViewportSize({ width: 1420, height: 940 });
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await button('去测试').click({ timeout: 25000 });
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await button('发起并行评审').click({ timeout: 20000 });
+    await expect(page.getByLabel('补充讨论依据')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByText('修复 B1')).toBeVisible();
+    await expect(button('确认交付')).toHaveCount(0);
+    await expect(button('再次核对意见')).toBeDisabled();
+    await page.getByLabel('补充讨论依据').fill('再检查零价，确保赠品不影响小计。');
+    await screenshot('dispute');
+    await button('再次核对意见').click();
+    await expect(page.getByText('B1 补充零价商品用例', { exact: true }).first()).toBeVisible({ timeout: 16000 });
+    await expect(page.getByText('查看上一轮的评审和讨论')).toBeVisible();
+    await button('帮我分工').click();
+    await button('生成分工').click();
+    const title = page.getByLabel('任务名称 1');
+    await expect(title).toHaveValue('补充零价边界测试');
+    await title.fill('补充赠品测试');
+    await button('保存分工').click();
+    await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
+    await page.reload();
+    await expect(title).toHaveValue('补充赠品测试');
+    await screenshot('repair');
+    await button('创建工作目录').click();
+    await button('重新分工').click({ timeout: 20000 });
+    await page.getByLabel('调整原因').fill('也要覆盖混合购物车');
+    await button('调整分工').click();
+    await expect(title).toHaveValue('补充赠品测试');
+    await expect(page.getByText('B1 补充零价商品用例', { exact: true }).first()).toBeVisible();
+    await button('Markdown').click();
+    await page.getByText('05-评审.md', { exact: true }).click();
+    await expect(page.getByText('第 2 次核对', { exact: true })).toBeVisible();
+    await expect(page.getByText('确认需要修复', { exact: true })).toBeVisible();
+  } finally { await finish(); }
+});
+
+test('switching to the diff preserves notes and reviewer drafts, and a requirement change shows a comparison', async ({ page }) => {
+  const { origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await button('去测试').click({ timeout: 25000 });
+    const note = page.getByLabel('进展说明');
+    await note.fill('离开详情仍保留的记录');
+    await page.getByLabel('测试方式').selectOption('manual');
+    await page.getByLabel('测试步骤或命令').fill('在示例目录核对');
+    await page.getByLabel('实际结果').fill('示例手动结论');
+    await button('代码差异').click();
+    await button('当前步骤').click();
+    await expect(note).toHaveValue('离开详情仍保留的记录');
+    await expect(page.getByLabel('实际结果')).toHaveValue('示例手动结论');
+    await button('记录').click();
+    await page.getByLabel('测试结论').selectOption('pass');
+    await button('保存测试结果').click();
+    await page.getByLabel('评审人 1').selectOption('manual');
+    await page.getByLabel('评审人 2').selectOption('manual');
+    await button('发起并行评审').click();
+    const opinion = page.getByLabel('独立评审意见').first();
+    await opinion.fill('核对了订单金额计算');
+    await button('代码差异').click();
+    await button('当前步骤').click();
+    await expect(opinion).toHaveValue('核对了订单金额计算');
+    await button('提交意见').first().click();
+    await expect(opinion).toHaveValue('');
+    await opinion.fill('已验证边界');
+    await button('提交意见').click();
+    await button('共享意见并开始核对').click();
+    await expect(page.getByLabel('最终结论的依据')).toHaveCount(2);
+    await button('需求操作').click();
+    await button('变更需求').click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('变更原因').fill('增加赠品小计要求');
+    await dialog.getByRole('button', { name: '变更需求' }).click();
+    await page.getByLabel('验收标准').fill('空购物车金额为 0\n赠品对小计的贡献为 0');
+    await button('确认需求，进入开发').click();
+    await button('版本记录').click();
+    await expect(dialog.getByText('增加赠品小计要求')).toBeVisible();
+    await expect(dialog.getByText(/新增.*赠品对小计的贡献为 0/)).toBeVisible();
+    await expect(dialog.getByText(/移除.*3900 分/)).toBeVisible();
+    await screenshot('versions');
+  } finally { await finish(); }
+});

@@ -1,13 +1,14 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { gapActions, type EvidenceRecheck, type ReviewGap, type ReviewGate } from '../../shared/review-gate.js';
+import { gapActions, sameSnapshot, type ReviewSnapshot, type EvidenceRecheck, type ReviewGap, type ReviewGate } from '../../shared/review-gate.js';
 import { linkedTests } from '../../shared/test-links.js';
 import { reviewAssertions } from './review-assertions.js';
 import { checkProjectCapacity, projectRecordBytes } from '../storage/project-capacity.js';
-import { confirmedTarget, blockingFailures } from '../storage/acceptance-context.js';
+import { confirmedTarget, blockingFailures, retestThrough } from '../storage/acceptance-context.js';
 import { checkAttachmentHealth } from '../storage/attachments.js';
 import { evidenceCriterionMatches } from '../storage/evidence-integrity.js';
+import { containsCommits, identifyWorkspace, pathKey } from '../workspace/git.js';
 import { createHandoffSnapshotRow } from './handoffs.js';
 import { requestIdUsedElsewhere, sameFingerprint } from '../storage/request-ids.js';
 import type { WriterAuthorization } from './writer-sessions.js';
@@ -18,8 +19,28 @@ type ChangeRow = { projectId: string; phase: string; cycle: number; version: num
 type Criterion = { id: string; text: string };
 type Selection = { criterionId: string; mode: 'new' | 'reuse'; evidenceIds: string[]; reuseReason?: string };
 type DispositionRow = { criterionId: string; failureEvidenceId: string; outcome: 'resolved' | 'not_applicable'; supportingEvidenceIds?: string[]; reason: string };
-type ReviewSnapshot = { version: number; cycle: number; baselineId: string; criterionRevisionId: string; targetId: string | null; observationId: string | null; evidenceCount: number; decisionCount: number; dispositionCount: number };
 type PreviewRow = { id: string; cycle: number; baseline_id: string; criterion_revision_id: string; target_id: string | null; record_version: number; evidence_count: number; decision_count: number; disposition_count: number; selections_json: string };
+
+const reviewSnapshotSchema = {
+  type: 'object', additionalProperties: false,
+  required: ['version', 'cycle', 'baselineId', 'criterionRevisionId', 'targetId', 'observationId', 'evidenceCount', 'decisionCount', 'dispositionCount'],
+  properties: {
+    version: { type: 'integer', minimum: 1 }, cycle: { type: 'integer', minimum: 1 },
+    baselineId: { type: 'string', minLength: 1 }, criterionRevisionId: { type: 'string', minLength: 1 },
+    targetId: { type: ['string', 'null'] }, observationId: { type: ['string', 'null'] },
+    evidenceCount: { type: 'integer', minimum: 0 }, decisionCount: { type: 'integer', minimum: 0 }, dispositionCount: { type: 'integer', minimum: 0 },
+  },
+};
+
+const targetErrors = {
+  WORKSPACE_CHANGED: '工作区未绑定或仓库身份已变化，请核对并重新绑定源码目录。',
+  WORKSPACE_UNAVAILABLE: '无法读取已绑定工作区，请检查源码目录和 Git 状态。',
+  COMMIT_UNVERIFIABLE: '已绑定仓库缺少可核对的冻结提交，请先恢复对应的源码版本。',
+};
+
+function rejectTarget(reply: FastifyReply, requestId: string, code: keyof typeof targetErrors) {
+  return reply.code(code === 'WORKSPACE_UNAVAILABLE' ? 503 : 409).send({ code, message: targetErrors[code], requestId });
+}
 
 function matchesPreview(preview: PreviewRow, snapshot: ReviewSnapshot) {
   return preview.record_version === snapshot.version && preview.cycle === snapshot.cycle &&
@@ -35,6 +56,25 @@ function gateMessage(gate: ReviewGate) {
 
 export function registerReview(app: FastifyInstance, db: Database.Database, recordsLimit: number, attachmentsDir: string, isOwner: (request: FastifyRequest) => boolean, authorizeWriter: WriterAuthorization) {
   const checkWriter = createWriterGuard(db, isOwner, authorizeWriter);
+  const findBinding = db.prepare(`SELECT w.path, w.common_key AS commonKey, w.version
+    FROM workspaces w JOIN project_repositories r ON r.project_id = w.project_id AND r.common_key = w.common_key
+    WHERE w.project_id = ? AND w.id = ?`);
+  // 恢复后旧路径只作参考。允许在新目录重绑同一提交，不要求工作区 HEAD 或未提交内容与冻结版本一致。
+  async function verifyTarget(projectId: string, target: { workspaceId: string; commitSha: string }): Promise<keyof typeof targetErrors | (() => boolean)> {
+    const binding = () => findBinding.get(projectId, target.workspaceId) as { path: string; commonKey: string; version: number } | undefined;
+    const workspace = binding();
+    if (!workspace) return 'WORKSPACE_CHANGED';
+    try {
+      const identity = await identifyWorkspace(workspace.path);
+      if (identity.pathKey !== pathKey(workspace.path) || identity.commonKey !== workspace.commonKey) return 'WORKSPACE_CHANGED';
+      if (!await containsCommits(identity.path, identity.commonDir, [target.commitSha])) return 'COMMIT_UNVERIFIABLE';
+    } catch { return 'WORKSPACE_UNAVAILABLE'; }
+    // Git 核对在事务外执行，写入前重新检查这次核对所依据的绑定。
+    return () => {
+      const current = binding();
+      return current?.version === workspace.version && current.path === workspace.path && current.commonKey === workspace.commonKey;
+    };
+  }
   const isActor = (request: FastifyRequest) => isOwner(request) ? 'user' : 'agent';
   const getChange = (changeId: string) => db.prepare('SELECT id, project_id AS projectId, phase, cycle, version, current_baseline_id AS baselineId FROM changes WHERE id = ?').get(changeId) as (ChangeRow & { id: string }) | undefined;
   const evidenceHealthy = async (evidence: { id: string; attachmentIdsJson: string; projectId: string }, checks?: Map<string, Promise<boolean>>) => {
@@ -64,7 +104,6 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     decisionCount: (db.prepare('SELECT COUNT(*) AS count FROM decisions WHERE change_id = ?').get(change.id) as { count: number }).count,
     dispositionCount: (db.prepare('SELECT COUNT(*) AS count FROM failure_dispositions WHERE change_id = ?').get(change.id) as { count: number }).count,
   });
-  const sameSnapshot = (left: ReviewSnapshot, right: ReviewSnapshot) => sameFingerprint(JSON.stringify(left), right);
   const getPreview = (changeId: string, previewId: string) => db.prepare('SELECT * FROM review_previews WHERE id = ? AND change_id = ?').get(previewId, changeId) as PreviewRow | undefined;
   const effectiveDecision = (changeId: string, cycle: number, baselineId: string, criterionId: string, targetId: string | null) => db.prepare('SELECT id, result, evidence_ids_json AS evidenceIdsJson, reason, actor, created_at AS createdAt FROM decisions WHERE change_id = ? AND cycle = ? AND baseline_id = ? AND criterion_id = ? AND (target_id = ? OR ? IS NULL) AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT 1').get(changeId, cycle, baselineId, criterionId, targetId, targetId) as { id: string; result: string; evidenceIdsJson: string; reason: string; actor: string; createdAt: string } | undefined;
 
@@ -129,11 +168,12 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       const decision = selected?.has(criterion.id) ? null : effectiveDecision(change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
       const failures = blockingFailures(db, change.id, change.cycle, context.baselineId, criterion.id, context.target?.id ?? null);
       const needCandidates = !selected || (!selected.has(criterion.id) && !decision && !failures.length);
-      const rows = needCandidates ? db.prepare("SELECT id, execution_id AS executionId, baseline_id AS baselineId, criterion_index AS criterionIndex, actual_commit AS actualCommit, formal, notes, created_at AS createdAt, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE change_id = ? AND cycle = ? AND criterion_id = ? AND result = 'passed' ORDER BY created_at DESC, rowid DESC").all(change.id, change.cycle, criterion.id) as { id: string; executionId: string; baselineId: string | null; criterionIndex: number; actualCommit: string | null; formal: number; notes: string; createdAt: string; attachmentIdsJson: string }[] : [];
+      const rows = needCandidates ? db.prepare("SELECT id, cycle, execution_id AS executionId, baseline_id AS baselineId, criterion_index AS criterionIndex, actual_commit AS actualCommit, formal, notes, created_at AS createdAt, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE change_id = ? AND cycle <= ? AND criterion_id = ? AND result = 'passed' ORDER BY cycle DESC, rowid DESC").all(change.id, change.cycle, criterion.id) as { id: string; cycle: number; executionId: string; baselineId: string | null; criterionIndex: number; actualCommit: string | null; formal: number; notes: string; createdAt: string; attachmentIdsJson: string }[] : [];
       const candidates = [];
       for (const row of rows) {
         const healthy = await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachmentIdsJson, projectId: change.projectId }, attachmentChecks);
-        candidates.push({ id: row.id, executionId: row.executionId, notes: row.notes, actualCommit: row.actualCommit, baselineId: row.baselineId, formal: row.formal === 1 && evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: criterion.id, criterionIndex: row.criterionIndex }), healthy, createdAt: row.createdAt, matchesBaseline: row.baselineId === context.baselineId, matchesTarget: row.actualCommit !== null && context.target !== null && row.actualCommit === context.target.commitSha });
+        candidates.push({ id: row.id, executionId: row.executionId, cycle: row.cycle, matchesCycle: row.cycle === change.cycle, retestThrough: failures.length ? retestThrough(db, change.id, change.cycle, row.executionId) : 0,
+          notes: row.notes, actualCommit: row.actualCommit, baselineId: row.baselineId, formal: row.formal === 1 && evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baselineId, criterionId: criterion.id, criterionIndex: row.criterionIndex }), healthy, createdAt: row.createdAt, matchesBaseline: row.baselineId === context.baselineId, matchesTarget: row.actualCommit !== null && context.target !== null && row.actualCommit === context.target.commitSha });
       }
       const decisionEvidenceIds = decision ? JSON.parse(decision.evidenceIdsJson) as string[] : [];
       const decisionValid = decision?.result === 'waived' ||
@@ -147,7 +187,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       else if (blockingFailures.length) reason = 'blocking_failure';
       else if (selected?.has(criterionId) || decision?.valid) continue;
       else if (decision) reason = 'invalid_decision';
-      else if (evidence.some(item => item.formal && item.healthy && item.matchesBaseline && item.matchesTarget)) reason = 'unselected';
+      else if (evidence.some(item => item.formal && item.healthy && item.matchesCycle && item.matchesBaseline && item.matchesTarget)) reason = 'unselected';
       else if (evidence.some(item => item.formal && item.healthy)) reason = 'historical_only';
       else reason = 'missing_evidence';
       gaps.push({ criterionId, index, text, reason });
@@ -164,19 +204,24 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const textAt = historicalText(change.id);
     const history = dispositionHistory(change.id, context.criteria, textAt);
     const state = await reviewState(change, context);
-    const assertionsFor = reviewAssertions(db, change.id, context.baselineId, context.criteria);
-    const criteria = state.criteria.map((item, index) => ({ ...item, assertions: assertionsFor(item), dispositions: history.criteria[index].dispositions }));
+    const assertionsFor = reviewAssertions(db, change.id, context.baselineId, state.criteria);
+    const criteria = state.criteria.map((item, index) => {
+      const evidence = item.evidence.map(candidate => ({ ...candidate, assertions: assertionsFor(item.text, candidate) }));
+      const latest = evidence.find(row => row.formal && row.healthy && row.matchesCycle && row.matchesBaseline && row.matchesTarget);
+      return { ...item, evidence, assertions: latest?.assertions ?? assertionsFor(item.text), dispositions: history.criteria[index].dispositions };
+    });
     // 与门禁共用同一批已核对的证据。每项列出最近的合格历史样本，已有复用决定时按其实际引用展示。
     const rechecks: EvidenceRecheck[] = [];
     for (const { criterionId, index, text, evidence, decision } of criteria) {
       if (!context.target || decision?.result === 'waived') continue;
       const eligible = evidence.filter(item => item.formal && item.healthy);
-      const historical = eligible.filter(item => !item.matchesBaseline || !item.matchesTarget);
+      const historical = eligible.filter(item => !item.matchesCycle || !item.matchesBaseline || !item.matchesTarget);
       const reused = decision?.valid && historical.find(item => decision.evidenceIds.includes(item.id));
       const source = reused || historical[0];
       if (!source) continue;
       rechecks.push({
         criterionId, index, testKeys: linkedTests(text) ?? [],
+        ...(!source.matchesCycle && { previousCycle: source.cycle }),
         previousText: source.matchesBaseline ? text : textAt(source.baselineId, criterionId),
         status: reused ? 'reused' : eligible.length > historical.length ? 'current' : 'required',
         evidenceId: source.id, actualCommit: source.actualCommit, targetCommit: context.target.commitSha,
@@ -195,7 +240,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     schema: { body: { type: 'object', required: ['requestId', 'payload'], additionalProperties: false, properties: {
       requestId: { type: 'string', minLength: 1, maxLength: 128 },
       writerSessionId: { type: 'string', minLength: 1 }, generation: { type: 'integer', minimum: 1 },
-      expectedSnapshot: { type: 'object', required: ['version', 'cycle', 'baselineId', 'criterionRevisionId', 'targetId', 'observationId', 'evidenceCount', 'decisionCount', 'dispositionCount'], additionalProperties: false, properties: { version: { type: 'integer', minimum: 1 }, cycle: { type: 'integer', minimum: 1 }, baselineId: { type: 'string', minLength: 1 }, criterionRevisionId: { type: 'string', minLength: 1 }, targetId: { type: ['string', 'null'] }, observationId: { type: ['string', 'null'] }, evidenceCount: { type: 'integer', minimum: 0 }, decisionCount: { type: 'integer', minimum: 0 }, dispositionCount: { type: 'integer', minimum: 0 } } },
+      expectedSnapshot: reviewSnapshotSchema,
       payload: { type: 'object', required: ['selections'], additionalProperties: false, properties: { selections: { type: 'array', maxItems: 100, items: { type: 'object', required: ['criterionId', 'mode', 'evidenceIds'], additionalProperties: false, properties: {
         criterionId: { type: 'string', minLength: 1 }, mode: { type: 'string', enum: ['new', 'reuse'] }, evidenceIds: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 1 } }, reuseReason: { type: 'string', maxLength: 4000 },
       } } } } },
@@ -235,6 +280,11 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       if (!check.ok) return reply.code(check.status).send({ code: check.code, message: check.message, requestId: request.id });
     }
     const { gate } = await reviewState(change, context, seen, attachmentChecks);
+    const bindingCurrent = await verifyTarget(change.projectId, confirmedTarget);
+    if (typeof bindingCurrent === 'string') {
+      if (previous) return reply.code(201).send(staleReceipt(previous.resourceId));
+      return rejectTarget(reply, request.id, bindingCurrent);
+    }
     const result = db.transaction((): Receipt | string => {
       const denied = guard();
       if (denied) return denied;
@@ -243,6 +293,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       const latest = getChange(changeId);
       const latestContext = latest && contextOf(latest);
       if (!latest || !latestContext || !sameSnapshot(snapshot, snapshotOf(latest, latestContext))) return 'REVIEW_CHANGED';
+      if (!bindingCurrent()) return 'WORKSPACE_CHANGED';
       if (concurrent) return { requestId, resourceId: concurrent.resourceId, recordVersion: concurrent.recordVersion, committedAt: concurrent.committedAt };
       if (db.prepare('SELECT 1 FROM review_requests WHERE request_id = ?').get(requestId) || requestIdUsedElsewhere(db, requestId, 'review')) return 'REQUEST_ID_CONFLICT';
       const before = projectRecordBytes(db, change.projectId);
@@ -254,6 +305,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       checkProjectCapacity(db, change.projectId, before, recordsLimit);
       return { requestId, resourceId: previewId, recordVersion: change.version, committedAt };
     })();
+    if (result === 'WORKSPACE_CHANGED') return rejectTarget(reply, request.id, result);
     if (typeof result === 'string') return reply.code(result === 'FORBIDDEN' ? 403 : 409).send({ code: result, message: result === 'REVIEW_CHANGED' ? '审阅状态已变化，请重新读取后生成预览。' : result === 'REQUEST_ID_CONFLICT' ? '请求标识已用于不同的内容。' : writerGrantMessage(result as WriterGuardError), requestId: request.id });
     return reply.code(201).send({ ...result, gate });
 
@@ -264,12 +316,12 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       if (failures.length > 0) return { ok: false, status: 409, code: 'BLOCKED_BY_FAILURE', message: `条件存在尚未处置的失败证据（${failures.length} 项），请先处置或豁免。` };
       if (selection.evidenceIds.length === 0) return { ok: false, status: 400, code: 'EVIDENCE_REQUIRED', message: '确认通过至少需要引用一项证据。' };
       for (const evidenceId of selection.evidenceIds) {
-        const row = db.prepare('SELECT id, change_id, project_id, result, formal, baseline_id, criterion_id, criterion_index, actual_commit, attachment_ids_json FROM evidence_records WHERE id = ?').get(evidenceId) as { id: string; change_id: string; project_id: string; result: string; formal: number; baseline_id: string | null; criterion_id: string | null; criterion_index: number; actual_commit: string | null; attachment_ids_json: string } | undefined;
+        const row = db.prepare('SELECT id, cycle, change_id, project_id, result, formal, baseline_id, criterion_id, criterion_index, actual_commit, attachment_ids_json FROM evidence_records WHERE id = ?').get(evidenceId) as { id: string; cycle: number; change_id: string; project_id: string; result: string; formal: number; baseline_id: string | null; criterion_id: string | null; criterion_index: number; actual_commit: string | null; attachment_ids_json: string } | undefined;
         if (!row || row.change_id !== change.id) return { ok: false, status: 404, code: 'EVIDENCE_NOT_FOUND', message: '引用的证据不存在。' };
         if (row.result !== 'passed') return { ok: false, status: 409, code: 'EVIDENCE_NOT_PASSING', message: '只有结果为通过的证据可以支持确认。' };
         if (row.formal !== 1 || !evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baseline_id, criterionId: row.criterion_id, criterionIndex: row.criterion_index }) || !(await evidenceHealthy({ id: row.id, attachmentIdsJson: row.attachment_ids_json, projectId: row.project_id }, attachmentChecks))) return { ok: false, status: 409, code: 'EVIDENCE_NOT_QUALIFIED', message: '证据不具备正式通过资格（版本、干净状态、条件来源或附件不满足）。' };
         if (selection.mode === 'new') {
-          if (row.baseline_id !== context.baselineId || row.criterion_id !== selection.criterionId) return { ok: false, status: 409, code: 'EVIDENCE_VERSION_MISMATCH', message: '证据不属于当前冻结基线的该条件；请改用复用模式并说明适用理由。' };
+          if (row.cycle !== change.cycle || row.baseline_id !== context.baselineId || row.criterion_id !== selection.criterionId) return { ok: false, status: 409, code: 'EVIDENCE_VERSION_MISMATCH', message: '证据不属于当前周期、冻结基线或条件。请改用复用模式并说明适用理由。' };
           if (row.actual_commit !== confirmedTarget.commitSha) return { ok: false, status: 409, code: 'EVIDENCE_VERSION_MISMATCH', message: '证据的验证版本与已确认实现目标不一致；请改用复用模式并说明理由。' };
         } else {
           if (row.criterion_id !== selection.criterionId) return { ok: false, status: 409, code: 'EVIDENCE_CRITERION_MISMATCH', message: '复用证据不属于同一条件。' };
@@ -310,6 +362,9 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     const current = getChange(changeId);
     const currentContext = current && contextOf(current);
     const gate = payload.complete && current && currentContext?.target ? (await reviewState(current, currentContext, selected, attachmentChecks)).gate : null;
+    const bindingCurrent = current?.phase === 'Reviewing' && currentContext?.target && currentContext.target.id === preview.target_id
+      ? await verifyTarget(current.projectId, currentContext.target) : null;
+    if (typeof bindingCurrent === 'string') return rejectTarget(reply, request.id, bindingCurrent);
     const result = db.transaction((): Receipt & { complete: boolean } | string | ReviewGate => {
       const concurrent = findPrior();
       if (concurrent && !sameFingerprint(concurrent.fingerprint, JSON.parse(fingerprint))) return 'REQUEST_ID_CONFLICT';
@@ -319,14 +374,15 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       if (!change) return 'NOT_FOUND';
       if (change.phase !== 'Reviewing') return 'INVALID_STATE';
       const context = contextOf(change);
-      if (!context?.target || !matchesPreview(preview, snapshotOf(change, context))) return 'PREVIEW_STALE';
+      if (!context?.target || !bindingCurrent || !matchesPreview(preview, snapshotOf(change, context))) return 'PREVIEW_STALE';
+      if (!bindingCurrent()) return 'WORKSPACE_CHANGED';
       for (const selection of selections) {
         const failures = blockingFailures(db, change.id, change.cycle, context.baselineId, selection.criterionId, context.target?.id ?? null);
         if (failures.length > 0) return 'PREVIEW_STALE';
         for (const evidenceId of selection.evidenceIds) {
-          const row = db.prepare('SELECT result, formal, baseline_id, criterion_id, criterion_index, actual_commit, attachment_ids_json, change_id, project_id FROM evidence_records WHERE id = ?').get(evidenceId) as { result: string; formal: number; baseline_id: string | null; criterion_id: string | null; criterion_index: number; actual_commit: string | null; attachment_ids_json: string; change_id: string } | undefined;
+          const row = db.prepare('SELECT cycle, result, formal, baseline_id, criterion_id, criterion_index, actual_commit, attachment_ids_json, change_id, project_id FROM evidence_records WHERE id = ?').get(evidenceId) as { cycle: number; result: string; formal: number; baseline_id: string | null; criterion_id: string | null; criterion_index: number; actual_commit: string | null; attachment_ids_json: string; change_id: string } | undefined;
           if (!row || row.change_id !== change.id || row.result !== 'passed' || row.formal !== 1 || !evidenceCriterionMatches(db, { changeId: change.id, baselineId: row.baseline_id, criterionId: row.criterion_id, criterionIndex: row.criterion_index })) return 'PREVIEW_STALE';
-          if (selection.mode === 'new' && (row.baseline_id !== context.baselineId || row.criterion_id !== selection.criterionId || row.actual_commit !== context.target!.commitSha)) return 'PREVIEW_STALE';
+          if (selection.mode === 'new' && (row.cycle !== change.cycle || row.baseline_id !== context.baselineId || row.criterion_id !== selection.criterionId || row.actual_commit !== context.target!.commitSha)) return 'PREVIEW_STALE';
         }
       }
       // A rejected final acceptance must not persist any decisions or receipt.
@@ -361,6 +417,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     if (typeof result === 'string') {
       if (result === 'NOT_FOUND') return reply.code(404).send({ code: result, message: '变更不存在。', requestId: request.id });
       if (result === 'INVALID_STATE') return reply.code(409).send({ code: result, message: '只有审阅中的变更可以确认。', requestId: request.id });
+      if (result === 'WORKSPACE_CHANGED') return rejectTarget(reply, request.id, result);
       if (result === 'PREVIEW_STALE') return reply.code(409).send({ code: result, message: '确认预览已过期：相关数据在预览后发生变化，请重新生成预览。', requestId: request.id });
       return reply.code(409).send({ code: result, message: '请求标识已用于不同的内容。', requestId: request.id });
     }
@@ -371,16 +428,17 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     return reply.code(200).send(result);
   });
 
-  app.post<{ Params: { changeId: string }; Body: { requestId: string; expectedVersion: number; payload: { criterionId: string; reason: string; failureEvidenceIds?: string[] } } }>('/api/v1/changes/:changeId/review/waive', {
+  app.post<{ Params: { changeId: string }; Body: { requestId: string; expectedVersion: number; expectedSnapshot?: ReviewSnapshot; payload: { criterionId: string; reason: string; failureEvidenceIds?: string[] } } }>('/api/v1/changes/:changeId/review/waive', {
     schema: { body: { type: 'object', required: ['requestId', 'expectedVersion', 'payload'], additionalProperties: false, properties: {
       requestId: { type: 'string', minLength: 1, maxLength: 128 }, expectedVersion: { type: 'integer', minimum: 1 },
+      expectedSnapshot: reviewSnapshotSchema,
       payload: { type: 'object', required: ['criterionId', 'reason'], additionalProperties: false, properties: { criterionId: { type: 'string', minLength: 1 }, reason: { type: 'string', minLength: 1, maxLength: 4000 }, failureEvidenceIds: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 1 } } } },
     } } },
   }, async (request, reply) => {
     const { changeId } = request.params;
-    const { requestId, expectedVersion, payload } = request.body;
+    const { requestId, expectedVersion, expectedSnapshot, payload } = request.body;
     if (!payload.reason.trim()) return reply.code(400).send({ code: 'INVALID_REQUEST', message: '风险豁免必须说明理由与影响。', requestId: request.id });
-    const fingerprint = JSON.stringify(['waive', changeId, expectedVersion, payload]);
+    const fingerprint = JSON.stringify(['waive', changeId, expectedVersion, payload, ...(expectedSnapshot ? [expectedSnapshot] : [])]);
     const findPrior = () => db.prepare("SELECT fingerprint, resource_id AS resourceId, record_version AS recordVersion, committed_at AS committedAt FROM review_requests WHERE request_id = ? AND action = 'waive'").get(requestId) as { fingerprint: string; resourceId: string; recordVersion: number | null; committedAt: string } | undefined;
     const previous = findPrior();
     if (previous && !sameFingerprint(previous.fingerprint, JSON.parse(fingerprint))) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
@@ -397,6 +455,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       if (change.phase !== 'Reviewing') return 'INVALID_STATE';
       const context = contextOf(change);
       if (!context) return 'INVALID_STATE';
+      if (expectedSnapshot && !sameSnapshot(snapshotOf(change, context), expectedSnapshot)) return 'REVIEW_CHANGED';
       if (!context.criteria.some(item => item.id === payload.criterionId)) return 'CRITERION_NOT_FOUND';
       for (const failureId of payload.failureEvidenceIds ?? []) {
         const row = db.prepare("SELECT 1 FROM evidence_records WHERE id = ? AND change_id = ? AND criterion_id = ? AND result = 'failed'").get(failureId, change.id, payload.criterionId);
@@ -419,15 +478,43 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       if (result === 'NOT_FOUND') return reply.code(404).send({ code: result, message: '变更不存在。', requestId: request.id });
       if (result === 'CRITERION_NOT_FOUND' || result === 'EVIDENCE_NOT_FOUND') return reply.code(404).send({ code: result, message: result === 'CRITERION_NOT_FOUND' ? '条件不属于当前冻结基线。' : '引用的失败证据不存在或不属于该条件。', requestId: request.id });
       if (result === 'INVALID_STATE') return reply.code(409).send({ code: result, message: '只有审阅中的变更可以进行风险豁免。', requestId: request.id });
+      if (result === 'REVIEW_CHANGED') return reply.code(409).send({ code: result, message: '审阅状态已变化，请重新核对目标及风险后再确认豁免。', requestId: request.id });
       return reply.code(409).send({ code: result, message: '请求标识已用于不同的内容。', requestId: request.id });
     }
     if ('currentVersion' in result) return reply.code(409).send({ code: 'VERSION_CONFLICT', message: '变更已更新，请刷新后重试。', requestId: request.id, currentVersion: result.currentVersion });
     return reply.code(200).send(result);
   });
 
-  app.post<{ Params: { changeId: string }; Body: { requestId: string; expectedVersion: number; payload: { rows: DispositionRow[] } } & WriterGrant }>('/api/v1/changes/:changeId/review/failure-dispositions/preview', {
+  // Preview and confirmation share these checks, including previews restored from an earlier build.
+  function dispositionProblem(changeId: string, cycle: number, baselineId: string, target: { id: string; commitSha: string }, rows: DispositionRow[]) {
+    const pending = new Map(blockingFailures(db, changeId, cycle, baselineId, null, target.id).map(item => [item.id, item]));
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const failure = pending.get(row.failureEvidenceId);
+      if (!failure || failure.criterionId !== row.criterionId) return { status: 404, code: 'FAILURE_NOT_FOUND', message: '未找到当前条件下待处置的失败。' };
+      if (seen.has(failure.id)) return { status: 400, code: 'DUPLICATE_FAILURE', message: '同一次处置不能重复选择同一条失败。' };
+      seen.add(failure.id);
+      if (!row.reason?.trim()) return { status: 400, code: 'REASON_REQUIRED', message: '失败处置必须说明理由或依据。' };
+      const support = row.supportingEvidenceIds ?? [];
+      if (row.outcome === 'not_applicable' && !support.length) continue;
+      if (row.outcome !== 'resolved' || !support.length) return { status: 400, code: 'SUPPORT_REQUIRED', message: '仅判定已解决时需要引用补测证据。' };
+      for (const id of support) {
+        const item = db.prepare(`SELECT execution_id AS executionId, criterion_index AS criterionIndex FROM evidence_records
+          WHERE id = ? AND change_id = ? AND cycle = ? AND baseline_id = ? AND criterion_id = ?
+          AND actual_commit = ? AND formal = 1 AND result = 'passed'`)
+          .get(id, changeId, cycle, baselineId, row.criterionId, target.commitSha) as { executionId: string; criterionIndex: number } | undefined;
+        if (!item || item.executionId === failure.executionId || retestThrough(db, changeId, cycle, item.executionId) < failure.registrationOrder ||
+            !evidenceCriterionMatches(db, { changeId, baselineId, criterionId: row.criterionId, criterionIndex: item.criterionIndex })) {
+          return { status: 409, code: 'SUPPORT_NOT_QUALIFIED', message: '请在失败登记后重新执行检查，选择当前基线与目标的正式补测证据。旧执行或顺序不明的记录不能作为补测。' };
+        }
+      }
+    }
+  }
+
+  app.post<{ Params: { changeId: string }; Body: { requestId: string; expectedVersion: number; expectedSnapshot?: ReviewSnapshot; payload: { rows: DispositionRow[] } } & WriterGrant }>('/api/v1/changes/:changeId/review/failure-dispositions/preview', {
     schema: { body: { type: 'object', required: ['requestId', 'expectedVersion', 'payload'], additionalProperties: false, properties: {
       requestId: { type: 'string', minLength: 1, maxLength: 128 }, expectedVersion: { type: 'integer', minimum: 1 },
+      expectedSnapshot: reviewSnapshotSchema,
       writerSessionId: { type: 'string', minLength: 1 }, generation: { type: 'integer', minimum: 1 },
       payload: { type: 'object', required: ['rows'], additionalProperties: false, properties: { rows: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', required: ['criterionId', 'failureEvidenceId', 'outcome', 'reason'], additionalProperties: false, properties: {
         criterionId: { type: 'string', minLength: 1 }, failureEvidenceId: { type: 'string', minLength: 1 }, outcome: { type: 'string', enum: ['resolved', 'not_applicable'] }, supportingEvidenceIds: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 1 } }, reason: { type: 'string', minLength: 1, maxLength: 4000 },
@@ -435,11 +522,11 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     } } },
   }, async (request, reply) => {
     const { changeId } = request.params;
-    const { requestId, expectedVersion, payload } = request.body;
+    const { requestId, expectedVersion, expectedSnapshot, payload } = request.body;
     const guard = () => checkWriter(request, request.body, { changeId });
     const denied = guard();
     if (denied) return reply.code(denied === 'FORBIDDEN' ? 403 : 409).send({ code: denied, message: writerGrantMessage(denied), requestId: request.id });
-    const fingerprint = JSON.stringify(writerCommand(isOwner(request), request.body, ['disposition-preview', changeId, expectedVersion, payload]));
+    const fingerprint = JSON.stringify(writerCommand(isOwner(request), request.body, ['disposition-preview', changeId, expectedVersion, payload, ...(expectedSnapshot ? [expectedSnapshot] : [])]));
     const findPrior = () => db.prepare("SELECT fingerprint, resource_id AS resourceId FROM review_requests WHERE request_id = ? AND action = 'disposition-preview'").get(requestId) as { fingerprint: string; resourceId: string } | undefined;
     const previous = findPrior();
     if (previous && !sameFingerprint(previous.fingerprint, JSON.parse(fingerprint))) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
@@ -453,21 +540,13 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
     if (!context) return reply.code(409).send({ code: 'NO_REVIEW_CONTEXT', message: '尚无冻结基线。', requestId: request.id });
     if (!context.target) return reply.code(409).send({ code: 'TARGET_REQUIRED', message: '确认实现目标后才能处置失败。', requestId: request.id });
     const snapshot = snapshotOf(change, context);
+    if (expectedSnapshot && !sameSnapshot(snapshot, expectedSnapshot)) return reply.code(409).send({ code: 'REVIEW_CHANGED', message: '审阅状态已变化，请重新核对目标及失败后再生成处置预览。', requestId: request.id });
+    const problem = dispositionProblem(change.id, change.cycle, context.baselineId, context.target, payload.rows);
+    if (problem) return reply.code(problem.status).send({ code: problem.code, message: problem.message, requestId: request.id });
     for (const row of payload.rows) {
-      const failure = db.prepare("SELECT id, baseline_id, criterion_id FROM evidence_records WHERE id = ? AND change_id = ? AND result = 'failed'").get(row.failureEvidenceId, change.id) as { baseline_id: string | null; criterion_id: string | null } | undefined;
-      if (!failure || failure.baseline_id !== context.baselineId || failure.criterion_id !== row.criterionId) return reply.code(404).send({ code: 'FAILURE_NOT_FOUND', message: '失败证据不存在或不属于当前上下文的该条件。', requestId: request.id });
-      if (!row.reason.trim()) return reply.code(400).send({ code: 'REASON_REQUIRED', message: '失败处置必须说明理由或依据。', requestId: request.id });
-      if (row.outcome === 'resolved') {
-        const target = context.target;
-        if (!target) return reply.code(409).send({ code: 'TARGET_REQUIRED', message: '补测解决需要已确认的实现目标。', requestId: request.id });
-        const support = row.supportingEvidenceIds ?? [];
-        if (support.length === 0) return reply.code(400).send({ code: 'SUPPORT_REQUIRED', message: '判定已解决必须引用可核对的补测证据。', requestId: request.id });
-        for (const evidenceId of support) {
-          const item = db.prepare('SELECT change_id, result, formal, baseline_id, criterion_id, criterion_index, actual_commit FROM evidence_records WHERE id = ?').get(evidenceId) as { change_id: string; result: string; formal: number; baseline_id: string | null; criterion_id: string | null; criterion_index: number; actual_commit: string | null } | undefined;
-          if (!item || item.change_id !== change.id || item.result !== 'passed' || item.formal !== 1 || item.baseline_id !== context.baselineId || item.criterion_id !== row.criterionId || item.actual_commit !== target.commitSha || !evidenceCriterionMatches(db, { changeId: change.id, baselineId: item.baseline_id, criterionId: item.criterion_id, criterionIndex: item.criterion_index })) return reply.code(409).send({ code: 'SUPPORT_NOT_QUALIFIED', message: '补测证据必须是通过的正式证据，且验证版本与已确认实现目标一致。', requestId: request.id });
-          const evidence = db.prepare('SELECT id, project_id AS projectId, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE id = ?').get(evidenceId) as { id: string; projectId: string; attachmentIdsJson: string };
-          if (!(await evidenceHealthy(evidence))) return reply.code(409).send({ code: 'SUPPORT_NOT_QUALIFIED', message: '补测证据的附件缺失或损坏。', requestId: request.id });
-        }
+      for (const evidenceId of row.supportingEvidenceIds ?? []) {
+        const evidence = db.prepare('SELECT id, project_id AS projectId, attachment_ids_json AS attachmentIdsJson FROM evidence_records WHERE id = ? AND change_id = ?').get(evidenceId, change.id) as { id: string; projectId: string; attachmentIdsJson: string } | undefined;
+        if (!evidence || !(await evidenceHealthy(evidence))) return reply.code(409).send({ code: 'SUPPORT_NOT_QUALIFIED', message: '补测证据的附件缺失或损坏。', requestId: request.id });
       }
     }
     const result = db.transaction((): Receipt | string => {
@@ -503,7 +582,7 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
   }, async (request, reply) => {
     const { changeId } = request.params;
     const { requestId, payload } = request.body;
-    const preview = db.prepare("SELECT * FROM review_previews WHERE id = ? AND change_id = ?").get(payload.previewId, changeId) as { cycle: number; baseline_id: string; criterion_revision_id: string; target_id: string | null; record_version: number; evidence_count: number; decision_count: number; disposition_count: number; selections_json: string } | undefined;
+    const preview = getPreview(changeId, payload.previewId);
     if (!preview) return reply.code(404).send({ code: 'PREVIEW_NOT_FOUND', message: '处置预览不存在。', requestId: request.id });
     const parsed = JSON.parse(preview.selections_json) as { kind?: string; rows?: DispositionRow[] };
     if (parsed.kind !== 'dispositions' || !Array.isArray(parsed.rows) || parsed.rows.length === 0) return reply.code(400).send({ code: 'PREVIEW_KIND_MISMATCH', message: '该预览不是有效的失败处置预览。', requestId: request.id });
@@ -527,15 +606,9 @@ export function registerReview(app: FastifyInstance, db: Database.Database, reco
       const change = getChange(changeId);
       if (!change) return 'NOT_FOUND';
       if (change.phase !== 'Reviewing') return 'INVALID_STATE';
-      if (change.version !== preview.record_version) return 'PREVIEW_STALE';
-      const counts = {
-        evidence: (db.prepare('SELECT COUNT(*) AS count FROM evidence_records WHERE change_id = ?').get(change.id) as { count: number }).count,
-        decisions: (db.prepare('SELECT COUNT(*) AS count FROM decisions WHERE change_id = ?').get(change.id) as { count: number }).count,
-        dispositions: (db.prepare('SELECT COUNT(*) AS count FROM failure_dispositions WHERE change_id = ?').get(change.id) as { count: number }).count,
-      };
-      if (counts.evidence !== preview.evidence_count || counts.decisions !== preview.decision_count || counts.dispositions !== preview.disposition_count) return 'PREVIEW_STALE';
       const context = contextOf(change);
-      if (!context || context.baselineId !== preview.baseline_id || context.target?.id !== preview.target_id) return 'PREVIEW_STALE';
+      if (!context?.target || !matchesPreview(preview, snapshotOf(change, context)) ||
+          dispositionProblem(changeId, change.cycle, context.baselineId, context.target, parsed.rows!)) return 'PREVIEW_STALE';
       const before = projectRecordBytes(db, change.projectId);
       const committedAt = new Date().toISOString();
       const recordVersion = change.version + 1;

@@ -1,20 +1,40 @@
 import { execFileSync } from 'node:child_process';
-import { posix } from 'node:path';
+import { isAbsolute, posix } from 'node:path';
 import type { ImpactDiff, ImpactFile } from '../shared/impact.js';
 import { linkedTests } from '../shared/test-links.js';
-import { bindings } from './test-mapping.js';
+import { bindings, type LocalCase } from './test-mapping.js';
+import { suggestSources, type SourceDiff } from './source-suggestions.js';
+
+export type ImpactParsers = {
+  python?: string; typescript?: string;
+  report?: { linked: ReadonlyMap<string, LocalCase>; paths: string[] };
+};
 
 const fullSha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 type Owners = Map<string, Set<string>>;
 
-function git(args: string[], input?: string) {
+function git(args: string[], input?: string, maxBuffer = 4 * 1024 * 1024) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
   return decode.decode(execFileSync('git', ['--no-replace-objects', '--literal-pathspecs', ...args], {
     env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
       GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
-    input, maxBuffer: 4 * 1024 * 1024, timeout: 15000, windowsHide: true, stdio: 'pipe',
+    input, maxBuffer, timeout: 15000, windowsHide: true, stdio: 'pipe',
   }));
+}
+
+// Keep non-regular paths for ambiguity checks, but never follow a symlink or read a submodule.
+export function gitBlobs(commit: string) {
+  if (!fullSha.test(commit)) throw new Error('Expected a full commit');
+  const blobs = new Map<string, string | null>();
+  const entries = git(['ls-tree', '-rz', '--full-tree', commit]).split('\0');
+  if (entries.pop() !== '') throw new Error('Incomplete tree');
+  for (const entry of entries) {
+    const tab = entry.indexOf('\t');
+    const match = /^100(?:644|755) blob ([a-f0-9]{40}(?:[a-f0-9]{24})?)$/.exec(entry.slice(0, tab));
+    blobs.set(entry.slice(tab + 1), match?.[1] ?? null);
+  }
+  return blobs;
 }
 
 function repoPath(value: unknown, fromGit = false) {
@@ -68,7 +88,40 @@ function changedFiles(base: string, commit: string, spec?: string) {
   return files;
 }
 
-function addTestOwners(owners: Owners, diff: ImpactDiff, keys: Set<string>, tests: Buffer) {
+const readBlob = (oid: string) => git(['cat-file', 'blob', oid], undefined, 1024 * 1024).replace(/^\uFEFF/, '');
+
+function sourceDiff(base: string, blobs: ReturnType<typeof gitBlobs>) {
+  let previous: ReturnType<typeof gitBlobs> | undefined;
+  return (file: ImpactFile): SourceDiff => {
+    const after = blobs.get(file.path)!;
+    const commit = readBlob(after);
+    if (file.status === 'A') return { commit, hunks: [] };
+    previous ??= gitBlobs(base);
+    const before = previous.get(file.previousPath ?? file.path);
+    if (!before) throw new Error('No regular base file');
+    if (before === after) return { commit, base: commit, hunks: [] };
+    const old = readBlob(before);
+    // Comparing blob IDs keeps rename handling independent of path filters and path-based diff drivers.
+    const patch = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--text',
+      '--unified=0', '--inter-hunk-context=0', before, after]);
+    const hunks: SourceDiff['hunks'] = [];
+    for (const line of patch.split('\n')) {
+      if (!line.startsWith('@@')) continue;
+      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!m) throw new Error('Unexpected Git hunk');
+      hunks.push({ base: [+m[1], Number(m[2] ?? 1)], commit: [+m[3], Number(m[4] ?? 1)] });
+    }
+    if (!hunks.length) throw new Error('No changed lines');
+    return { commit, base: old, hunks };
+  };
+}
+
+function addTestOwners(owners: Owners, diff: ImpactDiff, keys: Set<string>, tests: Buffer, parsers: ImpactParsers) {
+  const mapped = new Map<string, {test: string; path: string}>();
+  // Test ownership remains valid even when no implementation needs static analysis.
+  const candidates = diff.files.filter(file => !file.spec && file.status !== 'D');
+  const python = parsers.python && candidates.some(file => file.path.endsWith('.py'));
+  const typescript = parsers.typescript && candidates.some(file => /\.[mc]?[jt]sx?$/.test(file.path));
   const names = new Set<string>();
   const renamed = new Map<string, string>();
   for (const { path, previousPath } of diff.files) {
@@ -83,15 +136,18 @@ function addTestOwners(owners: Owners, diff: ImpactDiff, keys: Set<string>, test
     if (!keys.has(key)) continue;
     const vitest = /^([^#\\/]{1,512}\.[mc]?[jt]sx?)#[\s\S]+@[0-9a-f]{64}$/.exec(test);
     if (vitest) {
-      if (names.has(vitest[1])) assign(aliases, vitest[1], key);
+      if (names.has(vitest[1]) || typescript) assign(aliases, vitest[1], key);
+      if (typescript) mapped.set(key, { test, path: '' });
     } else if (test.length <= 4096) {
       const parts = test.split('.');
       if (parts.length >= 3 && parts.every(part => /^[A-Za-z_]\w*$/.test(part))) {
-        assign(owners, parts.slice(0, -2).join('/') + '.py', key);
+        const path = parts.slice(0, -2).join('/') + '.py';
+        assign(owners, path, key);
+        if (python && parts.at(-1)!.startsWith('test')) mapped.set(key, { test, path });
       }
     }
   }
-  if (!aliases.size) return;
+  if (!aliases.size) return mapped;
 
   // A Vitest ID exposes only the basename. Include unchanged siblings in both trees before using that hint.
   const unique = new Map<string, string | null>();
@@ -100,7 +156,7 @@ function addTestOwners(owners: Owners, diff: ImpactDiff, keys: Set<string>, test
     try { paths = git(['ls-tree', '-rz', '--name-only', '--full-tree', tree]); }
     catch (error) {
       // A large tree prevents basename inference. Exact path mappings remain usable.
-      if ((error as NodeJS.ErrnoException).code === 'ENOBUFS') return;
+      if ((error as NodeJS.ErrnoException).code === 'ENOBUFS') return mapped;
       throw error;
     }
     for (const path of paths.split('\0')) {
@@ -112,12 +168,21 @@ function addTestOwners(owners: Owners, diff: ImpactDiff, keys: Set<string>, test
     }
   }
   for (const [name, path] of unique) {
-    if (path) for (const key of aliases.get(name)!) assign(owners, path, key);
+    if (path) for (const key of aliases.get(name)!) {
+      assign(owners, path, key);
+      const test = mapped.get(key);
+      if (test && posix.basename(path) === name) test.path = path;
+    }
   }
+  return mapped;
 }
 
-export function analyzeImpact(base: string, criteria: string[], paths?: Buffer, tests?: Buffer, specPath?: string): ImpactDiff {
+export function analyzeImpact(base: string, criteria: string[], paths?: Buffer, tests?: Buffer, specPath?: string,
+  parsers: ImpactParsers = {}): ImpactDiff {
   if (!fullSha.test(base)) throw new Error('Expected a full base commit');
+  for (const parser of [parsers.python, parsers.typescript]) {
+    if (parser !== undefined && (!isAbsolute(parser) || !tests)) throw new Error('Expected a test map and absolute parser paths');
+  }
   const spec = specPath === undefined ? undefined : repoPath(specPath);
   const keys = new Set(criteria.flatMap(text => linkedTests(text) ?? []));
   const owners = explicitOwners(keys, paths);
@@ -126,12 +191,17 @@ export function analyzeImpact(base: string, criteria: string[], paths?: Buffer, 
     git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], base + '\n' + commit + '\n').trim() !==
       [base, commit].map(id => id + ' commit').join('\n')) throw new Error('Expected commit objects');
   const files = changedFiles(base, commit, spec);
-  const diff = { base, commit, files };
-  if (tests) addTestOwners(owners, diff, keys, tests);
+  const diff: ImpactDiff = { base, commit, files };
+  const mapped = tests && addTestOwners(owners, diff, keys, tests, parsers);
   for (const file of files) {
     const matches = new Set(owners.get(file.path));
     if (file.previousPath) for (const key of owners.get(file.previousPath) ?? []) matches.add(key);
     file.keys = [...matches].sort();
+  }
+  if (mapped?.size && files.length) {
+    const blobs = gitBlobs(commit);
+    const suggestions = suggestSources(files, mapped, parsers, blobs, readBlob, sourceDiff(base, blobs));
+    if (suggestions.length) diff.suggestions = suggestions;
   }
   return diff;
 }

@@ -7,11 +7,12 @@ import { identifyWorkspace, pathKey } from '../workspace/git.js';
 import { readSpecification } from '../workspace/spec.js';
 import { linkedTests } from '../../shared/test-links.js';
 import { assertionSpec, requestedAssertions } from '../../shared/assertions.js';
+import { blockingFailures, confirmedTarget } from '../storage/acceptance-context.js';
 
 type Workspace = { id: string; projectId: string; path: string; commonKey: string; version: number };
 type Criterion = { id: string; revisionId: string; text: string };
 type Prior = { fingerprint: string; baselineId: string; recordVersion: number; committedAt: string };
-type Input = { requestId: string; expectedVersion: number; payload: { workspaceId: string; expectedBindingVersion: number; path: string; expectedSha256: string; selection?: string; selectionRange?: { start: number; end: number }; criterionLinks: (string | null)[]; previousSourceItemId: string | null; previousSourceRevisionId?: string | null } };
+type Input = { requestId: string; expectedVersion: number; payload: { expectedEvidenceCount?: number; workspaceId: string; expectedBindingVersion: number; path: string; expectedSha256: string; selection?: string; selectionRange?: { start: number; end: number }; criterionLinks: (string | null)[]; previousSourceItemId: string | null; previousSourceRevisionId?: string | null } };
 
 // Textareas expose LF line endings; retain the matching original source bytes.
 function selectedSource(content: string, payload: Input['payload']) {
@@ -75,10 +76,34 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
     try { return { status: (await source(workspace, baseline.path)).sha256 === baseline.sha256 ? 'unchanged' : 'changed' }; }
     catch { return { status: 'unavailable' }; }
   });
+  const evidenceCount = (changeId: string) =>
+    (db.prepare('SELECT COUNT(*) AS n FROM evidence_records WHERE change_id = ?').get(changeId) as { n: number }).n;
+
+  app.get<{ Params: { changeId: string } }>('/api/v1/changes/:changeId/baseline-impact', async (request, reply) => {
+    const { changeId } = request.params;
+    const change = db.prepare('SELECT cycle, version, current_baseline_id AS baselineId FROM changes WHERE id = ?').get(changeId) as
+      { cycle: number; version: number; baselineId: string | null } | undefined;
+    if (!change) return error(request, reply, 404, 'NOT_FOUND', '变更不存在。');
+    const pending = new Map<string, number>();
+    if (change.baselineId) {
+      const targetId = confirmedTarget(db, changeId).target?.id ?? null;
+      for (const failure of blockingFailures(db, changeId, change.cycle, change.baselineId, null, targetId)) {
+        pending.set(failure.criterionId, (pending.get(failure.criterionId) ?? 0) + 1);
+      }
+    }
+    // All prior failures require a new applicability check on adoption, including waived ones.
+    const rows = db.prepare(`SELECT criterion_id AS id, SUM(result = 'passed') AS passes, SUM(result = 'failed') AS failures
+      FROM evidence_records WHERE change_id = ? AND cycle = ? AND criterion_id IS NOT NULL AND baseline_id IS NOT NULL
+      GROUP BY criterion_id`).all(changeId, change.cycle) as { id: string; passes: number; failures: number }[];
+    reply.header('Cache-Control', 'no-store');
+    return { ...change, evidenceCount: evidenceCount(changeId), criteria: rows.map(row => ({ ...row, pending: pending.get(row.id) ?? 0 })) };
+  });
+
   app.post<{ Params: { changeId: string }; Body: Input }>('/api/v1/changes/:changeId/baselines', {
     schema: { body: { type: 'object', required: ['requestId', 'expectedVersion', 'payload'], additionalProperties: false, properties: {
       requestId: { type: 'string', minLength: 1, maxLength: 128 }, expectedVersion: { type: 'integer', minimum: 1 },
       payload: { type: 'object', required: ['workspaceId', 'expectedBindingVersion', 'path', 'expectedSha256', 'criterionLinks', 'previousSourceItemId'], oneOf: [{ required: ['selection'] }, { required: ['selectionRange'] }], additionalProperties: false, properties: {
+        expectedEvidenceCount: { type: 'integer', minimum: 0 },
         workspaceId: { type: 'string', minLength: 1 }, expectedBindingVersion: { type: 'integer', minimum: 1 }, path: { type: 'string', minLength: 1, maxLength: 4096 }, expectedSha256: { type: 'string', pattern: '^[0-9a-f]{64}$' }, selection: { type: 'string', minLength: 1 }, selectionRange: { type: 'object', required: ['start', 'end'], additionalProperties: false, properties: { start: { type: 'integer', minimum: 0 }, end: { type: 'integer', minimum: 1 } } }, criterionLinks: { type: 'array', maxItems: 100, items: { type: ['string', 'null'] } }, previousSourceItemId: { type: ['string', 'null'] }, previousSourceRevisionId: { type: ['string', 'null'] },
       } },
     } } },
@@ -113,6 +138,7 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
       if (!change) return 'NOT_FOUND';
       if (change.version !== expectedVersion) return { currentVersion: change.version };
       if (change.phase !== 'Draft' && change.phase !== 'Working') return 'INVALID_STATE';
+      if (payload.expectedEvidenceCount !== undefined && payload.expectedEvidenceCount !== evidenceCount(changeId)) return 'EVIDENCE_CHANGED';
       const latestWorkspace = workspaceById(payload.workspaceId);
       const currentRepo = db.prepare('SELECT common_key AS commonKey FROM project_repositories WHERE project_id = ?').get(change.projectId) as { commonKey: string } | undefined;
       if (!latestWorkspace || latestWorkspace.projectId !== change.projectId || latestWorkspace.version !== payload.expectedBindingVersion || !currentRepo || currentRepo.commonKey !== latestWorkspace.commonKey) return 'WORKSPACE_CHANGED';
@@ -149,6 +175,7 @@ export function registerBaselines(app: FastifyInstance, db: Database.Database, r
       checkProjectCapacity(db, change.projectId, before, recordsLimit);
       return result;
     })();
+    if (result === 'EVIDENCE_CHANGED') return error(request, reply, 409, result, '证据已变化，请重新预览规格并核对影响。');
     if (typeof result === 'string') return error(request, reply, result === 'NOT_FOUND' ? 404 : 409, result, result === 'INVALID_CRITERIA' ? '至少需要一项非空验收条件。' : result === 'INVALID_CRITERION_LINK' || result === 'INVALID_SOURCE_ITEM' ? '所选规格或验收条件不能关联当前基线。' : result === 'WORKSPACE_CHANGED' ? '工作区绑定已变化，请重新预览。' : result === 'INVALID_STATE' ? '当前状态不能采用基线。' : result === 'NOT_FOUND' ? '变更不存在。' : '请求标识已用于不同的内容。');
     if ('invalidLink' in result) return error(request, reply, 400, 'INVALID_TEST_LINK', `条件 ${result.invalidLink} 的测试标识无效。请使用 [test:sort,trim] 格式，最多 10 个不同标识。`);
     if ('invalidAssertion' in result) return error(request, reply, 400, 'INVALID_ASSERTION_LINK', `请核对条件 ${result.invalidAssertion} 的字段声明。示例 [test:excerpt] [assert:role,occurred_at]。每条条件限一个用例和 16 个不同字段，同一用例合计最多 32 个字段。`);

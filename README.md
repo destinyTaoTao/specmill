@@ -1,8 +1,77 @@
 # SpecMill
 
+SpecMill 0.2 把一条需求从一句想法推进到可交付的代码。看板显示每条需求的下一步，点开卡片就能继续。换 Agent 时点 **复制交接**，把目标、决定、工作目录、测试和评审结论一起交给它。
+
+## 先体验一遍
+
+1. Windows x64 解压整个文件夹，双击 **Open-Workbench.cmd**，保持启动窗口打开。浏览器会自动打开。若登录失败，访问 [本机工作台](http://127.0.0.1:43147/)，使用窗口里的本次口令。
+2. 点击 **打开示例项目**。从「测试」列开始，查看差异，运行测试，再发起评审。示例使用独立的本地 Git 仓库，不会改动你的项目或自动调用模型。
+3. 创建自己的项目，写下第一条需求。可以先梳理需求，开始开发前再选一个有提交记录的本机 Git 仓库。开发和示例需要本机 Git。Windows 包自带 Node.js。
+
+| 工作阶段 | 你要做的事 | 留下的记录 |
+| --- | --- | --- |
+| 需求澄清 | 输入目标、范围和验收标准，回答待定问题。可请 Agent 帮忙梳理 | 原始描述、每次确认的需求版本、问答和变更原因 |
+| 开发 | 分配 1–4 个任务，指定各自可改的文件和只读参考。可请 Agent 拆分 | 各自的 Git worktree、任务说明和改动 |
+| 测试 | 合并到独立目录，检查差异后运行测试。也可手动记录验证过程 | 集成提交号、测试方式、结果和输出 |
+| 评审 | 安排 2–4 个角色并行检查同一份差异，然后互相核对意见 | 每份独立意见、每轮讨论、每人的待修清单和理由 |
+| 返修或交付 | 有分歧时补充依据。清单一致且非空时自动回到开发，修改后重新测试和评审。全员同意通过后由你确认 | 修复要求、历次结果、交付清单和可下载的补丁 |
+
+**不会自动改原仓库。** 每条需求从一次 Git 提交开始，未提交的改动留在原处。确认交付后，可下载补丁，或明确选择把改动写回处于原始提交且干净的项目。写回的代码由你自行提交。若项目已前进，先在合适的分支上人工检查补丁。
+
+要调整已确认的需求，打开卡片右上角的 **需求操作**，选择 **变更需求**，说明原因后重新确认。**版本记录** 可对照每版的问答和标准。代码已经交付后，点 **发起后续变更**。新旧卡片自动关联，沿用原范围和验收标准作为草案，新一轮开发、测试和评审从头开始。
+
+## 换一个 Agent 继续
+
+在需求页选择 **复制交接**，或把对应的 `NEXT.md` 交给下一位 Agent。项目索引是 `PROJECT.md`，每条需求都有独立文档目录。随进度生成 `01-需求.md`、`02-澄清.md`、`03-开发.md`、`04-测试.md`、`05-评审.md`、`06-变更记录.md` 和 `07-交付.md`。`history/` 保存各次交接快照。请通过 Web 或 CLI 更新进度，直接编辑生成文档会被覆盖。
+
+在 Windows 包目录打开 PowerShell，服务运行时按需求编号查找对应任务。下面以示例需求 S-004 为例。去掉最后一行的注释前，请把进展换成你实际完成的内容。请求结果不确定时原样重试。
+
+```powershell
+$board = .\specmill-cli.cmd task list --json | ConvertFrom-Json
+$task = $board.issues | Where-Object { $_.number -eq 4 }
+.\specmill-cli.cmd task show --id $task.id
+# .\specmill-cli.cmd task note --id $task.id --version $task.version --message "已完成接口，请接着补边界测试"
+```
+
+外部 Agent 可用「手动接手」进入某个任务的独立目录，只改分配给它的文件。完成后回工作台点 **收集改动**。评审也能手动录入，来源会保留。手动条目由操作人负责，工作台无法核实实际参与者身份。
+
+## 操作没有完成时
+
+- 任务选错了文件，可以 **重新分工**。如果只有一个 Agent 失败，重试该任务即可，其他任务的改动保留。
+- 验证目录被改动时，打开 **需求操作 → 新建验证目录**。工作台从同一个提交创建干净的副本，旧目录保留在原处。测试需要的依赖应在新目录单独准备。
+- 评审调用中断时只重试未完成的部分，也可改为手动接手。补充讨论依据后，所有评审人再各自判断一次。
+- 服务重启不会自动重发模型请求。文档写入失败时，在修好目录权限或磁盘空间后，打开 **Markdown → 重新生成**。
+
+## 模型、执行和数据
+
+- 默认查找本机已安装的 Codex 和 Pi。可在启动前设置 `SPECMILL_CODEX_BIN`（Windows 原生 exe 绝对路径）、`SPECMILL_PI_BIN`（Pi CLI 的 js 入口绝对路径）和 `SPECMILL_PI_MODEL`（供应商/模型）。存在 `DEEPSEEK_API_KEY` 且未指定 Pi 模型时使用 `deepseek/deepseek-flash`。程序可检测不代表已登录或有额度。
+- 选择模型会向对应提供方发送本步材料并可能计费。梳理和拆分可包含项目文件名，开发读取所选文件，评审包含需求、完整差异、测试摘要和讨论记录。先检查是否含敏感信息。内置 Agent 通过受限 CLI 返回结构化文本修改。单个输入文件上限 96 KiB，集成差异上限 256 KiB。大需求建议拆分。
+- 只关联可信项目。运行测试会在本机以你的权限执行项目代码。内置 Node 测试、`npm test` 和 Python unittest，最长运行 3 分钟。npm、Python 和项目依赖需自行准备。自动测试要求退出码为零并识别到通过的用例。其他报告格式、命令和人工体验可在集成目录验证后手动记录。
+- 双击启动使用 `%LOCALAPPDATA%\SpecMill-Studio`，只监听本机。按 Ctrl+C 停止服务。换版本前停服，保留工作台目录和原仓库，恢复时使用原路径。当前版不自动迁移 0.1 记录。旧入口保留在 `/?classic`，须使用对应的数据目录。
+- 不要分享启动窗口、含登录参数的链接或整个数据目录。交接给第三方前检查文件、路径和测试日志。
+
+## 从源代码运行
+
+需要 Node.js `>=24.22.3 <25`、npm 和 Git。在仓库外选择一个数据目录。
+
+```powershell
+npm ci
+npm run build
+npm start -- --data-dir "$env:LOCALAPPDATA\SpecMill-Studio" --port 43147 --open
+```
+
+开发验证使用 `npm run lint`、`npm test`、`npm run test:e2e` 和 `python -B -m unittest discover -s tests/python`。安装包验证使用 `npm run verify:package -- --browser --out-dir <新目录>`。Windows 构建使用 `npm run package:windows -- <已验证的tgz> <SHA-256> <新目录>`，需要本机已缓存生产依赖和原生模块。用 `npm run verify:windows -- <ZIP路径>` 解压校验并在隔离目录检查浏览器、CLI 和测试执行器。需先腾出本机 43147 端口。
+
+在配置好 Codex、Pi 和模型后，设置 `SPECMILL_REAL_REPAIR=1` 并运行 `npm test -- tests/integration/studio-live.test.ts`，可对临时算术项目执行真实的发现缺陷、返修、复测和复审。该检查会调用模型并可能计费。设计边界见 [ADR-0007](docs/adr/0007-project-console-and-parallel-review.md)。
+
+<details>
+<summary>旧版 0.1 工作台、规格验收与团队试点（兼容入口 /?classic）</summary>
+
+以下是旧版使用说明和历史范围。新版的项目、需求、评审和交接记录独立存放。
+
 SpecMill 让一次开发交付有据可查。打开一张变更单，可以看到采用了哪版规格、测试覆盖了哪个提交、哪些条件仍有缺口，以及谁作出了验收决定。
 
-**当前重点是本机规格驱动开发（SDD）与逐项验收。** 用冻结条件关联测试，从外部报告采集证据，在 Web 预览中定位未满足的条件。团队 Agent 编排暂停扩展，已有试点保留。[SDD 实例](docs/specs/review-gaps.md) · [团队试点使用说明](#团队试点) · [团队版设计](docs/05-团队工作流设计.md) · [同类开源项目对照](docs/06-开源项目对照.md)
+**当前重点是本机规格驱动开发（SDD）与逐项验收。** 用冻结条件关联测试，在 CLI 显式运行测试或从已有报告采集证据，在 Web 预览中定位未满足的条件。团队 Agent 编排暂停扩展，已有试点保留。[SDD 实例](docs/specs/review-gaps.md) · [团队试点使用说明](#团队试点) · [团队版设计](docs/05-团队工作流设计.md) · [同类开源项目对照](docs/06-开源项目对照.md)
 
 ## 现在能用它做什么
 
@@ -14,13 +83,33 @@ SpecMill 让一次开发交付有据可查。打开一张变更单，可以看�
 | 改了文件，哪些测试要重跑，错误值能被发现吗 | [从 Git 差异找需要复核的条件](#从-git-差异找需要复核的条件)，按需对指定字段做变异测试 |
 | 想在另一套环境继续 | 导出项目记录和受管理附件，在隔离位置恢复，再绑定另行准备的源码仓库 |
 
-个人工作台面向同一台开发机上的一名开发者，工具共用本机 agent 凭据。团队试点使用独立的具名成员凭据，服务监听回环地址。个人工作台已完成 Codex 到 Pi 的两轮交接，以及默认容量下六组独立导出恢复。第一组由用户在 Web 亲自验收，完成后再核对已验收状态的恢复。[使用记录与验证范围](docs/04-首版使用与验证.md) · [K18](https://github.com/destinyTaoTao/specmill/issues/19)
+个人工作台面向同一台开发机上的一名开发者，工具共用本机 agent 凭据。团队试点使用独立的具名成员凭据，服务监听回环地址。`0.1.0` 采用 Windows x64 本机安装包，发布状态和验收结果见下方记录。此前的 Codex 到 Pi 交接和六组恢复样本有单独记录。第一组的用户验收及其已验收状态恢复由 [#19](https://github.com/destinyTaoTao/specmill/issues/19) 跟踪。[使用记录与验证范围](docs/04-首版使用与验证.md)
 
 ## 快速开始
 
 交接 Markdown 固定生成时的验收条件、已确认目标提交、未处理失败与证据引用。引用保留实际验证提交、执行记录和条件来源。历史快照沿用当时保存的内容。续做核对会列出原观察与所选工作区的路径、绑定版本和 HEAD；跨 worktree 或重新绑定后的差异只用于对照，要确认原目录中的后续修改，请核对原现场。
 
-支持 Windows x64、Git 和 Node.js `>=24.22.3 <25`。已实测 Windows 11 x64 和 Node.js 24.22.3。在克隆后的仓库根目录执行：
+支持 Windows x64、Git 和 Node.js `>=24.22.3 <25`。已实测 Windows 11 x64 和 Node.js 24.22.3。拿到本地 tgz 后，可在一个空目录用 PowerShell 安装试用。以下示例会单独存放试用数据。安装依赖可能需要联网。
+
+```powershell
+npm install --no-save --no-audit --no-fund .\specmill-0.1.0.tgz
+$env:Path = "$PWD\node_modules\.bin;$env:Path"
+$data = Join-Path $env:LOCALAPPDATA 'SpecMill-Trials\0.1.0'
+specmill --data-dir $data --port 43139
+```
+
+保持服务窗口打开，访问 http://127.0.0.1:43139，输入服务窗口显示的本次登录口令。停止时在该窗口按 Ctrl+C。下次启动沿用相同数据目录即可继续工作，登录口令会更新。
+
+在另一个 PowerShell 终端进入同一安装目录，配置 CLI 并核对连接。执行外部测试前切换到已登记的 Git 工作区根目录。后续示例中的 `specmill-cli` 默认连接 43127，试用时请在每条命令的选项中加 `--data-dir $data --server $server`。这些选项要写在测试程序的分隔符 `--` 前。
+
+```powershell
+$env:Path = "$PWD\node_modules\.bin;$env:Path"
+$data = Join-Path $env:LOCALAPPDATA 'SpecMill-Trials\0.1.0'
+$server = 'http://127.0.0.1:43139'
+specmill-cli project list --data-dir $data --server $server --json
+```
+
+从源码启动时，在克隆后的仓库根目录执行以下命令。
 
 ```sh
 npm ci
@@ -28,7 +117,19 @@ npm run build
 npm start
 ```
 
-打开终端打印的本机地址，使用同一终端的启动口令登录。默认数据目录为 Windows 的 `%LOCALAPPDATA%/SpecMill`。可用 `npm start -- --data-dir <目录> --port <端口>` 指定目录和端口；同一数据目录只允许一个服务实例。
+打开终端打印的本机地址，使用同一终端的启动口令登录。默认数据目录为 Windows 的 `%LOCALAPPDATA%/SpecMill`。可用 `npm start -- --data-dir <目录> --port <端口>` 指定目录和端口；同一数据目录只允许一个服务实例。同一浏览器可同时登录不同端口的本机工作台。整页重新加载后需再次登录。默认端口保留原会话 Cookie 名称，其他端口使用带端口号的名称。自定义客户端请按响应中的 `Set-Cookie` 保存会话。
+
+打开项目后，先核对工作区路径和绑定版本。点路径可以查看目录变化或调整绑定。恢复包中的路径仅供参考，标有“需要重新绑定”的目录要先重新绑定，才能用于观察和续做。下方的开发流程图每行对应一项变更，可按状态筛选，已取消的变更默认折叠。
+
+点变更标题打开详情，也可以直接点泳道上的节点。**规格基线**用于核对并冻结条件，**开发续做**用于管理写会话和保存点，**测试证据**列出影响分析、执行记录和证据，**审阅验收**用于提交建议或核对冻结版本。**交接快照**可以随时生成，不要求先验收。点击节点只会定位，写入和确认都要单独操作。
+
+执行、证据和快照的数量按全部周期累计。判断当前提交能否验收，请查看审阅中的有效证据与缺口。CLI 写入后点“刷新进度”更新泳道和当前变更，切回其他已打开的变更时再读取其详情。点“返回看板”回到原变更。同一项目内切换泳道会保留未保存的编辑内容，离开项目或重新加载网页前请先保存。只有一项变更时会自动展开详情。
+
+“草案已更新”表示有新的草案修订，保存点、影响分析和验收仍沿用冻结基线。跨页面更换实现目标后，提交豁免或预览失败处置前须重新核对。验收预览和确认会检查已绑定仓库中是否仍有冻结提交，当前 HEAD 可以不同。已验收的变更会标明本周期豁免数，重新打开时须确认沿用基线。
+
+有保存点的泳道可以展开**上次进度**，查看下一步、已完成事项、未验证项、失败和阻塞。按 Esc 收起并回到原入口。若已进入新周期或规格有变化，先点“核对规格”查看当前依据。
+
+点**核对当前文件**后才会读取工作区。比对基准是保存点引用的那次观察，观察时间可能早于保存时间。发现差异时请先核对来源，未发现差异也可能仍有未提交的修改。变更版本、保存点或原工作区绑定发生变化时，需要刷新进度后再核对。要对照其他目录，可以在“交接与续做”中手动选择工作区。
 
 **第一次试用**可以选一个已有 Git 仓库，其中包含一份写明预期行为的 Markdown。先在 Web 中登记项目和工作区，建立变更并冻结一个可测试条件。开始写会话，保存一个写明“接下来要验证什么”的保存点，然后生成交接快照。在另一个终端查看已登记的项目：
 
@@ -38,7 +139,7 @@ npm run cli -- project list --json
 
 ## 从规格到验收
 
-在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结十三项条件，运行 Vitest 与 Playwright，再用编译后的 CLI 采集两份报告、检查指定字段的断言并核对缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
+在仓库中执行 `npm run verify:sdd` 可复现[最终验收缺口](docs/specs/review-gaps.md)。脚本把必要源码复制到独立临时 Git 仓库，建立样本提交，冻结 20 项条件，用编译后的 CLI 运行 Vitest，单独运行 Playwright 并导入报告，核对指定字段的断言和验收缺口。最后在独立浏览器会话中比较漏选和选齐的预览，确认没有写入验收决定后清理样本。需要安装依赖及浏览器，请与全套测试分开运行，避免测试端口冲突。
 
 ### 在自己的项目中关联测试
 
@@ -57,6 +158,24 @@ specmill-cli evidence check --change $change --workspace $workspace --baseline $
 每份报告用一个新请求编号。若返回 `COLLECTED_REVIEW_UNAVAILABLE`（退出 6），采集已落库，错误中保留执行编号、请求编号和报告摘要。用原授权、原编号和相同输入重试会重新核对，不会重复登记。也可以单独用 `review show --change $change --json` 查看最新状态。仅需采集时用同参数的 `evidence collect`。
 
 源码目录可用 `npm run cli --` 代替已安装的 `specmill-cli`。自定义服务需同时传入 `--server` 和 `--data-dir`。执行与逐项证据在同一事务中保存。单份报告最多 16 MiB，最多 1,000 个带标识的用例。服务保存测试标识、文件名、结果、测试时的版本声明及报告 SHA-256，原始日志与报告由调用方保管。
+
+### 在本机运行并采集测试
+
+`test run` 用于自己信任的本地项目和命令。请在登记的 Git 工作区根目录执行。先在 Web 核对并冻结带 `[test:...]` 的条件，通过 CLI 申请写会话。已有授权文件时可沿用当前授权。以下命令以默认服务为例，变量来自 `change show` 和 `workspace list`，授权文件放在仓库外。
+
+```powershell
+$grant = Join-Path $env:TEMP ("specmill-" + [guid]::NewGuid() + ".grant")
+specmill-cli session start --change $change --version $version --workspace $workspace --binding-version $bindingVersion --tool local --grant-file $grant --request-id ([guid]::NewGuid())
+$requestId = [guid]::NewGuid()
+specmill-cli test run --change $change --grant-file $grant --request-id $requestId --baseline $baseline --json -- node node_modules/vitest/vitest.mjs run --retry=0 --reporter=json '--outputFile={report}'
+```
+
+- `--workspace` 与 `--baseline` 可以省略，默认使用当前写会话绑定的工作区和当前冻结基线。提供这两项可防止误用另一工作区或新基线。缺少基线、授权过期、没有可关联测试或工作区未提交干净时不启动测试。
+- 测试程序只由终端上的显式命令启动。服务和 Web 不接受待运行命令。测试会以当前用户身份运行，可读写本机文件，使用前请核对项目脚本和依赖。SpecMill 不会为测试提交或还原工作区。把测试产物输出到仓库外或项目已忽略的目录。
+- 每次生成一个新的临时报告路径。参数里的 `{report}` 会替换为这个路径，测试也可从 `SPECMILL_REPORT` 读取。Playwright 用 `-- node node_modules/@playwright/test/cli.js test --reporter=json`，CLI 设置 `PLAYWRIGHT_JSON_OUTPUT_FILE`。JUnit XML 需在分隔符前加 `--python $python`，例如配合 `--test-map $map -- $python -I -B $runner '{report}' test_example`。可与 `--test-source` 及 `--typescript` 一起核对断言。
+- CLI 核对运行前后同一写会话、干净工作区、完整 HEAD 和基线。命令超时（默认 10 分钟，`--timeout-ms` 最多 3600000）、执行中断、缺少报告或运行后提交变化时不写入通过证据。服务保存命令参数数组的 SHA-256、程序类别、平台、CLI 的 Node 版本、耗时、报告摘要和两次观察。原命令和进程日志不随采集保存。临时报告在采集后删除，如需保留原件请用 `evidence check` 导入自有报告。
+- 退出 0 表示测试和采集成功，仍需查看缺测、跳过及验收缺口。测试或套件失败且已采集返回 1。其他错误按参数、版本冲突、授权、报告和服务分别返回 2 至 6。结果不明时用 `specmill-cli receipt show --request-id $requestId` 查执行回执。已有启动记录的编号不会再次执行，明确重跑时换新编号。未传请求编号时 CLI 自动生成，失败输出含 `testRequestId`。
+- 运行前后的观察不能排除中途修改又还原、忽略文件、缓存或自制报告。始终需要人工判断命令、环境与断言是否合适。
 
 ### 给已有测试生成映射建议
 
@@ -134,7 +253,7 @@ Vitest JSON 使用 `--typescript $ts --test-source tests/excerpt.test.ts` 替代
 
 仅在测试时工作区干净且报告对应所声明的提交时使用。`--test-source` 可重复，最多 16 个 Git 普通文件，每个不超过 1 MiB，使用 UTF-8。每个指定文件须能匹配报告中的关联用例。CLI 读取提交中的文件并静态解析，不运行测试源码。新增记录仅含源码文件名、SHA-256、字段结果和可定位行号。没有源码参数时仍可采集。
 
-打开审阅中的变更，先看“验收下一步”。未处置的失败需要单独处理，补测通过后仍需亲自确认。字段提醒独立显示，对应 `summary.assertions`，只看当前基线和目标上最近一条合格通过证据。`missing` 表示未找到直接断言，行号指向用例入口。`unknown` 有 `issue` 时按上表提示，无 `issue` 时表示写法或定位不确定。`unchecked` 表示当前没有可用的检查。`direct` 给出直接断言的行号，请核对比较对象和预期值是否符合规格。同名字段、辅助函数和运行分支都可能影响判断。提示不证明实际执行、业务语义或报告来源，不会改变验收门禁或替用户做决定。
+打开审阅中的变更，先看“验收下一步”。未处置的失败需要单独处理，补测通过后仍需亲自确认。概览和 `summary.assertions` 查看当前周期、基线和目标上最近登记的合格通过证据。条件明细、确认预览和已确认决定按所选或实际引用的证据显示字段核对，见 `criteria[].evidence[].assertions`。旧基线的字段声明可能不同，显示为未检查。`missing` 表示未找到直接断言，行号指向用例入口。`unknown` 有 `issue` 时按上表提示，无 `issue` 时表示写法或定位不确定。`unchecked` 表示当前没有可用的检查。`direct` 给出直接断言的行号，请核对比较对象和预期值是否符合规格。同名字段、辅助函数和运行分支都可能影响判断。提示不证明实际执行、业务语义或报告来源，不会改变验收门禁或替用户做决定。
 
 ### Python 与 JUnit XML
 
@@ -189,6 +308,44 @@ specmill-cli evidence impact --change $change --workspace $workspace --base $bas
 - 有冻结版就按冻结条件分析，否则用已保存的草案。任一关联测试受影响时，建议重跑同一条件的全部测试。冻结规格文件发生变化时复核所有条件。未归属文件单列，请手工核对间接依赖。未匹配到条件也不能据此跳过 CI。
 - 加 `--json` 可读取 `affected`、`rerunKeys`、`unmapped` 和文件明细。默认仅输出到终端。加 `--grant-file $grant` 才发布到变更卡的“影响范围”。刷新时核对变更版本、绑定和 HEAD。预览只在本机服务内存里保留，重启或淘汰后需重新生成。
 
+#### 一次审查改动、字段缺口和变异结果
+
+在 `evidence impact` 的 `--test-map` 后加 `--python $python` 或 `--typescript $typescript` 即可建议源码关联。请指定可信的 Python 解释器或 TypeScript 编译器模块的绝对路径。CLI 从目标提交读取源码做静态分析，列出候选文件、对应条件、用例行号和调用或引用的符号。无需先手写 `--impact-map`。
+
+- Python 支持仓库根或 `src/` 下能唯一定位的模块。Vitest 使用唯一文件名、静态用例标题和相对导入的直接调用。提供报告时还会核对完整用例 ID 和所属测试组，避免把同名用例关联到错误实现。准备样本的代码也可能被列入，动态调用和间接依赖仍需人工核对。
+- 查看每条建议的 `functionImpact`。CLI 将 Git 改动行与函数定义区间比对，`hit` 显示目标版本或起始版本的命中行，纯删除可定位到旧版。`miss` 表示改动在该函数之外，仍可能影响调用结果。`unknown` 表示定位有歧义、超限或缺少可比较的定义。每组标识和文件保留一条建议，优先显示命中的函数。这些结果无法证明测试实际经过该行。
+- `suggestions` 和额外候选测试 `candidateKeys` 只供核对，不改变 `affected`、`rerunKeys` 或 `unmapped`。Web 默认不勾选任何关联。下载所选项后，可作为新的 `--impact-map` 使用。有旧映射时请按标识合并路径，下载文件只含所选项。
+- 源码建议仅解析有对应语言的实现文件改动、且仍需补充关联的测试，最多分析 16 个测试文件，每个 1 MiB，Git 文件树清单上限 4 MiB，最多 256 条建议。函数定位最多检查 16 个实现文件，每个版本的文件上限 1 MiB。字段比对最多 1,000 项。
+
+要同时检查断言，加入报告和测试时记录的 `$commit`、`$clean`、`$exitCode`。测试时须为干净工作区，报告对应的提交须等于当前 HEAD。下面的示例将计划另存到仓库外的新文件，省略 `--mutation-plan` 时仍可在 Web 查看和下载。
+
+```powershell
+$plan = Join-Path ([IO.Path]::GetTempPath()) ("plan-" + [guid]::NewGuid() + ".json")
+$reviewArgs = @("evidence", "impact", "--change", $change, "--workspace", $workspace,
+  "--base", $base, "--test-map", "./test-map.json", "--python", $python,
+  "--report", $report, "--claimed-commit", $commit,
+  "--claimed-clean", $clean, "--exit-status", $exitCode, "--grant-file", $grant)
+specmill-cli @reviewArgs --mutation-plan $plan
+```
+
+仅 `evidence impact` 在同时提供 `--test-map` 和 `--report` 时支持省略 `--test-source`。CLI 只为当前条件、映射、报告都匹配的用例从目标提交定位测试文件，在 `inferredTestSources` 中列出所用路径。文件重名、路径冲突或无法定位时请显式指定 `--test-source`。显式指定后不会自动追加文件。用例标题已带标识且只需字段比对时，可以提供 `--test-source` 并省略 `--test-map`。
+
+在变更卡展开“影响范围 · 字段与变异审查”。`fields` 同时列出 `[assert:]` 已声明的字段和条件原文中尚未确认的候选。没有字段描述的短条件可能没有任何建议。未通过、跳过或缺少对应源码的用例会标明未比对。审查范围覆盖本次条件中的字段，包含文件尚未归属的条件。Vitest 报告使用 `--typescript` 替换 `--python`，去掉 `--mutation-plan`。
+
+Python unittest 用例有显式测试映射且整轮通过时，自动为需补测或待核对的字段推导同步类方法和返回路径。优先采用字段的实际读取位置。已读字段的路径不明确或断言信息不完整时，跳过该字段并提示人工指定。仅对确实缺测的字段推断路径。存在多个候选路径时，只有同一条件中其他字段能指向唯一位置才建议该路径。每次最多核对 16 个实现模块并规划 64 个变异。路径不明或超限的项见 `mutationPlan.skipped`。没有可生成项时不写文件。计划中的路径仍可能不命中数据。
+
+**先打开计划核对完整提交、用例、目标方法和字段。** 生成计划不会执行测试。仅在信任项目及测试、确认允许其副作用后，另行运行以下命令。`$commit` 必须是刚才审阅的完整提交号。确认值与计划或当前 HEAD 不符时，运行器会拒绝执行。
+
+```powershell
+$mutator = Join-Path (npm root -g) "specmill/python/specmill_mutate.py"
+$result = Join-Path ([IO.Path]::GetTempPath()) ("mutations-" + [guid]::NewGuid() + ".json")
+& $python -I -B $mutator --plan $plan --confirm-commit $commit --report $result
+if ($LASTEXITCODE) { throw "未生成变异报告" }
+specmill-cli @reviewArgs --mutations $result
+```
+
+每次发布替换整个预览，不拼接旧报告或草案编辑器的 `evidence compare` 结果。请保留原报告参数再导入变异结果。手写计划可能针对不同路径，应核对实际报告中的方法及路径。页面下载前会重新核对预览，已下载的文件不会跟随工作台自动更新。
+
 #### 可选的 Python unittest 字段变异
 
 想检查某个错误值能不能被现有断言发现时，先选择可信的测试和返回字典的同步类方法。下面的 `mutation-plan.json` 表示把 `profiles.Reader.recent` 返回的 `items` 列表中的 `rank` 逐项改值，观察 `test_recent` 是否发现。根字典使用空路径 `[]`。请按实际代码替换样例。
@@ -220,9 +377,13 @@ CLI 仅导入与 HEAD、当前条件和 `--test-map` 中完整用例名相符的
 
 ### 如何看缺口
 
-创建、编辑草案和冻结预览时可展开“规格自查”。它按中文关键词提示边界、异常和权限场景，并指出没有预期结果、未关联测试或同一测试被多条条件共用等情况。这些建议不会修改条件或新增门禁。已标注但语法无效的关联仍需修正。
+创建、编辑草案和冻结预览时可展开“规格自查”。CLI 运行 `specmill-cli spec check --change $change --json` 检查已保存的草案，加 `--draft-version $version` 可防止读到新版本，改用 `--baseline $baseline` 可核对当前冻结基线。两者互斥。提示包含对应条件号和可尝试的测试场景，按操作、限额和中文关键词识别缺口。只有标签、笼统的结果、重复正文、字段语法有误和多项共用测试都会提示。相同措辞下的相反授权或不同限额会列出关联的条件号，不推断同义词或换算单位。自查不修改规格，不增加验收门禁，语法无效的显式声明仍要修正。
 
-切换已确认的目标或基线后，Web 审阅页的“版本复验清单”和 `review show` 的 `rechecks` 按本周期同一条件核对合格的历史证据。可查看实际提交、目标提交、原基线与所需测试。待复验为 `required`，已有当前版本证据为 `current`，用户已明确确认复用为 `reused`。未采纳的 HEAD 变化不会切换目标。没有历史证据的条件请看缺口列表。当前版本有通过证据仍可能有未处理失败或缺少人工决定。
+重新预览规格时，内容完全一致且在新旧两版都唯一的条件会预填历史关联。请核对新建、保留、修改、移除及重新关联的条件和受影响的证据。证据数量变化后需重新预览。同周期保留同一条件 ID 时，即使重新冻结，未处置的失败仍会阻塞验收。移除条件仅保留历史，重新关联时再次核对。处置和豁免只对当时的基线和目标生效。
+
+切换已确认的目标或基线后，Web 审阅页的“版本复验清单”和 `review show` 的 `rechecks` 按同一条件核对合格的历史证据。可查看实际提交、目标提交、原基线、历史周期与所需测试。待复验为 `required`，已有当前版本证据为 `current`，用户已明确确认复用为 `reused`。未采纳的 HEAD 变化不会切换目标。没有历史证据的条件请看缺口列表。当前版本有通过证据仍可能有未处理失败或缺少人工决定。 重新打开后，即使提交和基线相同，也需说明复用上一周期证据的理由，不能把旧执行挂成本周期的新验证。
+
+补测须在失败登记后开始，针对当前基线和已确认的提交。CLI 本机运行以开始前的观察为准，外部报告和手工执行以登记时已知的失败为准。反复导入相同摘要的旧报告、换请求编号或重新引用旧执行都不会扩大其可处置的失败范围。新旧报告内容完全相同时，可用 `test run` 显式重新执行。旧记录若缺少可核对的顺序，仍保留历史，需要重新运行才能用作新的补测。
 
 采集按单份报告判断。缺测、跳过、报告整体失败或进程非零退出均不生成通过依据。命中的失败会单独登记，后续补测不会自动处置。测试时工作树不干净或提交无法核对时，通过记录仅作参考。工具负责如实报告执行环境，建议关闭重试，特别是 Vitest 的 JSON 不一定保留重试历史。报告摘要可用于核对文件，不能证明断言充分或执行环境可信。
 
@@ -261,7 +422,7 @@ $teamData = Join-Path $env:LOCALAPPDATA 'SpecMill-Team'
 npm start -- --team-agent "$teamAgent" --data-dir "$teamData" --port 43129
 ```
 
-也可以选择 **Pi Coding Agent**。安装 Pi CLI 后，先在当前机器确认 `pi auth check --model deepseek/deepseek-flash` 返回 `ready`。下面使用 npm 全局安装的 Pi 1.5.2 和 DeepSeek Flash，凭据由 Pi 从本机登录配置或服务进程的 `DEEPSEEK_API_KEY` 取得。[Pi CLI 文档](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md)
+也可以选择 **Pi Coding Agent**。安装 Pi CLI 后，先在当前机器确认 `pi auth check --model deepseek/deepseek-flash` 返回 `ready`。下面使用 npm 全局安装的 Pi 1.8.0 和 DeepSeek Flash，凭据由 Pi 从本机登录配置或服务进程的 `DEEPSEEK_API_KEY` 取得。[Pi CLI 文档](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md)
 
 ```powershell
 $piAgent = Join-Path (npm root -g) '@earendil-works/pi-coding-agent/dist/bundle/cli.js'
@@ -381,6 +542,7 @@ flowchart TD
 | `npm run verify:sdd` | 在临时仓库冻结规格、实跑测试、采集报告并核对验收缺口 |
 | `npm run test:e2e` | 浏览器流程；需安装 Playwright Chromium 或设置 `SPECMILL_TEST_CHROME` 指向本机 Chrome |
 | `npm run verify:package` | 在隔离目录验证打包、安装、启动、CLI 与最小续做流程 |
+| `npm run verify:package -- --browser --out-dir <空目录>` | 从同一份安装包运行完整浏览器测试，全部通过后才保留 tgz |
 
 <details>
 <summary>CLI 写授权、审阅预览和请求回执</summary>
@@ -411,9 +573,21 @@ CLI 生成审阅预览前，可先把 `review show --change <变更ID> --json` �
 <details>
 <summary>本地安装包</summary>
 
-`npm run build && npm pack` 生成 `specmill-<版本>.tgz`，内容仅含编译后的服务（dist-server）、静态页面（dist）、CLI（dist-cli）与 README；不含个人数据库、凭据、附件、测试产物或源码。`npm run verify:package` 输出实际安装的 tgz 的 SHA-256，在隔离目录完成打包内容检查、安装（先严格离线，失败后允许联网并记录结果）、从安装产物启动服务、登录/项目/会话/保存/交接最小闭环与静态页面验证。
+`npm run build && npm pack` 生成 `specmill-<版本>.tgz`，内容仅含编译后的服务（dist-server）、静态页面和前端依赖的许可文本（`dist/THIRD-PARTY-NOTICES.md`）、CLI（dist-cli）、Python 标准库脚本、package.json 与 README；不含个人数据库、凭据、附件、测试产物或源码。`npm run verify:package` 输出实际安装的 tgz 的 SHA-256，在隔离目录完成打包内容检查、安装（先严格离线，失败后允许联网并记录结果）、从安装产物启动服务、登录/项目/会话/保存/交接最小闭环与静态页面验证。需要保留验证过的原文件时执行 `npm run verify:package -- --out-dir <目录>`。只在成功后写入，不覆盖同名文件。设置 `SPECMILL_TEST_PYTHON` 为本机 Python 的绝对路径，可以一并检验安装包中的 Python 采集、字段核对和变异测试。
+
+在源码目录执行 `--browser` 检查前，请准备 Playwright Chromium 或把 `SPECMILL_TEST_CHROME` 指向已安装的 Chrome。该检查使用刚安装的服务、CLI 和静态页面，测试工具来自开发依赖。默认不调用模型。需要实际运行 Codex 和 Pi 时请参阅[真实执行器和交接复验](docs/04-首版使用与验证.md)，这会发送合成任务并消耗模型额度。
+
+从 Web 下载恢复包后，可在已构建的源码目录执行下面的独立检查。它会在临时工作台中恢复并重新绑定指定仓库，核对冻结提交、验收决定、失败处置、附件和交接内容。源码需另行准备。
+
+```powershell
+node scripts/verify-review-restore.mjs $archive $change $commit $repo
+```
+
+默认要求已经完成验收，且每项都有当前基线和目标上的直接通过证据。涉及历史复用或豁免时需要人工复核。对尚在审阅、目标已确认且没有阻塞失败的样本，可加 `--preflight` 检查验收预览。该模式不会确认任何决定。
 
 安装使用：在目标目录 `npm install <tgz>` 后，`npx specmill --data-dir <目录> --port <端口>` 启动服务（登录口令打印在终端），`npx specmill-cli <命令> --data-dir <目录> --server http://127.0.0.1:<端口>` 调用 CLI。启动前需 Node.js `>=24.22.3 <25` 与 Git；better-sqlite3 为原生模块，安装时可能需要网络下载预编译产物。停止服务直接结束进程（Ctrl+C）；重启后口令与浏览器会话失效、活跃写会话标记中断，数据目录与单实例锁约定与开发运行一致。恢复包仅含工作台记录与受管理附件，不含源码。
+
+</details>
 
 </details>
 

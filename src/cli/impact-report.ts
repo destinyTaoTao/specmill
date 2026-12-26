@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mutationReason, summarizeImpact, validMutations, type ImpactSnapshot } from '../shared/impact.js';
+import { functionImpactLabel, mutationReason, summarizeImpact, validMutations, type ImpactSnapshot } from '../shared/impact.js';
 import { linkedTests } from '../shared/test-links.js';
 import { bindings } from './test-mapping.js';
-import { analyzeImpact } from './impact.js';
+import { analyzeImpact, type ImpactParsers } from './impact.js';
+import { coverageLabels } from '../shared/impact-review.js';
+import { renderTestSuggestion } from '../shared/test-advice.js';
 
 export function impactBasis(change: Record<string, unknown>) {
   const { projectId, version, baselineId } = change;
@@ -35,11 +37,11 @@ export function attachMutations(impact: ImpactSnapshot, criteria: string[], byte
 }
 
 export function impactSnapshot(change: NonNullable<ReturnType<typeof impactBasis>>, changeId: string,
-  workspace: { id: string; version: number }, base: string, paths?: Buffer, tests?: Buffer): ImpactSnapshot {
+  workspace: { id: string; version: number }, base: string, paths?: Buffer, tests?: Buffer, parsers?: ImpactParsers): ImpactSnapshot {
   const { version, baselineId, criteria, spec } = change;
   return {
     changeId, version, baselineId, workspaceId: workspace.id, bindingVersion: workspace.version,
-    ...analyzeImpact(base, criteria, paths, tests, spec),
+    ...analyzeImpact(base, criteria, paths, tests, spec, parsers),
     ...(paths && { impactMapSha256: hash(paths) }), ...(tests && { mappingSha256: hash(tests) }),
   };
 }
@@ -55,9 +57,24 @@ export function renderImpact(impact: ImpactSnapshot, summary: ReturnType<typeof 
     ...affected.map(row => `条件 ${row.index} · ${row.keys.join('、') || '人工复核'} · ${row.paths.join('、')}`),
     `建议重跑 · ${rerunKeys.join('、') || '没有匹配到测试，请人工核对'}`,
     ...unmapped.map(path => '未归属 · ' + path),
+    ...(summary.candidateKeys ? ['另有候选测试，请核对关联 · ' + summary.candidateKeys.join('、')] : []),
+    ...(impact.suggestions ?? []).map(item => [
+      '候选关联，待确认', '条件 ' + summary.suggested?.filter(row => row.keys.includes(item.key)).map(row => row.index).join('、'),
+      item.key, item.path, item.testPath + ':' + item.line, (item.reason === 'call' ? '调用 ' : '引用 ') + item.symbol,
+      functionImpactLabel(item.functionImpact),
+    ].join(' · ')),
+    ...(summary.fields && !summary.fields.length ? ['条件中没有可比对的字段，请核对单个测试标识和字段描述。'] : []),
+    ...(summary.fields ?? []).map(item => [
+      '条件 ' + item.index, item.key, item.field, item.declared ? '已声明' : '候选', coverageLabels[item.status],
+      item.reason, ...(item.file ? [item.file + (item.line ? ':' + item.line : '')] : []),
+    ].join(' · ') + renderTestSuggestion(item.suggestion)),
+    ...(impact.mutationPlan?.plan ?? []).map(row => [
+      '变异计划，待确认', row.key, row.test, row.target, row.path.join('.') || '根', row.fields.join('、'),
+    ].join(' · ')),
+    ...(impact.mutationPlan?.skipped ?? []).map(item => ['未生成计划', item.key, item.field, item.reason].join(' · ')),
     ...impact.files.filter(file => file.previousPath).map(file => `重命名 · ${file.previousPath} → ${file.path}`),
     mutations.length ? `变异测试 · ${mutations.length - missed - unknown} 项已检出，${missed} 项改值后测试仍通过，${unknown} 项无法判断。` : '未提供变异报告。',
     ...mutations.map(m => [m.key, m.field, mutationReason(m.reason), m.target, ...m.path].join(' · ')),
-    '仅按提交和文件映射推断，不含未提交修改。请核对间接依赖。结果不计入验收。',
+    '不含未提交修改。请核对间接依赖。未执行测试，结果不计入验收。',
   ].join('\n');
 }

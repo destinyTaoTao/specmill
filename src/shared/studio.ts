@@ -1,0 +1,96 @@
+export const steps = {
+  clarify: '需求澄清', develop: '开发', test: '测试', review: '评审', accept: '待交付', done: '已完成',
+} as const;
+export type Stage = keyof typeof steps;
+export const stages = Object.keys(steps) as Stage[];
+export type Priority = 'urgent' | 'high' | 'normal' | 'low';
+export const priorities: Record<Priority, string> = { urgent: '紧急', high: '高', normal: '普通', low: '低' };
+export type Engine = 'codex' | 'pi';
+export type Worker = Engine | 'manual';
+export const workerNames: Record<Worker, string> = { codex: 'Codex', pi: 'Pi', manual: '手动接手' };
+export type Project = {
+  id: string; name: string; repo: string; createdAt: string; version: number; example?: boolean;
+};
+export type Question = { prompt: string; answer: string };
+export type Requirement = { goal: string; scope: string; criteria: string[]; questions: Question[] };
+export type Revision = Requirement & { revision: number; title: string; reason: string; at: string };
+export type TaskPlan = { title: string; worker: Worker; files: string[]; context?: string[]; instructions: string };
+export type DevelopmentTask = TaskPlan & {
+  status: 'waiting' | 'running' | 'manual' | 'done' | 'error';
+  directory?: string; commit?: string; summary?: string; error?: string;
+};
+export type TestResult = { target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual' };
+export type Reviewer = { worker: Worker; role: string };
+export type Opinion = Reviewer & { summary: string; findings: string[] };
+export type Vote = Reviewer & { reasoning: string; fix: string[] };
+export type Review = {
+  target: string; panel: Reviewer[]; opinions: (Opinion | null)[]; votes: (Vote | null)[][];
+  state: 'collecting' | 'discussing' | 'disputed' | 'changes' | 'approved'; guidance: string[];
+};
+export type Round = {
+  number: number; parent: string; reason: string; tasks: DevelopmentTask[];
+  revision?: number; deliveredAt?: string; appliedAt?: string;
+  target?: string; directory?: string; files?: string[]; tests: TestResult[]; review?: Review;
+};
+export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {
+  inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; estimatedUsd?: number;
+} };
+export type Activity = { run?: AgentRun; version: number; stage: Stage; at: string; title: string; detail: string; actor: string };
+export type TicketLink = { id: string; number: number; title: string };
+export type JobKind = 'refine' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
+export type Ticket = Requirement & {
+  previous?: TicketLink & { target: string; revision: number }; followUps?: TicketLink[];
+  suggestions?: TaskPlan[];
+  revisions: Revision[]; originalTitle: string; changeReason?: string;
+  id: string; projectId: string; number: number; title: string; brief: string; priority: Priority;
+  stage: Stage; version: number; createdAt: string; updatedAt: string;
+  revision: number; base: string; rounds: Round[]; events: Activity[];
+  job?: { id: string; kind: JobKind; startedAt: string };
+  error?: string; errorCode?: string; applied?: boolean; archived?: boolean;
+};
+export type DocumentMap = Record<string, string>;
+export type TicketView = Ticket & { folder: string; documents: DocumentMap; documentError?: string };
+export type TicketSummary = Pick<Ticket, 'id' | 'projectId' | 'number' | 'title' | 'priority' | 'stage' | 'version' |
+  'updatedAt' | 'job' | 'error' | 'archived'> & {
+    next: string; workers: Worker[]; progress: string; last: string; planned?: boolean; criteriaCount: number;
+  };
+export type AgentStatus = { codex: boolean; pi: boolean; model?: string };
+export type Board = { projects: Project[]; issues: TicketSummary[]; agents: AgentStatus };
+export const ticketKey = (n: number) => 'S-' + String(n).padStart(3, '0');
+export const jobNames: Record<JobKind, string> = {
+  refine: '正在梳理需求', plan: '正在拆分任务', develop: '正在开发', collect: '正在收集改动', integrate: '正在合并改动', test: '正在运行测试',
+  review: '正在独立评审', discuss: '正在核对彼此意见', refresh: '正在新建验证目录', apply: '正在应用改动',
+};
+export function nextStep(ticket: Ticket) {
+  if (ticket.archived) return '已归档';
+  if (ticket.job) return jobNames[ticket.job.kind];
+  if (ticket.error) return '需要处理';
+  const round = ticket.rounds.at(-1);
+  switch (ticket.stage) {
+    case 'clarify': {
+      const n = ticket.questions.filter(q => !q.answer).length;
+      return n ? '回答 ' + n + ' 个问题' : ticket.criteria.length ? '确认需求' : '写清验收标准';
+    }
+    case 'develop':
+      if (round?.tasks.some(t => t.status === 'manual')) return '接手开发';
+      if (round?.tasks.some(t => t.status === 'error')) return '处理任务失败';
+      if (round?.tasks.length && round.tasks.every(t => t.status === 'done')) return '合并改动';
+      return ticket.suggestions?.length ? '核对开发分工' : round?.reason ? '处理返修' : '分配开发任务';
+    case 'test': return round?.tests.at(-1)?.passed === false ? '处理测试失败' : '运行测试';
+    case 'review': return round?.review?.state === 'disputed' ? '解决评审分歧' :
+      round?.review?.state === 'discussing' ? '核对评审意见' : round?.review ? '收集评审意见' : '发起并行评审';
+    case 'accept': return '确认交付';
+    case 'done': return ticket.applied ? '已应用到本地' : '查看交付成果';
+  }
+}
+export function findings(panel: Review) {
+  return panel.opinions.flatMap((opinion, index) => opinion?.findings.map((text, i) => ({
+    id: String.fromCharCode(65 + index) + (i + 1), text, role: opinion.role,
+  })) ?? []);
+}
+export function needsResponse(review: Review, index: number) {
+  if (!review.panel[index]) return false;
+  if (review.state === 'collecting') return !review.opinions[index];
+  if (review.state === 'discussing') return !review.votes.at(-1)?.[index];
+  return false;
+}

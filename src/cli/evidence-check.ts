@@ -80,7 +80,7 @@ export function summarizeCheck(run: Run, outcomes: unknown[], review: Record<str
     if (evidence.some(item => typeof item.executionId !== 'string')) invalid();
     if (baselineMatches && targetStatus === 'matched' && run.claimedClean && run.result === 'passed' &&
         reported.get(key) === 'passed' && evidence.some(item => item.executionId === run.executionId &&
-          item.formal === true && item.healthy === true && item.matchesBaseline === true && item.matchesTarget === true &&
+          item.formal === true && item.healthy === true && item.matchesCycle !== false && item.matchesBaseline === true && item.matchesTarget === true &&
           item.actualCommit === targetCommit && item.baselineId === baselineId)) currentPasses++;
   }
   if (baselineMatches && [...reported.keys()].some(key => !criteria.has(key))) invalid();

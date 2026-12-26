@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -31,8 +31,8 @@ async function prepareSample() {
     .split('\0').filter(path => /^src\/[\w/-]+\.(tsx?|css)$/.test(path));
   const files = [...sources, '.gitignore', 'package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
     'tsconfig.json', 'tsconfig.server.json', 'tsconfig.cli.json', 'vitest.config.ts', 'playwright.config.ts',
-    'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
-    'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/impact.spec.ts', 'tests/e2e/cleanup.ts', spec];
+    'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts', 'tests/integration/spec-quality.test.ts',
+    'tests/e2e/review.spec.ts', 'tests/e2e/retest.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/impact.spec.ts', 'tests/e2e/cleanup.ts', spec];
   for (const path of files) {
     const file = join(source, path);
     assert.equal(relative(source, await realpath(file)), relative(source, file), '样本不跟随外部链接');
@@ -58,16 +58,46 @@ async function availablePort() {
   return port;
 }
 
+// The tests exercise the temporary source revision. Only let a matching installed
+// service, CLI and web client collect and review that revision's evidence.
+async function verifyRuntime(bundle) {
+  async function files(base) {
+    const entries = await readdir(base, { recursive: true, withFileTypes: true });
+    return entries.filter(file => !file.isDirectory()).map(file => {
+      assert.ok(file.isFile(), 'SDD 复验只允许普通文件');
+      return relative(base, join(file.parentPath, file.name));
+    }).sort();
+  }
+  for (const dir of ['dist', 'dist-server', 'dist-cli']) {
+    const paths = await files(join(repo, dir));
+    assert.deepEqual(await files(join(bundle, dir)), paths, 'SDD 复验文件列表不匹配 ' + dir);
+    for (const file of paths) {
+      const expected = await readFile(join(repo, dir, file));
+      assert.ok(expected.equals(await readFile(join(bundle, dir, file))), 'SDD 复验文件内容不匹配 ' + join(dir, file));
+    }
+  }
+}
+
 let app;
 try {
+  const bundle = process.env.SPECMILL_TEST_PACKAGE_DIR ? await realpath(process.env.SPECMILL_TEST_PACKAGE_DIR) : repo;
+  if (bundle !== repo) {
+    const info = JSON.parse(await readFile(join(bundle, 'package.json'), 'utf8'));
+    const expected = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'));
+    assert.ok(info.name === expected.name && info.version === expected.version, 'SDD 复验安装包名称或版本不匹配');
+  }
   const head = await prepareSample();
-  const { buildApp } = await import(pathToFileURL(join(repo, 'dist-server/server/app.js')));
-  const { encodeSecret } = await import(pathToFileURL(join(repo, 'dist-server/shared/credentials.js')));
+  if (bundle !== repo) {
+    await verifyRuntime(bundle);
+    console.log('已核对安装包和临时源码构建的文件列表与内容，使用已安装的服务、CLI 和 Web。');
+  }
+  const { buildApp } = await import(pathToFileURL(join(bundle, 'dist-server/server/app.js')));
+  const { encodeSecret } = await import(pathToFileURL(join(bundle, 'dist-server/shared/credentials.js')));
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
   const ownerToken = randomBytes(32).toString('hex');
   const agentToken = randomBytes(32).toString('hex');
-  app = await buildApp({ dataDir, port, ownerToken, agentToken, webDir: join(repo, 'dist') });
+  app = await buildApp({ dataDir, port, ownerToken, agentToken, webDir: join(bundle, 'dist') });
   await app.listen({ host: '127.0.0.1', port });
   await writeFile(join(dataDir, 'cli-token'), await encodeSecret(JSON.stringify({ format: 'specmill-cli-1', port, token: agentToken })), { mode: 0o600 });
   const headers = { host: new URL(origin).host, origin, 'x-specmill-request': '1' };
@@ -83,7 +113,7 @@ try {
 
   const selection = await readFile(join(repo, spec), 'utf8');
   const criteria = selection.split(/\r?\n/).filter(line => line.startsWith('- [test:')).map(line => line.slice(2));
-  assert.equal(criteria.length, 13, '请核对 Web 验收规格的十三条冻结条件');
+  assert.equal(criteria.length, 20, '请核对 Web 验收规格的二十条冻结条件');
   const project = await api('projects', { name: 'SDD 验证样本' });
   const projectPath = 'projects/' + project.resourceId;
   const { resourceId: workspaceId } = await api(projectPath + '/workspaces', { expectedVersion: null, payload: { workspaceId: null, path: repo } });
@@ -94,41 +124,69 @@ try {
     selection, criterionLinks: criteria.map(() => null), previousSourceItemId: null,
   } });
   async function cli(...args) {
-    const { stdout } = await run(process.execPath, ['dist-cli/cli/main.js', ...args, '--change', change.resourceId,
-      '--request-id', randomUUID(), '--grant-file', join(root, 'grant'), '--server', origin, '--data-dir', dataDir, '--json'],
-    { cwd: repo, env, windowsHide: true });
+    const separator = args.indexOf('--');
+    const command = separator < 0 ? [] : args.splice(separator);
+    const grant = args[0] === 'spec' ? [] : ['--request-id', randomUUID(), '--grant-file', join(root, 'grant')];
+    const { stdout } = await run(process.execPath, [join(bundle, 'dist-cli/cli/main.js'), ...args, '--change', change.resourceId,
+      ...grant, '--server', origin, '--data-dir', dataDir, '--json', ...command],
+    { cwd: repo, env, windowsHide: true }).catch(error => {
+      if (args[0] === 'test' && error.code === 1 && error.stdout) return { stdout: error.stdout };
+      throw error;
+    });
     return JSON.parse(stdout);
   }
+  const checked = await cli('spec', 'check', '--baseline', baseline.resourceId);
+  assert.equal(checked.source, 'baseline');
+  assert.equal(checked.conditionCount, criteria.length);
+  assert.equal(checked.hints.some(item => ['invalid', 'empty', 'invalidAssertion'].includes(item.kind)), false);
   const writer = await cli('session', 'start', '--workspace', workspaceId, '--binding-version', '1', '--version', String(baseline.recordVersion), '--tool', 'SDD');
   function checkSample() {
     assert.equal(git('rev-parse', 'HEAD'), head, '测试提交已改变');
     assert.equal(git('status', '--porcelain'), '', '测试工作树存在改动');
   }
-  for (const [name, runner, ...args] of [
-    ['Vitest', 'vitest/vitest.mjs', 'run', 'tests/integration/review.test.ts', 'tests/integration/evidence.test.ts',
-      '-t', '\\[(review\\.(complete|stale|failure|recheck)|mapping\\.suggest|evidence\\.check|assertions\\.review|impact\\.diff)\\]', '--retry=0'],
-    ['Playwright', '@playwright/test/cli.js', 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts', 'tests/e2e/impact.spec.ts',
-      '-g', '\\[(review\\.partial|spec\\.draft|fields\\.suggest|fields\\.compare|impact\\.preview)\\]', '--retries=0'],
-  ]) {
-    const report = join(root, name + '.json');
-    console.log(`正在执行 ${name} 并采集报告`);
+  // Exercise both paths. Vitest runs under the explicit CLI wrapper, Playwright is a separately collected report.
+  for (const name of ['Vitest', 'Playwright']) {
+    console.log('正在执行 ' + name + ' 并采集报告');
     checkSample();
-    if (name === 'Vitest') args.push('--outputFile', report);
+    let result;
     let exitStatus = 0;
-    try {
-      await run(process.execPath, [join(modules, runner), ...args, '--reporter=json'], {
-        cwd: repo, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, windowsHide: true,
-      });
-    } catch (error) {
-      if (!Number.isInteger(error.code)) throw error;
-      exitStatus = error.code;
+    if (name === 'Vitest') {
+      result = await cli('test', 'run', '--workspace', workspaceId, '--baseline', baseline.resourceId,
+        '--test-source', 'tests/integration/evidence.test.ts', '--typescript', join(modules, 'typescript/lib/typescript.js'),
+        '--', process.execPath, join(modules, 'vitest/vitest.mjs'), 'run', 'tests/integration/review.test.ts',
+        'tests/integration/evidence.test.ts', 'tests/integration/spec-quality.test.ts', '--maxWorkers=2',
+        '-t', '\\[(review\\.(complete|stale|failure|recheck|rebaseline|cycle|retest|retest-restore|report-replay)|spec\\.(expected|paths|conflict)|test\\.run(-npm|-order|-failure|-invalid|-worktree)?|mapping\\.suggest|evidence\\.check|assertions\\.review|impact\\.(diff|review))\\]',
+        '--retry=0', '--reporter=json', '--outputFile={report}');
+    } else {
+      const report = join(root, name + '.json');
+      const args = [join(modules, '@playwright/test/cli.js'), 'test', 'tests/e2e/review.spec.ts', 'tests/e2e/project.spec.ts',
+        'tests/e2e/retest.spec.ts', 'tests/e2e/impact.spec.ts', '-g', '\\[(review\\.(partial|retest-ui)|spec\\.draft|fields\\.suggest|fields\\.compare|impact\\.preview)\\]',
+        '--retries=0', '--reporter=json'];
+      try {
+        await run(process.execPath, args, { cwd: repo, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, windowsHide: true });
+      } catch (error) {
+        if (!Number.isInteger(error.code)) throw error;
+        exitStatus = error.code;
+      }
+      checkSample();
+      result = await cli('evidence', 'check', '--workspace', workspaceId, '--baseline', baseline.resourceId, '--report', report,
+        '--claimed-commit', head, '--claimed-clean', 'true', '--exit-status', String(exitStatus));
     }
-    checkSample();
-    const { summary } = await cli('evidence', 'check', '--workspace', workspaceId, '--baseline', baseline.resourceId, '--report', report,
-      ...(name === 'Vitest' ? ['--test-source', 'tests/integration/evidence.test.ts', '--typescript', join(modules, 'typescript/lib/typescript.js')] : []),
-      '--claimed-commit', head, '--claimed-clean', 'true', '--exit-status', String(exitStatus));
-    assert.equal(exitStatus, 0, `${name} 验证失败，请单独运行审阅测试查看原因`);
-    assert.equal(summary.counts.passed, name === 'Vitest' ? 8 : 5);
+    const { summary } = result;
+    const failed = result.collection.outcomes.flatMap(outcome => outcome.tests
+      .filter(test => test.result === 'failed').map(test => test.file + ' [' + test.key + ']'));
+    assert.equal(summary.result, 'passed', name + ' 验证失败。请复跑 ' + (failed.join('、') || '对应套件并检查退出码与报告'));
+    assert.equal(exitStatus, 0, name + ' 退出码异常');
+    const executions = (await api(path + '/executions')).executions;
+    const runRecord = executions.find(row => row.id === result.resourceId);
+    assert.equal(runRecord.claimedCommit, head);
+    assert.equal(runRecord.claimedClean, true);
+    assert.equal(runRecord.exitStatus, '0');
+    if (name === 'Vitest') {
+      assert.equal(runRecord.uploadContext.capture.beforeHead, head);
+      assert.equal(runRecord.uploadContext.capture.reportSha256, result.collection.sha256);
+    } else assert.equal(runRecord.uploadContext.capture, undefined);
+    assert.equal(summary.counts.passed, name === 'Vitest' ? 14 : 6);
     assert.deepEqual(summary.assertions.map(item => item.status), ['unchecked', 'unchecked']);
     assert.equal(summary.baselineMatches, true);
     assert.equal(summary.targetStatus, 'missing');
@@ -161,7 +219,7 @@ try {
   const browser = await chromium.launch({ executablePath: process.env.SPECMILL_TEST_CHROME || undefined });
   try {
     const page = await browser.newPage();
-    await page.goto(origin);
+    await page.goto(origin + '/?classic');
     await page.getByLabel('本次登录口令').fill(ownerToken);
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByRole('button', { name: '打开 SDD 验证样本' }).click();

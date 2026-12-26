@@ -19,7 +19,7 @@ const inventory = {
     } },
   },
 };
-const coverageSchema = {
+export const coverageSchema = {
   type: 'object', additionalProperties: false,
   required: ['changeId', 'version', 'workspaceId', 'bindingVersion', 'commit', 'framework', 'reportSha256', 'passed', 'tests'],
   properties: {
@@ -37,7 +37,7 @@ const coverageSchema = {
   },
 };
 
-function validTests(snapshot: CoverageSnapshot, criteria: string[]) {
+export function validTests(snapshot: CoverageSnapshot, criteria: string[]) {
   const available = new Set(criteria.flatMap(text => linkedTests(text) ?? []));
   const filename = snapshot.framework === 'junit' ? /^[A-Za-z_]\w*\.py$/ : /^.+\.[mc]?[jt]s$/u;
   return snapshot.tests.every(({ key, result, file, sha256, inventory }) => {

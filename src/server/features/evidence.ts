@@ -13,10 +13,11 @@ import { createWriterGuard, writerCommand, writerGrantMessage, type WriterGrant 
 import { evidenceNotes, matchReport, reportSchema, type Report } from './test-collection.js';
 import { registerFieldCoverage } from './field-coverage.js';
 import { registerImpact } from './impact.js';
+import { lastFailure, readTestStart, reportBoundary } from './test-runs.js';
 import { linkedTests } from '../../shared/test-links.js';
 
 type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
-type RunInput = { method: string; result: 'passed' | 'failed' | 'unknown'; exitStatus?: string; claimedCommit?: string; claimedClean?: boolean; notes?: string; report?: Report };
+type RunInput = { method: string; result: 'passed' | 'failed' | 'unknown'; exitStatus?: string; claimedCommit?: string; claimedClean?: boolean; notes?: string; report?: Report; capture?: { observationId: string; durationMs: number } };
 type EvidenceInput = { executionId: string; criterion: { kind: 'baseline'; baselineId: string; criterionId: string } | { kind: 'draft'; revisionId: string }; criterionIndex: number; result: 'passed' | 'failed'; actualCommit?: string; notes?: string; attachmentIds?: string[] };
 const COMMIT_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
@@ -194,6 +195,9 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
         method: { type: 'string', minLength: 1, maxLength: 2000 }, result: { type: 'string', enum: ['passed', 'failed', 'unknown'] },
         exitStatus: { type: 'string', maxLength: 200 }, claimedCommit: { type: 'string', maxLength: 64 }, claimedClean: { type: 'boolean' }, notes: { type: 'string', maxLength: 4000 },
         report: reportSchema,
+        capture: { type: 'object', required: ['observationId', 'durationMs'], additionalProperties: false, properties: {
+          observationId: { type: 'string', minLength: 1, maxLength: 128 }, durationMs: { type: 'integer', minimum: 0, maximum: 86400000 },
+        } },
       } },
     } } },
   }, async (request, reply) => {
@@ -226,8 +230,19 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
     if (change.phase !== 'Draft' && change.phase !== 'Working' && change.phase !== 'Reviewing') return reply.code(409).send({ code: 'INVALID_STATE', message: '当前变更状态不能记录执行。', requestId: request.id });
     const workspace = db.prepare('SELECT w.id, w.path, w.version, w.common_key AS commonKey FROM workspaces w JOIN project_repositories p ON p.project_id = w.project_id WHERE w.id = ? AND w.project_id = ? AND w.common_key = p.common_key').get(workspaceId, change.projectId) as { id: string; path: string; version: number; commonKey: string } | undefined;
     if (!workspace) return reply.code(404).send({ code: 'NOT_FOUND', message: '工作区不存在或不属于此项目的当前仓库。', requestId: request.id });
+    const start = payload.capture && report && payload.claimedCommit && payload.claimedClean && !isOwner(request)
+      ? readTestStart(db, payload.capture.observationId, request.body, changeId, change.cycle, workspaceId, workspace.version, requestId, report.baselineId, payload.claimedCommit)
+      : undefined;
+    if (payload.capture && !start) return reply.code(409).send({ code: 'INVALID_TEST_START', message: '无法核对测试前观察与会话、基线和提交的关联，未采集。', requestId: request.id });
+    // 手工记录按登记前的失败范围判断。CLI 发起的执行只覆盖测试开始前就已登记的失败。
+    const pendingAtStart = start ? start.priorFailureId : lastFailure(db, changeId, change.cycle);
     const upload = await freshObservation(workspace);
     const commitVerified = payload.claimedCommit === undefined ? null : (await containsCommits(workspace.path, workspace.commonKey, [payload.claimedCommit])) ? 1 : 0;
+    if (start && (!commitVerified || !upload.context?.stable || upload.context.dirty || upload.context.head !== start.metadata.beforeHead)) {
+      return reply.code(409).send({ code: 'TEST_WORKTREE_CHANGED', message: '测试后提交或工作区状态发生变化，或无法核对，未将报告写入验收证据。', requestId: request.id });
+    }
+    const capture = start && report && payload.capture
+      ? { ...start.metadata, durationMs: payload.capture.durationMs, reportSha256: report.sha256 } : undefined;
     const result = db.transaction((): Receipt | string => {
       const currentAuthorization = agentGrant(request, changeId, request.body, workspaceId);
       if (currentAuthorization) return currentAuthorization;
@@ -244,8 +259,11 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
       const executionId = randomUUID();
       const actor = isOwner(request) ? 'user' : 'agent';
       const clean = payload.claimedClean === undefined ? null : payload.claimedClean ? 1 : 0;
+      const priorReport = report && !start && pendingAtStart ? reportBoundary(db, changeId, change.cycle, report.sha256, pendingAtStart) : undefined;
+      const priorFailureId = priorReport ? priorReport.failureId ?? undefined : pendingAtStart;
+      const prefix = capture ? 'CLI 本机运行 · ' : priorFailureId !== pendingAtStart ? '相同报告已有更早记录，不能充当新的补测 · ' : '';
       db.prepare('INSERT INTO executions(id,change_id,project_id,cycle,record_version,actor,method,result,exit_status,claimed_commit,claimed_clean,notes,upload_workspace_id,upload_context_json,upload_limitation,commit_verified,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(executionId, changeId, current.projectId, current.cycle, current.version, actor, payload.method, payload.result, payload.exitStatus ?? '', payload.claimedCommit ?? null, clean, matched?.notes ?? payload.notes ?? '', workspace.id, upload.context ? JSON.stringify(upload.context) : null, upload.limitation, commitVerified, committedAt);
+        .run(executionId, changeId, current.projectId, current.cycle, current.version, actor, payload.method, payload.result, payload.exitStatus ?? '', payload.claimedCommit ?? null, clean, matched?.notes ?? payload.notes ?? '', workspace.id, upload.context ? JSON.stringify({ ...upload.context, priorFailureId, capture }) : null, upload.limitation, commitVerified, committedAt);
       if (report && baseline && matched?.collection) {
         const formal = qualifiesForFormalEvidence(clean, commitVerified, payload.claimedCommit ?? null, payload.claimedCommit);
         const insert = db.prepare(`INSERT INTO evidence_records(id,change_id,project_id,cycle,record_version,actor,execution_id,criterion_source,baseline_id,revision_id,criterion_id,criterion_index,result,actual_commit,notes,formal,created_at)
@@ -253,7 +271,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
         for (const outcome of matched.collection.outcomes) {
           if (outcome.result !== 'passed' && outcome.result !== 'failed') continue;
           insert.run(randomUUID(), changeId, current.projectId, current.cycle, current.version, actor, executionId, report.baselineId, baseline.revisionId,
-            outcome.criterionId, outcome.index, outcome.result, payload.claimedCommit, evidenceNotes(report, outcome), formal ? 1 : 0, committedAt);
+            outcome.criterionId, outcome.index, outcome.result, payload.claimedCommit, prefix + evidenceNotes(report, outcome), formal ? 1 : 0, committedAt);
         }
       }
       db.prepare('INSERT INTO execution_requests(request_id,fingerprint,execution_id,record_version,committed_at) VALUES (?,?,?,?,?)').run(requestId, fingerprint, executionId, current.version, committedAt);
@@ -332,8 +350,9 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
       const change = getChange(changeId);
       if (!change) return 'NOT_FOUND';
       if (change.phase !== 'Draft' && change.phase !== 'Working' && change.phase !== 'Reviewing') return 'INVALID_STATE';
-      const execution = db.prepare('SELECT id, claimed_commit AS claimedCommit, claimed_clean AS claimedClean, commit_verified AS commitVerified FROM executions WHERE id = ? AND change_id = ?').get(payload.executionId, changeId) as { claimedCommit: string | null; claimedClean: number | null; commitVerified: number | null } | undefined;
+      const execution = db.prepare('SELECT id, cycle, claimed_commit AS claimedCommit, claimed_clean AS claimedClean, commit_verified AS commitVerified FROM executions WHERE id = ? AND change_id = ?').get(payload.executionId, changeId) as { cycle: number; claimedCommit: string | null; claimedClean: number | null; commitVerified: number | null } | undefined;
       if (!execution) return 'EXECUTION_NOT_FOUND';
+      if (execution.cycle !== change.cycle) return 'EXECUTION_CYCLE_MISMATCH';
       let criteriaCount = 0;
       let revisionId = '';
       let baselineId: string | null = null;
@@ -375,6 +394,7 @@ export function registerEvidence(app: FastifyInstance, db: Database.Database, re
     if (typeof result === 'string') {
       if (result === 'FORBIDDEN' || result === 'SESSION_EXPIRED' || result === 'WORKSPACE_CHANGED') return reply.code(result === 'FORBIDDEN' ? 403 : 409).send({ code: result, message: grantError(result), requestId: request.id });
       if (result === 'EXECUTION_NOT_FOUND' || result === 'CRITERION_NOT_FOUND') return reply.code(404).send({ code: result, message: result === 'EXECUTION_NOT_FOUND' ? '引用的执行记录不存在。' : '条件来源不存在或不属于此变更。', requestId: request.id });
+      if (result === 'EXECUTION_CYCLE_MISMATCH') return reply.code(409).send({ code: result, message: '执行记录属于其他周期。请在本周期重新执行，或在审阅时说明复用历史证据的理由。', requestId: request.id });
       if (result === 'CRITERION_OUT_OF_RANGE') return reply.code(400).send({ code: result, message: '条件编号超出该来源的范围。', requestId: request.id });
       if (result === 'TEST_REPORT_REQUIRED') return reply.code(422).send({ code: result, message: '此条件已关联测试，请用 evidence collect 采集对应报告。', requestId: request.id });
       if (result === 'CRITERION_INDEX_MISMATCH') return reply.code(400).send({ code: result, message: '条件编号与指定的基线条件不一致。', requestId: request.id });

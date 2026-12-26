@@ -20,11 +20,14 @@ import { cleanInterruptedRestoreStaging } from './recovery/import.js';
 import { registerProjectOverviews } from './features/project-overviews.js';
 import { registerPilot, type PilotOptions } from './pilot/routes.js';
 import { registerTeam, type TeamOptions } from './team/routes.js';
+import { registerStudio } from './studio/routes.js';
+import type { StudioOptions } from './studio/agents.js';
+import { StudioError } from './studio/validation.js';
 import { assertRepositoryDataPath } from './team/repository.js';
 import { checkProjectCapacity, DEFAULT_RECORDS_LIMIT, ProjectCapacityExceeded } from './storage/project-capacity.js';
 import { requestIdUsedElsewhere } from './storage/request-ids.js';
 
-export type AppOptions = { dataDir: string; port: number; ownerToken: string; agentToken: string; webDir?: string; allowedOrigin?: string; maxProjectRecordsBytes?: number; pilot?: PilotOptions; team?: TeamOptions };
+export type AppOptions = { dataDir: string; port: number; ownerToken: string; agentToken: string; webDir?: string; allowedOrigin?: string; maxProjectRecordsBytes?: number; pilot?: PilotOptions; team?: TeamOptions; launchToken?: string; studio?: StudioOptions };
 export type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
 function equal(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b);
@@ -310,6 +313,14 @@ export async function buildApp(options: AppOptions) {
       done(null, body);
     });
     const sessions = new Set<string>();
+    const launchExpires = Date.now() + 60000;
+    let launchToken = options.launchToken;
+    // Browser cookies on 127.0.0.1 share a host across ports. Keep the default name for existing clients.
+    const cookiePrefix = options.port === 43127 ? 'specmill_session=' : `specmill_session_${options.port}=`;
+    const isOwner = (request: FastifyRequest) => {
+      const value = request.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(cookiePrefix));
+      return !!value && sessions.has(value.slice(cookiePrefix.length));
+    };
     const allowedHosts = new Set([`127.0.0.1:${options.port}`]);
     const origin = `http://127.0.0.1:${options.port}`;
     app.addHook('onRequest', async (request, reply) => {
@@ -321,13 +332,12 @@ export async function buildApp(options: AppOptions) {
       const route = request.routeOptions.url;
       if (!route?.startsWith('/api/')) return;
       const preview = route === coverageRoute || route === impactRoute;
-      if (preview) reply.header('Cache-Control', 'no-store');
+      if (preview || route.startsWith('/api/v1/studio')) reply.header('Cache-Control', 'no-store');
       if (request.method === 'POST' && route === '/api/v1/session') {
         if (!requestOrigin) return sendError(request, reply, 403, 'ORIGIN_REQUIRED', '登录请求缺少来源信息。');
         return;
       }
-      const cookie = request.headers.cookie?.split(';').map(x => x.trim()).find(x => x.startsWith('specmill_session='))?.slice('specmill_session='.length);
-      const owner = !!cookie && sessions.has(cookie);
+      const owner = isOwner(request);
       // Member routes validate their own named principal. Owner sessions and v0.1
       // tool credentials confer no membership, including on archive downloads.
       if (options.team && (route === '/api/v1/team/projects' || route.startsWith('/api/v1/team/projects/'))) {
@@ -349,14 +359,16 @@ export async function buildApp(options: AppOptions) {
       }
       if ((route.startsWith('/api/v1/pilot/') || route.startsWith('/api/v1/team/')) && !owner) return sendError(request, reply, 403, 'FORBIDDEN', '此操作需要本机管理员登录。');
       if (request.method !== 'GET') {
-        const agentRoute = request.method === 'POST' && (route === '/api/v1/changes/:changeId/writer-sessions' || route === '/api/v1/writer-sessions/:sessionId/release' || route === '/api/v1/changes/:changeId/checkpoints' || route === '/api/v1/workspaces/:workspaceId/observations' || route === '/api/v1/changes/:changeId/handoffs' || route === '/api/v1/changes/:changeId/executions' || route === '/api/v1/changes/:changeId/evidence' || route === '/api/v1/changes/:changeId/acceptance-targets' || route === '/api/v1/changes/:changeId/acceptance-proposals' || route === '/api/v1/projects/:projectId/attachments' || route === '/api/v1/projects/:projectId/exports' || route === '/api/v1/changes/:changeId/review/preview' || route === '/api/v1/changes/:changeId/review/failure-dispositions/preview');
+        const agentRoute = request.method === 'POST' && (route === '/api/v1/studio/issues/:id/notes' || route === '/api/v1/changes/:changeId/writer-sessions' || route === '/api/v1/writer-sessions/:sessionId/release' || route === '/api/v1/changes/:changeId/checkpoints' || route === '/api/v1/workspaces/:workspaceId/observations' || route === '/api/v1/changes/:changeId/handoffs' || route === '/api/v1/changes/:changeId/executions' || route === '/api/v1/changes/:changeId/evidence' || route === '/api/v1/changes/:changeId/acceptance-targets' || route === '/api/v1/changes/:changeId/acceptance-proposals' || route === '/api/v1/projects/:projectId/attachments' || route === '/api/v1/projects/:projectId/exports' || route === '/api/v1/changes/:changeId/review/preview' || route === '/api/v1/changes/:changeId/review/failure-dispositions/preview');
         if (owner ? !requestOrigin || request.headers['x-specmill-request'] !== '1' : !agent || !agentRoute) return sendError(request, reply, 403, 'FORBIDDEN', '没有执行此操作的权限。');
       }
     });
     app.post<{Body: {token: string}}>('/api/v1/session', { schema: { body: { type: 'object', required: ['token'], additionalProperties: false, properties: { token: { type: 'string', maxLength: 256 } } } } }, async (request, reply) => {
-      if (!equal(request.body.token, options.ownerToken)) return sendError(request, reply, 401, 'UNAUTHORIZED', '登录口令不正确。');
+      const launch = launchToken && Date.now() <= launchExpires && equal(request.body.token, launchToken);
+      if (!launch && !equal(request.body.token, options.ownerToken)) return sendError(request, reply, 401, 'UNAUTHORIZED', '登录口令不正确或快捷登录已过期。');
+      if (launch) launchToken = undefined;
       const id = randomBytes(32).toString('hex'); sessions.add(id);
-      return reply.header('Set-Cookie', `specmill_session=${id}; HttpOnly; SameSite=Strict; Path=/`).send({ ok: true });
+      return reply.header('Set-Cookie', `${cookiePrefix}${id}; HttpOnly; SameSite=Strict; Path=/`).send({ ok: true });
     });
     app.get('/api/v1/projects', async () => ({ projects: db!.prepare('SELECT id, name, created_at as createdAt FROM projects ORDER BY created_at, id').all() }));
     registerProjectOverviews(app, db);
@@ -380,10 +392,6 @@ export async function buildApp(options: AppOptions) {
       const receipt: Receipt = { requestId: request.body.requestId, resourceId: project.id, recordVersion: 1, committedAt: project.createdAt };
       return reply.code(201).send(receipt);
     });
-    const isOwner = (request: FastifyRequest) => {
-      const cookie = request.headers.cookie?.split(';').map(x => x.trim()).find(x => x.startsWith('specmill_session='))?.slice('specmill_session='.length);
-      return !!cookie && sessions.has(cookie);
-    };
     const authorizeWriter = registerWriterSessions(app, db, recordsLimit, isOwner);
     registerWorkspaces(app, db, recordsLimit, isOwner, authorizeWriter);
     registerChanges(app, db, recordsLimit);
@@ -394,6 +402,7 @@ export async function buildApp(options: AppOptions) {
     registerReview(app, db, recordsLimit, join(dir, 'attachments'), isOwner, authorizeWriter);
     registerRecovery(app, db, dir, recordsLimit, isOwner);
     app.setErrorHandler((error, request, reply) => {
+      if (error instanceof StudioError) return sendError(request, reply, error.status, error.code, error.message);
       if (error instanceof ProjectCapacityExceeded) return reply.code(413).send({ code: error.code, message: error.message, requestId: request.id, dimension: error.dimension, used: error.used, requestedIncrement: error.requestedIncrement, limit: error.limit });
       const errorStatus = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
       const status = typeof errorStatus === 'number' && errorStatus < 500 ? errorStatus : 503;
@@ -409,6 +418,7 @@ export async function buildApp(options: AppOptions) {
     app.setNotFoundHandler((request, reply) => sendError(request, reply, 404, 'NOT_FOUND', '请求的资源不存在。'));
     if (options.webDir) await app.register(fastifyStatic, { root: resolve(options.webDir), prefix: '/' });
     app.addHook('onClose', async () => { db!.close(); await unlock(); });
+    registerStudio(app, dir, options.port, options.studio);
     if (options.pilot) await registerPilot(app, dir, options.pilot);
     if (options.team) await registerTeam(app, dir, options.team);
     return app;

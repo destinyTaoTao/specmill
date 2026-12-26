@@ -1,0 +1,89 @@
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { TaskPlan } from '../../shared/studio.js';
+import { directory, regular } from './paths.js';
+import { field, list, object, requireThat, worker } from './validation.js';
+
+const devices = /^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const secret = /^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.ssh|\.aws|\.gnupg|\.kube|\.config|\.git.*|\.specmill|\.codex|\.pi|\.claude|id_(?:rsa|dsa|ecdsa|ed25519).*|credentials(?:\..*)?|secrets?(?:\..*)?|.*\.(?:key|p12|pfx|pem|jks|keystore))$/i;
+export function safePath(path: string) {
+  const parts = path.split('/');
+  return path.length <= 220 && parts.length <= 16 && parts.every(p => p.length > 0 && p.length <= 120 &&
+    /^[\p{L}\p{M}\p{N} _@.[\]()+-]+$/u.test(p) && p.trim() === p && !p.endsWith('.') && !secret.test(p) && !devices.test(p));
+}
+function paths(items: unknown, min: number) {
+  return list(items, '文件', 16, min).map(item => {
+    const path = field(item, '文件路径', 220).replaceAll('\\', '/');
+    requireThat(safePath(path), 'UNSAFE_PATH', '请用仓库相对路径。不能包含上级目录、敏感文件或特殊路径。', 400);
+    return path;
+  });
+}
+export function plans(value: unknown): TaskPlan[] {
+  const outputs: string[] = [];
+  return list(value, '并行任务', 4, 1).map(item => {
+    const data = object(item);
+    const files = paths(data.files, 1);
+    for (const path of files) {
+      const name = path.normalize('NFC').toLowerCase();
+      requireThat(!outputs.some(p => p === name || name.startsWith(p + '/') || p.startsWith(name + '/')),
+        'FILE_OVERLAP', '并行任务不能修改同一文件或重叠路径，请把它们分给同一个任务。', 400);
+      outputs.push(name);
+    }
+    return { title: field(data.title, '任务名', 160), instructions: field(data.instructions, '任务说明', 4000, false),
+      worker: worker(data.worker), files, context: paths(data.context ?? [], 0) };
+  });
+}
+export function checkedPath(root: string, name: string, create = false) {
+  requireThat(safePath(name), 'UNSAFE_PATH', '文件路径不安全。');
+  const parts = name.split('/');
+  let parent = root;
+  for (const part of parts.slice(0, -1)) {
+    if (!create && !lstatSync(join(parent, part), { throwIfNoEntry: false })) return join(root, name);
+    parent = directory(parent, part);
+  }
+  const file = join(root, name);
+  regular(file);
+  return file;
+}
+export function readSource(root: string, name: string) {
+  const file = checkedPath(root, name);
+  const stats = regular(file);
+  if (!stats) return null;
+  requireThat(stats.size <= 96 * 1024, 'FILE_SIZE', name + ' 太大。请选择更小的文件或用外部 Agent 接手。');
+  const bytes = readFileSync(file);
+  const content = bytes.toString('utf8');
+  requireThat(!content.includes('\0') && Buffer.from(content).equals(bytes), 'FILE_TYPE', name + ' 需要是 UTF-8 文本。');
+  return content;
+}
+export type Source = { path: string; content: string | null; writable: boolean };
+export function readSources(root: string, plan: TaskPlan) {
+  const sources = [...new Set([...plan.files, ...plan.context ?? []])].map(path =>
+    ({ path, content: readSource(root, path), writable: plan.files.includes(path) }));
+  requireThat(Buffer.byteLength(JSON.stringify(sources)) <= 128 * 1024, 'FILE_SIZE', '单个任务文件总量超过 128 KiB，请拆分或使用手动接手。');
+  return sources;
+}
+export function applyEdits(root: string, sources: Source[], value: unknown) {
+  const updates = new Map<string, string>();
+  for (const entry of list(value, '代码修改', 32, 1)) {
+    const edit = object(entry);
+    const file = sources.find(f => f.path === edit.path && f.writable);
+    requireThat(file, 'OUT_OF_SCOPE', 'Agent 试图修改分配范围外的文件，已阻止。');
+    let content = updates.get(file.path) ?? file.content ?? '';
+    if (typeof edit.content === 'string') {
+      requireThat(!updates.has(file.path), 'BAD_EDIT', '同一文件存在相互覆盖的修改。');
+      content = edit.content;
+    } else {
+      const { find, replace } = edit;
+      requireThat(typeof find === 'string' && find && typeof replace === 'string' &&
+        content.includes(find) && content.indexOf(find) === content.lastIndexOf(find),
+      'BAD_EDIT', 'Agent 给出的替换片段无法唯一定位，请补充说明后重试。');
+      content = content.replace(find, () => replace);
+    }
+    requireThat(!content.includes('\0') && Buffer.byteLength(content) <= 192 * 1024 &&
+      Buffer.from(content).toString() === content, 'BAD_EDIT', 'Agent 输出超过大小限制或含无效文本。');
+    updates.set(file.path, content);
+  }
+  for (const file of sources) requireThat(readSource(root, file.path) === file.content, 'CHANGED',
+    'Agent 处理期间文件已被修改，已停止写入。请检查目录后手动收集。');
+  for (const [name, body] of updates) writeFileSync(checkedPath(root, name, true), body, 'utf8');
+}

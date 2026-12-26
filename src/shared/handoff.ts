@@ -6,7 +6,7 @@ export type HandoffBasis = { kind: 'baseline'; baselineId: string; revisionId: s
 export type HandoffEvidence = {
   id: string; executionId: string; cycle: number; baselineId: string | null; revisionId: string;
   criterionId: string | null; criterionIndex: number; result: 'passed' | 'failed'; actualCommit: string | null;
-  formal: boolean; notes?: string;
+  formal: boolean; notes?: string; currentCriterionIndex?: number;
 };
 export type HandoffAcceptance = {
   target: { id: string; commitSha: string } | null;
@@ -43,8 +43,10 @@ function renderAcceptance(summary: HandoffAcceptance): string {
     ? `${summary.target.commitSha}（目标 ${summary.target.id}）`
     : summary.targetOrderUncertain ? '历史确认顺序不明，需重新确认目标' : '尚无已确认目标';
   const open = new Set(summary.openFailureIds);
-  const failures = summary.evidence.filter(item => open.has(item.id)).map(item =>
-    `- 条件 ${item.criterionIndex} · ${item.id}：${item.notes || '详见执行记录 ' + item.executionId}`);
+  const failures = summary.evidence.filter(item => open.has(item.id)).map(item => {
+    const index = item.currentCriterionIndex ? `${item.currentCriterionIndex}（原条件 ${item.criterionIndex}）` : item.criterionIndex;
+    return `- 条件 ${index} · ${item.id}：${item.notes || '详见执行记录 ' + item.executionId}`;
+  });
   const references = summary.evidence.map(item => {
     const source = item.baselineId ? `基线 ${item.baselineId}` : `草案 ${item.revisionId}`;
     return `- 条件 ${item.criterionIndex}（${source} · 周期 ${item.cycle}）· ${item.result === 'passed' ? '报告通过' : '报告失败'} · ${item.formal ? '正式证据' : '过程记录'} · 实测提交 ${item.actualCommit ?? '未知'} · 证据 ${item.id} · 执行 ${item.executionId}`;

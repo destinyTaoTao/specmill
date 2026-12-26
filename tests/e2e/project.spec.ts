@@ -8,13 +8,46 @@ import { promisify } from 'node:util';
 import { encodeSecret } from '../../src/shared/credentials.js';
 import { buildApp } from '../../src/server/app.js';
 
+test('two local workbenches keep separate logins in the same browser profile', async ({ page, context }) => {
+  const root = await mkdtemp(join(tmpdir(), 'specmill-two-ports-'));
+  const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
+  const other = await context.newPage();
+  try {
+    for (const [tab, port, name] of [[page, 43581, '原项目'], [other, 43582, '恢复项目']] as const) {
+      const app = await buildApp({ dataDir: join(root, String(port)), port, ownerToken: 'owner-' + port, agentToken: 'agent-' + port, webDir: resolve('dist') });
+      apps.push(app);
+      await app.listen({ host: '127.0.0.1', port });
+      await tab.goto('http://127.0.0.1:' + port + '/?classic');
+      await tab.getByLabel('本次登录口令').fill('owner-' + port);
+      await tab.getByRole('button', { name: '登录' }).click();
+      await tab.getByLabel('项目名称').fill(name);
+      await tab.getByRole('button', { name: '创建项目' }).click();
+      await expect(tab.getByRole('button', { name: '打开 ' + name })).toBeVisible();
+    }
+    for (const [tab, name, unrelated] of [[page, '原项目', '恢复项目'], [other, '恢复项目', '原项目']] as const) {
+      await tab.getByLabel('项目名称').fill(name + '二');
+      const saved = tab.waitForResponse(response => response.url().endsWith('/projects') && response.request().method() === 'POST');
+      await tab.getByRole('button', { name: '创建项目' }).click();
+      expect((await saved).status()).toBe(201);
+      await expect(tab.getByRole('button', { name: '打开 ' + name + '二' })).toBeVisible();
+      await expect(tab.getByRole('button', { name: '打开 ' + unrelated })).toHaveCount(0);
+      await tab.getByRole('button', { name: '打开 ' + name, exact: true }).click();
+      await expect(tab.getByLabel('工作目录', { exact: true })).toBeVisible();
+    }
+  } finally {
+    await other.close();
+    await Promise.all(apps.map(app => app.close()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('user logs in and sees a saved project after restart', async ({ page }, testInfo) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
   const options = { dataDir, port: 43219, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') };
   let app = await buildApp(options);
   try {
     await app.listen({ host: '127.0.0.1', port: options.port });
-    await page.goto('http://127.0.0.1:43219');
+    await page.goto('http://127.0.0.1:43219' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('浏览器测试项目');
@@ -66,7 +99,7 @@ test('user sees the reason for a rejected project and keeps the input', async ({
   const app = await buildApp({ dataDir, port: 43220, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43220 });
-    await page.goto('http://127.0.0.1:43220');
+    await page.goto('http://127.0.0.1:43220' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('   ');
@@ -84,7 +117,7 @@ test('a saved project is not presented as unsaved when the list refresh fails', 
   const app = await buildApp({ dataDir, port: 43221, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43221 });
-    await page.goto('http://127.0.0.1:43221');
+    await page.goto('http://127.0.0.1:43221' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -113,7 +146,7 @@ test('project input cannot change while a create request is in flight', async ({
   const pending = new Promise<void>(resolveRequest => { releaseRequest = resolveRequest; });
   try {
     await app.listen({ host: '127.0.0.1', port: 43224 });
-    await page.goto('http://127.0.0.1:43224');
+    await page.goto('http://127.0.0.1:43224' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -138,7 +171,7 @@ test('retry after a lost create response does not create a duplicate', async ({ 
   const app = await buildApp({ dataDir, port: 43222, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43222 });
-    await page.goto('http://127.0.0.1:43222');
+    await page.goto('http://127.0.0.1:43222' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -178,7 +211,7 @@ test('a delayed workspace list cannot hide a newly bound workspace', async ({ pa
   const ready = new Promise<void>(resolveReady => { captured = resolveReady; });
   try {
     await app.listen({ host: '127.0.0.1', port: 43241 });
-    await page.goto('http://127.0.0.1:43241');
+    await page.goto('http://127.0.0.1:43241' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('工作区并发');
@@ -217,7 +250,7 @@ test('user binds a Git workspace and observes uncommitted files', async ({ page 
   try {
     await app.listen({ host: '127.0.0.1', port: 43223 });
     expect((await fetch('http://127.0.0.1:43223/api/v1/project-overviews')).status).toBe(401);
-    await page.goto('http://127.0.0.1:43223');
+    await page.goto('http://127.0.0.1:43223' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('工作区浏览测试');
@@ -276,7 +309,7 @@ test('project list remains usable if its overview is unavailable', async ({ page
   try {
     await app.listen({ host: '127.0.0.1', port: 43243 });
     await page.route('**/api/v1/project-overviews', route => route.fulfill({ status: 503, body: 'unavailable' }));
-    await page.goto('http://127.0.0.1:43243');
+    await page.goto('http://127.0.0.1:43243' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('摘要不可用');
@@ -301,7 +334,7 @@ test('user confirms a moved repository when no commit can establish its identity
   const app = await buildApp({ dataDir, port: 43225, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43225 });
-    await page.goto('http://127.0.0.1:43225');
+    await page.goto('http://127.0.0.1:43225' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('移动仓库测试');
@@ -342,7 +375,7 @@ test('user creates, edits, cancels and reopens a change draft', async ({ page },
   const app = await buildApp({ dataDir, port: 43226, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43226 });
-    await page.goto('http://127.0.0.1:43226');
+    await page.goto('http://127.0.0.1:43226' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('草案页面测试');
@@ -396,7 +429,7 @@ test('change list distinguishes loading from an empty result', async ({ page }) 
   const gate = new Promise<void>(resolveGate => { release = resolveGate; });
   try {
     await app.listen({ host: '127.0.0.1', port: 43239 });
-    await page.goto('http://127.0.0.1:43239');
+    await page.goto('http://127.0.0.1:43239' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('加载状态');
@@ -425,7 +458,7 @@ test('a delayed initial change list cannot hide a newly created change', async (
   let first = true;
   try {
     await app.listen({ host: '127.0.0.1', port: 43240 });
-    await page.goto('http://127.0.0.1:43240');
+    await page.goto('http://127.0.0.1:43240' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('并发读取');
@@ -469,7 +502,7 @@ test('[spec.draft] user previews Markdown and freezes a baseline with advisory h
   const app = await buildApp({ dataDir, port: 43227, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43227 });
-    await page.goto('http://127.0.0.1:43227');
+    await page.goto('http://127.0.0.1:43227' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('冻结基线测试');
@@ -485,6 +518,10 @@ test('[spec.draft] user previews Markdown and freezes a baseline with advisory h
     await checks.locator('summary').click();
     await expect(checks).toContainText('测试标识无效');
     await expect(checks).toContainText('异常路径');
+    await input.fill('[test:save] [assert:id]\n[test:open] 打开后显示修改\n[test:export] 导出项目包\n[test:retry] 保存失败后可以重试');
+    await expect(checks).toContainText('条件 1 · 只有测试或断言标识');
+    await expect(checks).toContainText('条件 3 · 导出的异常路径');
+    await expect(checks).toContainText('模拟导出中断');
     await input.fill('[test:save] 可保存进度\n[test:retry] 保存失败后可以重试');
     await expect(checks).toHaveCount(0);
     await input.fill('可保存进度');
@@ -545,7 +582,7 @@ test('[fields.suggest] field suggestions stay local until the user chooses, save
     expect(spawnSync('git', ['-C', repoDir, 'init', '-q'], { windowsHide: true }).status).toBe(0);
     await writeFile(join(repoDir, 'spec.md'), '# 引文\n' + excerpt);
     await app.listen({ host: '127.0.0.1', port: 43227 });
-    await page.goto('http://127.0.0.1:43227');
+    await page.goto('http://127.0.0.1:43227' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('字段核对');
@@ -649,7 +686,7 @@ test('[fields.compare] compares a draft against tested sources without adopting 
     const head = await git('rev-parse', 'HEAD');
     await writeFile(join(dataDir, 'cli-token'), await encodeSecret(token));
     await app.listen({ host: '127.0.0.1', port });
-    await page.goto(origin);
+    await page.goto(origin + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('比对样本');
@@ -756,7 +793,7 @@ test('an older draft form cannot overwrite a refreshed version', async ({ page }
   const app = await buildApp({ dataDir, port: 43228, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43228 });
-    await page.goto('http://127.0.0.1:43228');
+    await page.goto('http://127.0.0.1:43228' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('并发草案');
@@ -777,6 +814,8 @@ test('an older draft form cannot overwrite a refreshed version', async ({ page }
     expect(response).toBe(200);
     await create.getByLabel('变更标题').fill('触发刷新');
     await create.getByRole('button', { name: '创建变更' }).click();
+    await expect(page.getByRole('heading', { name: '触发刷新' })).toBeVisible();
+    await page.getByRole('region', { name: '全部变更' }).getByRole('button', { name: /待编辑/ }).click();
     await expect(page.getByText(/草案 · 周期 1 · 版本 2/)).toBeVisible();
     await edit.getByRole('button', { name: '保存草案' }).click();
     await expect(page.getByRole('alert')).toContainText('变更已更新');

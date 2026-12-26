@@ -20,7 +20,7 @@ function git(...args: string[]) {
 }
 
 // Only explicit ordinary Git blobs. Paths from a report are used for identity checks, never as read instructions.
-function readSource(commit: string, path: string) {
+export function readSource(commit: string, path: string) {
   const entry = git('ls-tree', '-z', commit, '--', path).toString('utf8');
   const match = /^100(?:644|755) blob ([a-f0-9]{40}(?:[a-f0-9]{24})?)\t([^\0]+)\0$/.exec(entry);
   if (!match || match[2] !== path) throw new Error('Not a regular tracked file');

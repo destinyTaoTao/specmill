@@ -20,7 +20,7 @@ test('owner can replay a lost freeze receipt, return evidence, and archive the a
   });
   try {
     await app.listen({ host: '127.0.0.1', port });
-    await page.goto(`http://127.0.0.1:${port}`);
+    await page.goto(`http://127.0.0.1:${port}` + '/?classic');
     await login(page);
     const panel = page.getByRole('region', { name: '团队工作流试点' });
     await panel.getByRole('button', { name: '新建订单筛选试运行' }).click();
@@ -79,7 +79,7 @@ test('default workbench keeps the pilot hidden', async ({ page }) => {
   const app = await buildApp({ dataDir, port, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port });
-    await page.goto(`http://127.0.0.1:${port}`);
+    await page.goto(`http://127.0.0.1:${port}` + '/?classic');
     const listResponse = page.waitForResponse(response => response.url().endsWith('/api/v1/pilot/runs'));
     await login(page);
     expect((await listResponse).status()).toBe(404);

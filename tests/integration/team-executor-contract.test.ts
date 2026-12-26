@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { PILOT_SPEC, runSampleGit } from '../../src/server/pilot/sample.js';
@@ -17,7 +18,8 @@ for (const [executor, agentBin, model] of executors) {
   it.skipIf(!agentBin && process.env.SPECMILL_REQUIRE_REAL !== '1')(executor + ' satisfies the real executor contract', async () => {
     if (!agentBin) throw new Error('Both executor paths are required');
     // The real service must fork compiled Workers. Keep that build requirement out of the default suite.
-    const compiled = new URL('../../dist-server/server/', import.meta.url);
+    const pkg = process.env.SPECMILL_TEST_PACKAGE_DIR;
+    const compiled = pkg ? pathToFileURL(join(pkg, 'dist-server/server/')) : new URL('../../dist-server/server/', import.meta.url);
     const { buildApp } = await import(new URL('app.js', compiled).href) as typeof import('../../src/server/app.js');
     const { askAgent } = await import(new URL('workflow/executor.js', compiled).href) as typeof import('../../src/server/workflow/executor.js');
     const root = await mkdtemp(join(tmpdir(), 'specmill-executor-contract-'));

@@ -1,0 +1,201 @@
+import { useState } from 'react';
+import { workerNames, type DevelopmentTask, type TaskPlan, type Worker, type Review } from '../../shared/studio';
+import { type Catalog } from './api';
+import { BindRepo } from './board';
+import { Icon } from './icons';
+import { Avatar, Btn, Callout, CopyPath, Dialog, Loading, WorkerSelect, useData, useStudio } from './ui';
+import { ReviewResult } from './review';
+import { useDraft } from './drafts';
+
+function FileField({ files, set, paths, n, readOnly = false }: {
+  files: string[]; set: (files: string[]) => void; paths: string[]; n: number; readOnly?: boolean;
+}) {
+  const [value, type] = useState('');
+  const [show, focus] = useState(false);
+  const term = value.trim().replaceAll('\\', '/');
+  const suggestions = paths.filter(p => (!term || p.toLowerCase().includes(term.toLowerCase())) && !files.includes(p)).slice(0, 8);
+  const add = (text: string) => {
+    type(''); focus(false);
+    if (text && !files.includes(text)) set([...files, text]);
+  };
+  const title = readOnly ? '参考文件' : '要修改的文件';
+  return <div className="field file-input">
+    <label htmlFor={'files-' + n + readOnly}>{title}{readOnly && <span className="optional">只读</span>}</label>
+    {files.length > 0 && <div className="chips">{files.map(path => <span key={path} className="file-tag">
+      <Icon name="file" size={14}/>{path}<button type="button" aria-label={'移除 ' + path} onClick={() => set(files.filter(p => p !== path))}><Icon name="close" size={14}/></button>
+    </span>)}</div>}
+    <div className="combo">
+      <div className="suggest">
+        <input placeholder={readOnly ? '搜索项目文件' : '搜索文件，或输入新文件路径后按回车'} value={value} id={'files-' + n + readOnly}
+          autoComplete="off" aria-label={title + ' ' + (n + 1)} onChange={e => { type(e.target.value); focus(true); }}
+          onFocus={() => focus(true)} onBlur={() => focus(false)} onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Escape') focus(false);
+            if (e.key === 'Enter') { e.preventDefault(); add(term || suggestions[0] || ''); }
+          }}/>
+        {show && (suggestions.length > 0 || term) && <div className="suggestions">
+          {suggestions.map(p => <button type="button" key={p} onMouseDown={e => e.preventDefault()} onClick={() => add(p)}>
+            <Icon name="file" size={15}/>{p}</button>)}
+          {term && !paths.includes(term) && <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => add(term)}>
+            <Icon name="plus" size={15}/>{readOnly ? '添加' : '新建'} {term}</button>}
+        </div>}
+      </div>
+      <Btn type="button" icon="plus" aria-label="添加文件" disabled={!term} onClick={() => add(term)}/>
+    </div>
+  </div>;
+}
+
+function Plan() {
+  const { ticket, board, act, busy } = useStudio();
+  const { agents } = board;
+  const round = ticket.rounds.at(-1)!;
+  const files = useData<Catalog>('/issues/' + ticket.id + '/files');
+  function available(index: number): Worker {
+    return (index % 2 === 0 && agents.codex) || (agents.codex && !agents.pi) ? 'codex' : agents.pi ? 'pi' : 'manual';
+  }
+  const blank = (i: number): TaskPlan => ({ title: i ? '' : ticket.title, instructions: '', files: [], context: [], worker: available(i) });
+  function initial(): TaskPlan[] {
+    if (ticket.suggestions?.length) return ticket.suggestions.map((item, i) => ({
+      ...item, worker: item.worker === 'manual' || agents[item.worker] ? item.worker : available(i),
+    }));
+    return [blank(0)];
+  }
+  const draft = useDraft(ticket.id + ':plan:' + round.number, { tasks: initial() });
+  const items = draft.value.tasks;
+  const set = (tasks: TaskPlan[]) => draft.edit({ tasks });
+  const submit = async (kind: 'savePlan' | 'develop') => {
+    if (await act(kind, { tasks: items, base: round.parent || files.value?.base },
+      kind === 'savePlan' ? '分工已保存到开发文档' : undefined)) draft.reset();
+  };
+  const [planning, ask] = useState(false);
+  const [planner, agent] = useState<Worker>(available(0));
+  const locked = !!ticket.job || busy || draft.conflict;
+  const edit = (index: number, change: Partial<TaskPlan>) => set(items.map((item, n) => n === index ? { ...item, ...change } : item));
+  const ok = items.every(t => t.files.length && t.title.trim());
+  const manual = items.every(t => t.worker === 'manual');
+  const label = manual ? '创建工作目录' : items.length === 1 ? '开始开发' : '开始并行开发';
+  const paths = files.value?.paths ?? [];
+  return <div className="vertical plan">
+    <div><div className="row spread">
+      <h2>{round.reason ? '安排下一轮开发' : '分配开发任务'}</h2>
+      {(agents.codex || agents.pi) && <Btn icon="spark" small kind="soft" disabled={locked || !files.value} onClick={() => ask(true)}>帮我分工</Btn>}
+    </div>
+      <p>每个任务使用独立的 Git 工作目录。并行任务需要分开修改不同文件。</p></div>
+    {planning && <Dialog title="拆分开发任务" onClose={() => ask(false)}>
+      <div className="vertical">
+        <p>将需求、返修意见和最多 600 个项目文件名发给所选 Agent。生成的建议会替换下方分工，等你确认后才开始开发。</p>
+        <WorkerSelect name="负责分工的 Agent" manual={false} value={planner} set={agent}/>
+        <div className="buttons"><Btn onClick={() => ask(false)}>取消</Btn><Btn kind="primary" disabled={locked}
+          onClick={async () => { if (await act('plan', { worker: planner, includePaths: true })) { draft.reset(); ask(false); } }}>生成分工</Btn></div>
+      </div>
+    </Dialog>}
+    {draft.conflict && <Callout tone="warn">另一处已更新分工。请复制需要保留的内容，再加载最新记录。
+      <Btn small kind="link" onClick={draft.reset}>使用已保存的版本</Btn></Callout>}
+    {draft.ephemeral && <Callout tone="warn">浏览器无法保留临时输入，请在刷新前保存分工。</Callout>}
+    {files.error && <Callout tone="warn">{files.error} <Btn small onClick={files.retry}>重试</Btn></Callout>}
+    {files.value?.dirty && !ticket.base && <Callout tone="warn">项目有未提交的改动。本次只使用最近一次提交，未提交的内容会留在原处。</Callout>}
+    <fieldset className="vertical" disabled={locked}>
+    {items.map((task, i) => <section className="task-editor" key={i}>
+      <div className="row spread">
+        <h3><span className="task-index">{i + 1}</span>开发任务</h3>
+        <div className="row">
+          <WorkerSelect name={'执行者 ' + (i + 1)} value={task.worker} set={worker => edit(i, { worker })}/>
+          {items.length > 1 && <Btn icon="close" aria-label={'删除任务 ' + (i + 1)} kind="quiet" small onClick={() => set(items.filter((_, n) => n !== i))}/>}
+        </div>
+      </div>
+      <input placeholder="任务名称，例如实现运费计算" aria-label={'任务名称 ' + (i + 1)} value={task.title} maxLength={160} onChange={e => edit(i, { title: e.target.value })}/>
+      <FileField files={task.files} set={files => edit(i, { files })} paths={paths} n={i}/>
+      <details>
+        <summary>任务说明与参考文件</summary>
+        <textarea rows={2} placeholder="补充实现约定、接口或要注意的地方" aria-label={'任务说明 ' + (i + 1)}
+          value={task.instructions} onChange={e => edit(i, { instructions: e.target.value })}/>
+        <FileField files={task.context ?? []} set={context => edit(i, { context })} paths={paths} n={i} readOnly/>
+      </details>
+    </section>)}
+    {items.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...items, blank(items.length)])}>添加并行任务</Btn>}
+    </fieldset>
+    <div className="action-end">
+      <p className="hint">{manual ? '准备独立目录，供你或其他 Agent 修改。' :
+        '只将需求、分工和所选文件发给对应模型，可能产生费用。'}{(round.parent || files.value?.base) && <><br/>起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}</p>
+      <div className="buttons">
+      <Btn kind="quiet" disabled={locked || !ok} onClick={() => submit('savePlan')}>保存分工</Btn>
+      <Btn kind="primary" icon="play" disabled={locked || !ok || !files.value} onClick={() => submit('develop')}>{label}</Btn>
+      </div>
+    </div>
+  </div>;
+}
+function Assigned({ task, index }: {task: DevelopmentTask; index: number}) {
+  const { act, busy, ticket, copy } = useStudio();
+  const [worker, set] = useState<Worker>(task.worker);
+  const [instructions, edit] = useState(task.instructions);
+  const locked = busy || !!ticket.job;
+  const external = task.status === 'manual';
+  return <div className="task-editor assigned">
+    <div className="row spread">
+      <div className="row">
+        <Avatar worker={task.worker} size={29}/>
+        <div><h3>{task.title}</h3><div className="muted">{workerNames[task.worker]}</div></div>
+      </div>
+      {task.status === 'done' ? <span className="state-tag"><Icon name="checked" size={15}/>已完成</span> :
+        task.status === 'running' ? <Loading text="开发中"/> : <span className="tag">{external ? '等待接手' : '需要处理'}</span>}
+    </div>
+    <div className="chips">{task.files.map(file => <span className="file-tag" key={file}>{file}</span>)}</div>
+    {task.summary && <p>{task.summary}</p>}
+    {task.error && <Callout tone="error">{task.error}</Callout>}
+    {task.directory && (external || task.status === 'error' ?
+      <><p>在这个目录中完成修改，然后收集文件。</p><CopyPath value={task.directory}/>
+        <div className="buttons">
+          <Btn small icon="copy" onClick={() => copy('请接手任务 ' + task.title + '。只在 ' + task.directory +
+            ' 修改 ' + task.files.join('、') + '。\n' + task.instructions + '\n\n' + ticket.documents['NEXT.md'], '已复制给接手 Agent 的任务和进度')}>复制任务</Btn>
+          <Btn small kind="primary" disabled={locked} onClick={() => act('collect', { index })}>收集改动</Btn>
+        </div></> : <details><summary>独立工作目录 {task.commit?.slice(0, 8)}</summary><CopyPath value={task.directory}/></details>)}
+    {(external || task.status === 'error') && <details open={task.status === 'error'}>
+      <summary>更换执行者或重试</summary>
+      <div className="vertical">
+        <WorkerSelect name="新的执行者" value={worker} set={set}/>
+        <textarea aria-label="重试说明" rows={2} value={instructions} placeholder="补充说明" onChange={e => edit(e.target.value)}/>
+        {worker !== 'manual' && <p className="hint">将从本轮起点新建目录，重新发送已选文件。原目录和其他任务的结果会保留。</p>}
+        <Btn disabled={locked} icon="reload" onClick={() => act('develop', { index, worker, instructions })}>
+          {worker === 'manual' ? '改为手动接手' : '重新执行此任务'}</Btn>
+      </div>
+    </details>}
+  </div>;
+}
+export function Development() {
+  const { project, ticket, busy, act } = useStudio();
+  const [replan, show] = useState(false);
+  const [reason, write] = useState('');
+  const round = ticket.rounds.at(-1)!;
+  const count = round.tasks.filter(t => t.status === 'done').length;
+  const previous: Review | undefined = ticket.rounds.at(-2)?.review;
+  if (!project.repo) return <div className="vertical">
+    <h2>选择代码所在的项目</h2>
+    <p>需求已确认。先关联本机目录，再分配开发任务。</p><BindRepo/>
+  </div>;
+  return <div className="vertical">
+    {round.reason && <Callout tone="warn"><b>第 {round.number} 轮需要处理</b><p>{round.reason}</p></Callout>}
+    {previous && <details><summary>查看上一轮的评审和讨论</summary><ReviewResult review={previous}/></details>}
+    {!round.tasks.length ? <Plan key={ticket.events.filter(e => e.title === '提出开发分工').length}/> : <>
+      <div className="row spread">
+        <h2>开发任务 <span className="title-count">{count}/{round.tasks.length}</span></h2>
+        {count === round.tasks.length && <Btn kind="primary" icon="branch" disabled={busy || !!ticket.job} onClick={() => act('integrate')}>合并改动</Btn>}
+      </div>
+      {count === round.tasks.length && !ticket.job && <p>合并到独立目录，准备运行测试。原项目不会被修改。</p>}
+      {round.tasks.map((t, i) => <Assigned task={t} index={i} key={i + t.worker}/>)}
+      <div className="row"><Btn kind="quiet" disabled={busy || !!ticket.job} onClick={() => show(true)}>重新分工</Btn></div>
+      {replan && <Dialog title="重新分工" onClose={() => show(false)}>
+        <form className="form vertical" onSubmit={async e => {
+          e.preventDefault();
+          if (await act('replan', { reason })) { show(false); write(''); }
+        }}>
+          <p>沿用已确认的需求，从本轮起点重新安排任务。现有工作目录和记录都会保留，本轮尚未合并的代码不会自动带过去。</p>
+          <label className="field">调整原因
+            <textarea data-focus value={reason} required maxLength={2000} rows={3} placeholder="例如需要增加文件，或重新划分任务"
+              onChange={e => write(e.target.value)}/></label>
+          <div className="buttons"><Btn onClick={() => show(false)}>取消</Btn>
+            <Btn type="submit" kind="primary" disabled={busy || !!ticket.job || !reason.trim()}>调整分工</Btn></div>
+        </form>
+      </Dialog>}
+    </>}
+  </div>;
+}

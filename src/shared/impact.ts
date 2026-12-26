@@ -1,18 +1,38 @@
 import { linkedTests } from './test-links.js';
 import { fieldPattern } from './assertions.js';
+import type { CoverageSnapshot } from './field-coverage.js';
+import type { MutationPlan, ReviewField } from './impact-review.js';
 
 export type ImpactFile = {
   status: 'A' | 'D' | 'M' | 'T' | 'R'; path: string; previousPath?: string; keys: string[]; spec: boolean;
 };
-export type ImpactDiff = { base: string; commit: string; files: ImpactFile[] };
+export type FunctionImpact =
+  | { status: 'hit'; side: 'base' | 'commit'; start: number; end: number; changed: number }
+  | { status: 'miss'; start: number; end: number }
+  | { status: 'unknown' };
+
+export function functionImpactLabel(value?: FunctionImpact) {
+  if (!value || value.status === 'unknown') return '无法定位函数改动，按文件核对';
+  const lines = `第 ${value.start}–${value.end} 行`;
+  if (value.status === 'miss') return `改动未命中该函数 · 目标版本${lines}，请核对间接影响`;
+  return `改动命中该函数 · ${value.side === 'base' ? '起始' : '目标'}版本${lines}，第 ${value.changed} 行有改动`;
+}
+
+export type SourceSuggestion = {
+  key: string; path: string; testPath: string; line: number; reason: 'import' | 'call'; symbol: string;
+  functionImpact?: FunctionImpact;
+};
+export const sourceSymbolPattern = '^[a-zA-Z_$][\\w$]*(?:\\.[a-zA-Z_$][\\w$]*)?$';
+export type ImpactDiff = { base: string; commit: string; files: ImpactFile[]; suggestions?: SourceSuggestion[] };
 export type ImpactSnapshot = ImpactDiff & {
   version: number; changeId: string; baselineId: string | null; workspaceId: string; bindingVersion: number;
   mutations?: MutationResult[]; mutationSha256?: string; mappingSha256?: string; impactMapSha256?: string;
+  coverage?: CoverageSnapshot; mutationPlan?: MutationPlan;
 };
 export type ImpactPreview = { status: 'absent' | 'stale' } |
   { status: 'ready'; impact: ImpactSnapshot; summary: ReturnType<typeof summarizeImpact> };
 
-export function summarizeImpact(diff: ImpactDiff, criteria: string[]) {
+export function summarizeImpact(diff: ImpactDiff, criteria: string[], fields?: ReviewField[]) {
   const byKey = new Map<string, Set<string>>();
   const spec = new Set<string>();
   const unmapped: string[] = [];
@@ -32,7 +52,15 @@ export function summarizeImpact(diff: ImpactDiff, criteria: string[]) {
     // Recheck the whole criterion, including its other tests, when one mapped file changes.
     return paths.size ? [{ index: i + 1, keys, paths: [...paths], text }] : [];
   });
-  return { affected, rerunKeys: [...new Set(affected.flatMap(row => row.keys))], unmapped };
+  const suggestedKeys = new Set(diff.suggestions?.map(item => item.key));
+  const suggested = criteria.flatMap((text, i) => {
+    const keys = (linkedTests(text) ?? []).filter(key => suggestedKeys.has(key));
+    return keys.length ? [{ index: i + 1, text, keys }] : [];
+  });
+  const rerun = new Set(affected.flatMap(row => row.keys));
+  const candidateKeys = [...suggestedKeys].filter(key => !rerun.has(key));
+  return { affected, rerunKeys: [...rerun], unmapped, ...(candidateKeys.length && { candidateKeys }),
+    ...(suggested.length && { suggested }), ...(fields && { fields }) };
 }
 
 export type MutationResult = {
@@ -56,14 +84,14 @@ export function mutationReason(reason: string) {
 const identifier = new RegExp(fieldPattern);
 const validName = (part: unknown) => typeof part === 'string' && identifier.test(part);
 const pythonName = (part: string) => /^[a-zA-Z_]\w*$/.test(part);
-function validTarget(target: unknown) {
+export function validTarget(target: unknown) {
   if (typeof target !== 'string' || target.length > 255) return false;
   const [module, method, extra] = target.split(':');
   return extra === undefined && module.split('.').every(pythonName) &&
     method?.split('.').length === 2 && method.split('.').every(pythonName);
 }
 
-function validTest(test: unknown) {
+export function validTest(test: unknown) {
   if (typeof test !== 'string' || test.length > 255) return false;
   const parts = test.split('.');
   return parts.length >= 3 && parts.every(pythonName) && parts.at(-1)!.startsWith('test');

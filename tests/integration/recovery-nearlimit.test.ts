@@ -3,7 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildApp } from '../../src/server/app.js';
+import { pathToFileURL } from 'node:url';
+
+const pkg = process.env.SPECMILL_TEST_PACKAGE_DIR;
+const { buildApp } = pkg
+  ? await import(pathToFileURL(join(pkg, 'dist-server/server/app.js')).href) as typeof import('../../src/server/app.js')
+  : await import('../../src/server/app.js');
 
 const dirs: string[] = [];
 const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
@@ -104,11 +109,39 @@ describe('near-limit recovery round trip', () => {
     expect(records2.equals(records1)).toBe(true);
     for (const [name, content] of attachments1) expect(files2.get(name)?.equals(content)).toBe(true);
     // 恢复后超限新增被拒，历史仍可读
+    const base = `/api/v1/projects/${project.resourceId}`;
+    const upload = (bytes: number) => target.app.inject({ method: 'POST',
+      url: base + '/attachments?requestId=nearlimit-overflow&filename=overflow.bin',
+      headers: { ...target.ownerHeaders, 'content-type': 'application/octet-stream' }, payload: Buffer.alloc(bytes) });
+    const capacity = async () => (await target.app.inject({ url: base + '/capacity', headers: target.ownerHeaders })).json().records;
     const overflowBytes = Math.min(5 * 1024 * 1024, limit - budgetAfter.used + 1);
-    const overflow = await target.app.inject({ method: 'POST', url: `/api/v1/projects/${project.resourceId}/attachments?requestId=nearlimit-overflow&filename=overflow.bin`, headers: { ...target.ownerHeaders, 'content-type': 'application/octet-stream' }, payload: Buffer.alloc(overflowBytes) });
+    const overflow = await upload(overflowBytes);
     expect(overflow.statusCode).toBe(413);
-    const list = await target.app.inject({ url: `/api/v1/projects/${project.resourceId}/attachments`, headers: target.ownerHeaders });
+    expect(overflow.json()).toMatchObject({ code: 'PROJECT_CAPACITY_EXCEEDED', used, limit });
+    expect(await capacity()).toEqual(budgetAfter);
+    const list = await target.app.inject({ url: base + '/attachments', headers: target.ownerHeaders });
     expect(list.statusCode).toBe(200);
-    if (limit === 20 * 1024 * 1024) console.info(`default-budget sample: used=${used} zip=${zip1.length} elapsedMs=${Math.round(performance.now() - startedAt)} processMaxRssKiB=${process.resourceUsage().maxRSS}`);
+    expect(list.json().attachments).toHaveLength(contents.length);
+    if (limit === 20 * 1024 * 1024) {
+      // 用超限回执测得元数据开销。三次文件大小均为七位数，文件名和请求 ID 固定。
+      // 拒写不能残留附件或占用请求 ID，恰好满额后仍允许重放已成功的请求。
+      const overhead = overflow.json().requestedIncrement - overflowBytes;
+      expect(overhead).toBeGreaterThan(0);
+      const exactBytes = limit - used - overhead;
+      const oneOver = await upload(exactBytes + 1);
+      expect(oneOver.statusCode).toBe(413);
+      expect(oneOver.json()).toMatchObject({ code: 'PROJECT_CAPACITY_EXCEEDED', used, requestedIncrement: limit - used + 1 });
+      expect(await capacity()).toEqual(budgetAfter);
+      const full = await upload(exactBytes);
+      expect(full.statusCode).toBe(201);
+      expect(await capacity()).toMatchObject({ used: limit, limit, warning: true });
+      const replay = await upload(exactBytes);
+      expect(replay.statusCode).toBe(201);
+      expect(replay.json().resourceId).toBe(full.json().resourceId);
+      expect(await capacity()).toMatchObject({ used: limit });
+      const after = await target.app.inject({ url: base + '/attachments', headers: target.ownerHeaders });
+      expect(after.json().attachments).toHaveLength(contents.length + 1);
+      console.info(`default-budget sample: used=${used} zip=${zip1.length} elapsedMs=${Math.round(performance.now() - startedAt)} processMaxRssKiB=${process.resourceUsage().maxRSS}`);
+    }
   }, 120000);
 });

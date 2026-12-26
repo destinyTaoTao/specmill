@@ -1,0 +1,144 @@
+import { useState } from 'react';
+import { priorities, ticketKey, type Priority, type Project, type TicketView } from '../../shared/studio';
+import { Icon, Logo } from './icons';
+import { Btn, Callout, Circle, Dialog, DirectoryField, Rank, useStudio, type Popup } from './ui';
+
+export function Login({ signIn, waiting, error }: {signIn: (token: string) => void; waiting: boolean; error: string}) {
+  const [token, set] = useState('');
+  return <main className="landing">
+    <div className="brand"><Logo/>SpecMill</div>
+    <div className="login-box">
+      <form className="form vertical" onSubmit={e => { e.preventDefault(); signIn(token); }}>
+        <div className="tile"><Icon name="monitor" size={25}/></div>
+        <h1>打开本机工作台</h1>
+        <p>粘贴启动窗口里的登录口令，继续上次的工作。</p>
+        {error && <Callout tone="error">{error}</Callout>}
+        <label className="field">本次登录口令
+          <input autoFocus type="password" value={token} autoComplete="off" onChange={e => set(e.target.value)} required placeholder="启动时显示的临时口令"/>
+        </label>
+        <Btn type="submit" kind="primary" disabled={waiting} end="arrow">{waiting ? '正在登录' : '登录'}</Btn>
+        <div className="hint">使用启动器打开，可直接进入工作台。</div>
+      </form>
+    </div>
+  </main>;
+}
+type Created = {onCreated: (project: Project) => void};
+function Fields({ onCreated, first }: Created & {first?: boolean}) {
+  const { write, modal, busy, problem } = useStudio();
+  const [name, setName] = useState('');
+  const [repo, setRepo] = useState('');
+  return <form className="form vertical" onSubmit={e => {
+    e.preventDefault();
+    void write<Project>('/projects', { name, repo }, onCreated);
+  }}>
+    <label className="field">项目名称
+      <input autoFocus data-focus required maxLength={100} placeholder="例如，青羽记账" value={name} onChange={e => setName(e.target.value)}/>
+    </label>
+    <DirectoryField value={repo} set={setRepo}/>
+    {first && problem && <Callout tone="error">{problem}</Callout>}
+    <div className="buttons">
+      {!first && <Btn onClick={() => modal(null)}>取消</Btn>}
+      <Btn type="submit" kind="primary" end="arrow" disabled={busy || !name.trim()}>创建项目</Btn>
+    </div>
+  </form>;
+}
+export function ProjectForm({ onCreated }: Created) {
+  const { modal } = useStudio();
+  return <Dialog title="新建项目" onClose={() => modal(null)}><Fields onCreated={onCreated}/></Dialog>;
+}
+export function ExampleButton() {
+  const { write, busy, go, notice } = useStudio();
+  const [creating, set] = useState(false);
+  return <Btn kind="link" icon="box" disabled={busy} onClick={async () => {
+    set(true);
+    await write<Project>('/example', {}, project => {
+      go('board', '', 'work', project.id); notice('示例项目已就绪，所有改动都留在本机');
+    });
+    set(false);
+  }}>{creating ? '正在准备示例仓库…' : '打开示例项目'}</Btn>;
+}
+export function Welcome({ onCreated }: Created) {
+  const { modal } = useStudio();
+  return <main className="landing">
+    <header><div className="brand"><Logo/>SpecMill</div>
+      <div className="row"><a className="quiet-link" href="/?classic">旧版工作台</a><Btn icon="help" kind="quiet" onClick={() => modal('help')}>使用指南</Btn></div>
+    </header>
+    <div className="welcome">
+      <section className="welcome-entry">
+        <h1>从一个项目开始</h1>
+        <p>写下第一条需求，逐步完成澄清、开发、测试和评审。</p>
+        <Fields onCreated={onCreated} first/>
+        <div className="sample-row"><span>想先试一试？</span><ExampleButton/></div>
+      </section>
+      <section className="showcase" aria-label="工作流示意">
+        <div className="example-paper">
+          <div className="row spread"><span className="demo-label">示例需求</span><span className="muted mono">S-003</span></div>
+          <h2>订单满 99 元免运费</h2>
+          <div className="map">
+            <div><span className="ball done"><Icon name="check"/></span>确认运费规则</div>
+            <div><span className="ball current"><Icon name="branch"/></span>并行开发</div>
+            <div className="split"><span><Icon name="terminal"/>Codex · 运费计算</span><span><i>π</i>Pi · 自动化测试</span></div>
+            <div><span className="ball"><Icon name="test"/></span>合并后测试</div>
+            <div><span className="ball"><Icon name="review"/></span>共同评审，确认交付</div>
+          </div>
+        </div>
+        <div className="doc-sample"><Icon name="file" size={19}/><b>NEXT.md</b><span>每一步自动记录，随时换 Agent 接手</span></div>
+      </section>
+    </div>
+    <footer><span className="dot"/>记录保存在本机，调用 Agent 前由你确认。</footer>
+  </main>;
+}
+export function Popups({ name }: {name: NonNullable<Popup>}) {
+  const { modal, project, board, go, write, busy, route, notice, ticket: source } = useStudio();
+  const close = () => modal(null);
+  const [text, set] = useState('');
+  const [priority, setPriority] = useState<Priority>('normal');
+  const [brief, detail] = useState('');
+  const follow = name === 'followUp';
+  if (follow && !source) return null;
+  if (name === 'issue' || follow) return <Dialog title={follow ? '发起后续变更' : '新建需求'} onClose={close}>
+    <form className="form vertical" onSubmit={e => {
+      e.preventDefault();
+      const link = follow ? { fromIssue: source.id, expectedVersion: source.version } : {};
+      void write<TicketView>('/projects/' + project.id + '/issues', { title: text, brief, priority, ...link }, ticket => {
+        go('board', ticket.id); notice('需求已创建');
+      });
+    }}>
+      {follow && <p>关联到 {ticketKey(source.number)}「{source.title}」。沿用原范围和验收标准作为草案，重新测试和评审。开发从原项目最新提交开始，请先确认上次交付已合入。</p>}
+      <label className="field">需求标题
+        <input value={text} data-focus required maxLength={160} placeholder="一句话描述要做的事" onChange={e => set(e.target.value)}/>
+      </label>
+      <label className="field"><span>需求描述 <span className="optional">选填</span></span>
+        <textarea value={brief} rows={5} maxLength={12000} onChange={e => detail(e.target.value)} placeholder="谁会用？现在遇到什么问题？期望看到什么结果？"/>
+      </label>
+      <div className="row spread"><div className="row subtle"><Icon name="folder"/>{project.name}</div>
+        <label className="rank-select"><Rank value={priority}/><select aria-label="优先级" value={priority} onChange={e => setPriority(e.target.value as Priority)}>
+          {Object.entries(priorities).map(([v, label]) => <option key={v} value={v}>{label}优先级</option>)}
+        </select></label>
+      </div>
+      <div className="buttons form-end"><Btn onClick={close}>取消</Btn><Btn type="submit" kind="primary" disabled={busy || !text.trim()}>创建需求</Btn></div>
+    </form>
+  </Dialog>;
+  if (name === 'search') {
+    const items = board.issues.filter(t => t.projectId === project.id &&
+      (ticketKey(t.number) + t.title + t.next).toLowerCase().includes(text.trim().toLowerCase()));
+    return <Dialog title="搜索需求" onClose={close}>
+      <input data-focus type="search" placeholder="输入标题、编号或下一步" aria-label="搜索内容" value={text}
+        onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && items[0]) go(route.view, items[0].id); }}/>
+      <div className="results">{items.length ? items.map(t => <button key={t.id} onClick={() => go(route.view, t.id)}>
+        <Circle stage={t.stage} label={false}/><span className="mono">{ticketKey(t.number)}</span><span className="ellipsis">{t.title}</span>
+        {t.archived && <span className="tag">已归档</span>}</button>) : <p>没有匹配的需求。</p>}</div>
+    </Dialog>;
+  }
+  return <Dialog title="如何推进一条需求" onClose={close}>
+    <ol className="guide">
+      <li><b>说清目标</b><p>写一句需求，用「帮我梳理」生成草案，回答问题并确认验收标准。</p></li>
+      <li><b>分配开发</b><p>选择项目目录。每个任务只改分配的文件，独立开发，完成后统一合并。</p></li>
+      <li><b>运行测试</b><p>检查代码差异，在本机运行测试，或填入你实际执行的测试结果。</p></li>
+      <li><b>共同评审</b><p>至少两个角色先独立检查，再互相核对意见。有问题退回开发，修好后重新测试和评审。</p></li>
+      <li><b>确认交付</b><p>你确认后下载补丁，或将改动应用到项目。工作台不会替你提交到原仓库。</p></li>
+    </ol>
+    <Callout>随时点「复制交接」，把当前进度和下一步贴给其他 Agent。所有记录也会写入本机 Markdown 文件。</Callout>
+    <div className="buttons form-end"><Btn kind="primary" onClick={close}>知道了</Btn></div>
+  </Dialog>;
+}

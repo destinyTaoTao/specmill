@@ -14,7 +14,7 @@ test('a user starts and releases a manual writer session', async ({ page }) => {
   const app = await buildApp({ dataDir, port: 43230, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     await app.listen({ host: '127.0.0.1', port: 43230 });
-    await page.goto('http://127.0.0.1:43230');
+    await page.goto('http://127.0.0.1:43230' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('会话页面');
@@ -99,7 +99,20 @@ test('a user starts and releases a manual writer session', async ({ page }) => {
     expect(agentSession.statusCode).toBe(201);
     await page.getByRole('button', { name: '刷新会话状态' }).click();
     await expect(page.getByText(/活跃：失联工具/)).toBeVisible();
-    await page.getByRole('button', { name: '查看保存点并接管' }).click();
+    const takeover = page.getByRole('button', { name: '查看保存点并接管' });
+    const latest = '**/changes/' + ids.changeId + '/checkpoints?latest=1';
+    await page.route(latest, async route => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      expect(snapshot.checkpoints).toHaveLength(1);
+      await route.fulfill({ json: { ...snapshot, changeVersion: snapshot.changeVersion + 1 } });
+    }, { times: 1 });
+    await takeover.click();
+    await expect(takeover).toBeDisabled();
+    await expect(page.getByRole('heading', { name: '接管前核对' })).toHaveCount(0);
+    await expect(page.getByText('刷新写会话失败，请重试。')).toBeVisible();
+    await page.getByRole('button', { name: '刷新会话状态' }).click();
+    await takeover.click();
     await expect(page.getByRole('heading', { name: '接管前核对' }).locator('..').getByText('已完成：保存后响应丢失')).toBeVisible();
     await page.getByLabel('已核对最后保存点并确认接管').check();
     await page.getByRole('button', { name: '确认接管', exact: true }).click();

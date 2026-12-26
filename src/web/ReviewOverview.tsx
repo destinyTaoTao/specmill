@@ -41,7 +41,7 @@ function requirement(text: string) {
   return text.replace(/^\s*\[test:[^\]]+\]\s*(?:\[assert:[^\]]+\]\s*)?/, '') || text;
 }
 
-export function AssertionList({ findings, compact = false }: { findings?: AssertionFinding[]; compact?: boolean }) {
+export function AssertionList({ findings, compact = false, source }: { findings?: AssertionFinding[]; compact?: boolean; source?: string }) {
   if (!findings?.length) return null;
   const rows = new Map<string, AssertionFinding[]>();
   for (const item of findings) {
@@ -51,7 +51,7 @@ export function AssertionList({ findings, compact = false }: { findings?: Assert
     rows.set(group, groupItems);
   }
   return <div className="review-assertions">
-    {!compact && <p>当前提交最近的合格通过证据 · 仅提示字段覆盖</p>}
+    {!compact && <p>{source ?? '当前提交最近的合格通过证据'} · 仅提示字段覆盖</p>}
     {[...rows].map(([group, items]) => {
       const { key, status, file, line, issue } = items[0];
       return <Fragment key={group}>

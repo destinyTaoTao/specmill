@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ApiError, readJson } from './api';
+import { ApiError, getJson, readJson } from './api';
 
 type Session = { id: string; workspaceId: string; bindingVersion: number; generation: number };
 type Change = { id: string; version: number };
 type Observation = { id: string; bindingVersion: number; createdAt: string; path: string; stable: boolean };
-type Checkpoint = { id: string; createdAt: string; actor: 'user' | 'agent'; goal: string; done: string; failures: string; unverified: string; blockers: string; nextSteps: string; baselineId: string | null; draftRevisionId: string; observationId: string; observationPath: string; observationBindingVersion: number; observationCreatedAt: string; observationStable: boolean; observationLimitations: string[] };
+export type Checkpoint = { id: string; cycle: number; recordVersion: number; createdAt: string; actor: 'user' | 'agent'; goal: string; done: string; failures: string; unverified: string; blockers: string; nextSteps: string; baselineId: string | null; draftRevisionId: string; observationId: string; observationPath: string; observationBindingVersion: number; observationCreatedAt: string; observationStable: boolean; observationLimitations: string[] };
 type Context = { sessionId: string; workspaceId: string; bindingVersion: number; generation: number; version: number };
 type Draft = { done: string; failures: string; unverified: string; blockers: string; nextSteps: string };
 type Pending = { id: string; body: string; context: Context; draft: Draft; observationId: string; createdAt?: string };
@@ -126,7 +126,7 @@ export function CheckpointPanel({ change, active, sessionReady, refresh }: { cha
   const validContext = !!context && !!active && context.sessionId === active.id && context.generation === active.generation && context.bindingVersion === active.bindingVersion && context.version === change.version && sessionReady;
   useEffect(() => {
     let live = true;
-    void fetch(`/api/v1/changes/${change.id}/checkpoints`).then(response => readJson<{ checkpoints: Checkpoint[] }>(response, '读取保存点失败。'))
+    void getJson<{ checkpoints: Checkpoint[] }>(`/api/v1/changes/${change.id}/checkpoints`, '读取保存点失败。')
       .then(result => { if (live) setHistory(result.checkpoints); })
       .catch(() => { if (live) setError('读取保存点失败，请返回后重试。'); });
     return () => { live = false; };
@@ -134,7 +134,7 @@ export function CheckpointPanel({ change, active, sessionReady, refresh }: { cha
   useEffect(() => {
     if (!context) return;
     let live = true;
-    void fetch(`/api/v1/workspaces/${context.workspaceId}/observations`).then(response => readJson<{ observations: Observation[] }>(response, '读取工作区观察失败。'))
+    void getJson<{ observations: Observation[] }>(`/api/v1/workspaces/${context.workspaceId}/observations`, '读取工作区观察失败。')
       .then(result => { if (live) setObservations(result.observations.filter(item => item.bindingVersion === context.bindingVersion)); })
       .catch(() => { if (live) setError('读取工作区观察失败，请返回后重试。'); });
     return () => { live = false; };

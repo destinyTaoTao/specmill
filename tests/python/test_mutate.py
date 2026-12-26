@@ -85,6 +85,33 @@ class MutationRunnerTest(unittest.TestCase):
         self.assertNotIn(b"private", result.stdout + result.stderr + self.report.read_bytes())
 
 
+    def test_generated_plan_requires_confirmation_for_the_same_clean_commit(self):
+        head = self.commit("""
+            class Rows(unittest.TestCase):
+                def test_read(self):
+                    self.assertIn("role", Store().find()["items"][0])
+        """)
+        self.case["fields"] = ["role"]
+        plan = dict(format="specmill-mutation-plan-v1", commit=head, plan=[self.case])
+        self.plan.write_text(json.dumps(plan), encoding="utf-8")
+
+        def run(*args):
+            return subprocess.run(
+                [sys.executable, "-I", "-B", str(RUNNER), "--plan", str(self.plan),
+                 "--report", str(self.report), *args],
+                cwd=self.repo, env=self.env, capture_output=True, timeout=45,
+            )
+
+        for args in [[], ["--confirm-commit", "a" * 40], ["--confirm-commit", head[:12]]]:
+            self.assertEqual(run(*args).returncode, 2)
+            self.assertFalse(self.report.exists())
+        self.assertEqual(run("--confirm-commit", head).returncode, 0)
+        self.assertEqual(json.loads(self.report.read_bytes())["results"][0]["status"], "survived")
+        self.report.unlink()
+        self.git("commit", "--allow-empty", "-qm", "new commit")
+        self.assertEqual(run("--confirm-commit", head).returncode, 2)
+        self.assertFalse(self.report.exists())
+
     def test_a_production_assertion_is_not_a_test_assertion(self):
         (self.repo / "src/example.py").write_text(textwrap.dedent("""
             class Store:

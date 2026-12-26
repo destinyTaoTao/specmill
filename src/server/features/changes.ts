@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import type { ChangeFlow } from '../../shared/change-flow.js';
 import { checkProjectCapacity, projectRecordBytes } from '../storage/project-capacity.js';
 import { requestIdUsedElsewhere, sameFingerprint } from '../storage/request-ids.js';
 
@@ -8,6 +9,10 @@ type Draft = { title: string; goal: string; scope: string; nonGoals: string; cri
 type DraftCommand = { requestId: string; expectedVersion: null; payload: Draft };
 type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
 type Previous = { fingerprint: string; resourceId: string; recordVersion: number; committedAt: string };
+type ListRow = Omit<Draft, 'criteria'> & Omit<ChangeFlow, 'writerActive' | 'hasCheckpoint' | 'draftAhead'> & {
+  id: string; phase: string; cycle: number; version: number; revisionId: string; baselineId: string | null;
+  criteriaJson: string; writerActive: number; hasCheckpoint: number; draftAhead: number;
+};
 const draftSchema = { type: 'object', required: ['title', 'goal', 'scope', 'nonGoals', 'criteria'], additionalProperties: false, properties: {
   title: { type: 'string', minLength: 1, maxLength: 200 }, goal: { type: 'string', maxLength: 10000 }, scope: { type: 'string', maxLength: 10000 }, nonGoals: { type: 'string', maxLength: 10000 }, criteria: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 4000 } },
 } } as const;
@@ -25,8 +30,48 @@ export function registerChanges(app: FastifyInstance, db: Database.Database, rec
   });
   app.get<{ Params: { projectId: string } }>('/api/v1/projects/:projectId/changes', async (request, reply) => {
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(request.params.projectId)) return reply.code(404).send({ code: 'NOT_FOUND', message: '项目不存在。', requestId: request.id });
-    const rows = db.prepare('SELECT c.id, c.phase, c.cycle, c.version, c.current_revision_id AS revisionId, c.current_baseline_id AS baselineId, r.title, r.goal, r.scope, r.non_goals AS nonGoals, r.criteria_json AS criteriaJson FROM changes c JOIN change_revisions r ON r.id = c.current_revision_id WHERE c.project_id = ? ORDER BY c.created_at, c.id').all(request.params.projectId) as { criteriaJson: string }[];
-    return { changes: rows.map(({ criteriaJson, ...row }) => ({ ...row, criteria: JSON.parse(criteriaJson) })) };
+    // Group each history separately so multiple snapshots never multiply evidence or execution counts.
+    const rows = db.prepare(`
+      WITH runs AS (SELECT change_id, COUNT(*) AS n FROM executions WHERE project_id = @projectId GROUP BY change_id),
+           evidence AS (SELECT change_id, COUNT(*) AS n FROM evidence_records WHERE project_id = @projectId GROUP BY change_id),
+           handoffs AS (SELECT change_id, COUNT(*) AS n FROM handoff_snapshots WHERE project_id = @projectId GROUP BY change_id),
+           -- Match review.effectiveDecision. Historical imports can lack a determinable target.
+           accepted_decisions AS (
+             SELECT d.change_id, d.result, ROW_NUMBER() OVER (
+               PARTITION BY d.change_id, d.criterion_id ORDER BY d.created_at DESC, d.id DESC
+             ) AS rank FROM decisions d
+             JOIN changes c ON c.id = d.change_id AND c.phase = 'Accepted'
+               AND c.cycle = d.cycle AND c.current_baseline_id = d.baseline_id
+             LEFT JOIN acceptance_targets t ON t.id = (SELECT id FROM acceptance_targets WHERE change_id = c.id
+                 AND status = 'confirmed' AND confirmation_order IS NOT NULL ORDER BY confirmation_order DESC LIMIT 1)
+             WHERE d.project_id = @projectId AND d.superseded_by IS NULL AND (t.id IS NULL OR t.id = d.target_id)
+           ),
+           waivers AS (
+             SELECT change_id, COUNT(*) AS n FROM accepted_decisions
+             WHERE rank = 1 AND result = 'waived' GROUP BY change_id
+           )
+      SELECT c.id, c.phase, c.cycle, c.version, c.current_revision_id AS revisionId, c.current_baseline_id AS baselineId,
+             r.title, r.goal, r.scope, r.non_goals AS nonGoals, r.criteria_json AS criteriaJson,
+             w.change_id IS NOT NULL AS writerActive, c.current_checkpoint_id IS NOT NULL AS hasCheckpoint,
+             b.id IS NOT NULL AND b.draft_revision_id != r.id AS draftAhead, COALESCE(waivers.n, 0) AS acceptedWaivers,
+             COALESCE(runs.n, 0) AS executionCount, COALESCE(evidence.n, 0) AS evidenceCount,
+             COALESCE(handoffs.n, 0) AS handoffCount, json_array_length(COALESCE(b.criteria_json, r.criteria_json)) AS criterionCount
+      FROM changes c
+      JOIN change_revisions r ON r.id = c.current_revision_id AND r.change_id = c.id
+      LEFT JOIN baselines b ON b.id = c.current_baseline_id AND b.change_id = c.id
+      LEFT JOIN writer_sessions w ON w.change_id = c.id AND w.status = 'active'
+      LEFT JOIN runs ON runs.change_id = c.id
+      LEFT JOIN evidence ON evidence.change_id = c.id
+      LEFT JOIN handoffs ON handoffs.change_id = c.id
+      LEFT JOIN waivers ON waivers.change_id = c.id
+      WHERE c.project_id = @projectId ORDER BY c.created_at, c.id
+    `).all({ projectId: request.params.projectId }) as ListRow[];
+    return { changes: rows.map(({ criteriaJson, writerActive, hasCheckpoint, executionCount, evidenceCount,
+      handoffCount, criterionCount, draftAhead, acceptedWaivers, ...row }) => ({
+      ...row, criteria: JSON.parse(criteriaJson),
+      flow: { writerActive: !!writerActive, hasCheckpoint: !!hasCheckpoint,
+        executionCount, evidenceCount, handoffCount, criterionCount, draftAhead: !!draftAhead, acceptedWaivers } satisfies ChangeFlow,
+    })) };
   });
   app.post<{ Params: { projectId: string }; Body: DraftCommand }>('/api/v1/projects/:projectId/changes', {
     schema: { body: { type: 'object', required: ['requestId', 'expectedVersion', 'payload'], additionalProperties: false, properties: {

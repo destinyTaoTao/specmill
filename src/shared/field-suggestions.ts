@@ -15,8 +15,11 @@ function collect(body: string, source: Candidate['source'], candidates: Map<stri
   }
   // Only infer a timestamp from a named time or a source metadata list, never from 时间 alone.
   const cues = /`([^`\n]*)`|"([a-zA-Z_]\w{0,63})"\s*[:：]|(?<![\w./-])[a-zA-Z]\w{0,63}(?![\w./(-])|(?:说话人|发言人)?角色(?:[、，,和及与]\s*(?:发生)?时间)?|发生时间|起止(?:位置|字符|偏移量|下标)|起点和终点/g;
+  // A pasted Markdown row can follow a criterion sentence. Its operation name is a column heading.
+  const row = /(?:^|[。！？：:]\s*)\|\s*`?[a-zA-Z_]\w*`?\s*\|(?=[^|\r\n]+\|)/.exec(body);
   for (const match of body.matchAll(cues)) {
     const [word, code, jsonKey] = match;
+    if (row && match.index >= row.index && match.index < row.index + row[0].length) continue;
     const before = body.slice(Math.max(0, match.index - 24), match.index);
     if (/(?:传入|输入|指定|带|参数|不检查|无需核对|忽略|排除)\s*[:：]?\s*$/.test(before)) continue;
     if (source === 'excerpt' && match.index < 24 && /^\s*\|\s*$/.test(before)) continue;

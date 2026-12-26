@@ -175,12 +175,18 @@ describe('thin CLI', () => {
     const workspace = await app.inject({ method: 'POST', url: `/api/v1/projects/${projectId}/workspaces`, headers: ownerHeaders,
       payload: { requestId: 'cli-workspace', expectedVersion: null, payload: { workspaceId: null, path: repoDir } } });
     const change = await app.inject({ method: 'POST', url: `/api/v1/projects/${projectId}/changes`, headers: ownerHeaders,
-      payload: { requestId: 'cli-change', expectedVersion: null, payload: { title: 'CLI 草案', goal: '完成命令行续做', scope: '', nonGoals: '', criteria: [] } } });
+      payload: { requestId: 'cli-change', expectedVersion: null, payload: { title: 'CLI 草案', goal: '完成命令行续做', scope: '', nonGoals: '', criteria: ['[test:save] [assert:id]', '[test:upload] 上传一个文件'] } } });
     const changeId = change.json().resourceId as string;
     const workspaceId = workspace.json().resourceId as string;
     const cli = (...args: string[]) => runFile(process.execPath, ['--import', 'tsx', resolve('src/cli/main.ts'), ...args, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43229', '--json'], { timeout: 20000 });
     const shown = await cli('change', 'show', '--change', changeId);
     expect(JSON.parse(shown.stdout)).toEqual(expect.objectContaining({ id: changeId, phase: 'Draft', version: 1 }));
+    const selfCheck = await cli('spec', 'check', '--change', changeId, '--draft-version', '1');
+    expect(JSON.parse(selfCheck.stdout)).toMatchObject({ changeId, source: 'draft', version: 1, conditionCount: 2,
+      hints: [{ kind: 'empty', conditions: [1] }, { kind: 'failure', conditions: [2], example: expect.stringContaining('上传') }] });
+    await expect(cli('spec', 'check', '--change', changeId, '--baseline', 'stale')).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('BASELINE_CHANGED') });
+    await expect(cli('spec', 'check', '--change', changeId, '--draft-version', '2')).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('VERSION_CONFLICT') });
+    expect((await cli('change', 'show', '--change', changeId)).stdout).toBe(shown.stdout);
     const exportStarted = JSON.parse((await cli('export', 'start', '--project', projectId, '--request-id', 'cli-export')).stdout);
     expect(exportStarted).toEqual(expect.objectContaining({ requestId: 'cli-export', status: 'preparing', resourceId: expect.any(String) }));
     expect(JSON.parse((await cli('export', 'status', '--operation', exportStarted.resourceId)).stdout).status).toBe('ready');

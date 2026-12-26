@@ -1,0 +1,216 @@
+import { useState } from 'react';
+import { jobNames, workerNames, type Engine, type TestResult } from '../../shared/studio';
+import { stamp } from './api';
+import { CodeDiff } from './detail';
+import { Development } from './development';
+import { ReviewGroup, ReviewResult } from './review';
+import { Btn, Callout, CopyPath, Dialog, Loading, useStudio, WorkerSelect } from './ui';
+import { Icon } from './icons';
+import { useDraft } from './drafts';
+
+function Clarify() {
+  const { ticket, board, act, busy, project, go } = useStudio();
+  const draft = useDraft(ticket.id + ':spec:' + ticket.revision, {
+    title: ticket.title, goal: ticket.goal, scope: ticket.scope, criteria: ticket.criteria.join('\n'), questions: ticket.questions,
+  });
+  const { title, goal, scope, criteria, questions } = draft.value;
+  const setQuestions = (questions: typeof ticket.questions) => draft.edit({ questions });
+  const [worker, choose] = useState<Engine>(board.agents.codex ? 'codex' : 'pi');
+  const [includePaths, include] = useState(false);
+  const [add, adding] = useState(false);
+  const [prompt, type] = useState('');
+  const data = { goal, scope, criteria: criteria.split('\n').map(c => c.trim()).filter(Boolean), questions };
+  const available = board.agents.codex || board.agents.pi;
+  const missing = questions.filter(q => !q.answer.trim()).length;
+  const ready = !!goal.trim() && data.criteria.length && missing === 0 && !prompt.trim() && !!title.trim();
+  const canEdit = !ticket.job && !busy && !draft.conflict;
+  const save = async (kind: 'edit' | 'confirm' | 'refine') => {
+    const extra = kind === 'refine' ? { worker, includePaths } : {};
+    if (await act(kind, { ...data, title, ...extra }, kind === 'edit' ? '已保存需求草案' : '')) draft.reset();
+  };
+  return <div className="vertical clarify">
+    <div className="row spread">
+      <h2>把需求说清楚</h2>
+      <Btn small kind="quiet" icon="check" disabled={!canEdit || !title.trim() || !!prompt.trim()}
+        onClick={() => save('edit')}>保存草案</Btn>
+    </div>
+    {draft.conflict && <Callout tone="warn">另一处已更新需求，当前输入仍保留。请先复制需要的内容，再加载已保存的版本。
+      <div><Btn small kind="link" onClick={draft.reset}>使用已保存的版本</Btn></div></Callout>}
+    {draft.ephemeral && <Callout tone="warn">浏览器无法保留临时输入，请在刷新前保存草案。</Callout>}
+    {ticket.changeReason && <Callout>本次变更 · {ticket.changeReason}</Callout>}
+    {ticket.previous && <Callout>这是「{ticket.previous.title}」的后续变更。范围和标准已从上一条需求带入，请按这次目标调整。</Callout>}
+    <details className="original">
+      <summary><span className="original-label">最初的想法</span><span className="ellipsis">{ticket.brief || ticket.title}</span></summary>
+      <p>{ticket.brief || ticket.title}</p>
+      <label className="field">需求标题<input value={title} disabled={!canEdit} maxLength={160} onChange={e => draft.edit({ title: e.target.value })}/></label>
+    </details>
+    {available ? <div className="assistant-strip">
+      <div className="row spread">
+        <div><b><Icon name="spark"/>让 Agent 提出草案</b><p>根据描述整理目标、验收标准和待确认的问题。</p></div>
+        <div className="row">
+          <WorkerSelect value={worker} set={w => choose(w as Engine)} name="梳理需求的 Agent" manual={false}/>
+          <Btn kind="soft" disabled={!canEdit || !!prompt.trim() || !title.trim()}
+            onClick={() => save('refine')}>帮我梳理</Btn>
+        </div>
+      </div>
+      <div className="row privacy"><span>会将需求文字发送给 {workerNames[worker]}。</span>
+        {project.repo && <label className="check"><input type="checkbox" checked={includePaths} onChange={e => include(e.target.checked)}/>附上项目文件名</label>}
+      </div>
+    </div> : <Callout>可直接填写，或先 <Btn kind="link" small onClick={() => go('agents')}>配置 Agent</Btn> 帮你梳理。</Callout>}
+    <fieldset disabled={!canEdit} className="vertical">
+      <label className="field">要实现什么
+        <textarea value={goal} rows={2} maxLength={6000} placeholder="描述用户要达到的结果" onChange={e => draft.edit({ goal: e.target.value })}/>
+      </label>
+      <details open={!!scope} className="optional-field">
+        <summary>范围与限制</summary>
+        <textarea value={scope} aria-label="范围与限制" rows={2} maxLength={6000} placeholder="明确哪些需要做，哪些留到以后" onChange={e => draft.edit({ scope: e.target.value })}/>
+      </details>
+      <div className="questions">
+        <div className="row spread"><h3>待确认的问题 {missing > 0 && <span className="count">{missing}</span>}</h3>
+          <Btn icon="plus" kind="link" small onClick={() => adding(true)} disabled={questions.length >= 20 || add}>添加问题</Btn>
+        </div>
+        {questions.map((question, i) => <div className="question" key={i}>
+          <div className="row spread">
+            <label htmlFor={'answer-' + i}>{i + 1}. {question.prompt}</label>
+            <Btn small kind="quiet" icon="close" aria-label={'移除问题 ' + (i + 1)}
+              onClick={() => setQuestions(questions.filter((_, n) => n !== i))}/>
+          </div>
+          <input id={'answer-' + i} value={question.answer} placeholder="填写你的决定" maxLength={2000}
+            onChange={e => setQuestions(questions.map((q, n) => n === i ? { ...q, answer: e.target.value } : q))}/>
+        </div>)}
+        {add && <form className="combo" onSubmit={e => {
+          e.preventDefault(); if (!prompt.trim()) return;
+          setQuestions([...questions, { prompt: prompt.trim(), answer: '' }]); type(''); adding(false);
+        }}>
+          <input autoFocus aria-label="新问题" maxLength={1000} value={prompt} placeholder="还需要确认什么？" onChange={e => type(e.target.value)}/>
+          <Btn type="submit" disabled={!prompt.trim()}>添加</Btn><Btn kind="quiet" onClick={() => { type(''); adding(false); }}>取消</Btn>
+        </form>}
+        {!questions.length && !add && <p className="hint">没有疑问可以直接写验收标准。</p>}
+      </div>
+      <label className="field">
+        <span>验收标准 <span className="optional">一行一条</span></span>
+        <textarea rows={Math.min(10, Math.max(3, data.criteria.length + 1))} value={criteria} aria-label="验收标准"
+          placeholder={'怎样才算完成？例如\n订单金额为 99 元时免运费\n低于 99 元时收取 6 元'} onChange={e => draft.edit({ criteria: e.target.value })}/>
+      </label>
+    </fieldset>
+    <div className="action-end">
+      <span className="hint">{missing ? '还有 ' + missing + ' 个问题待回答' : !data.criteria.length ? '填写至少一条验收标准' :
+        draft.dirty ? '暂存在本标签页，确认时保存' : '确认后会保留当前版本'}</span>
+      <Btn kind="primary" end="arrow" disabled={!canEdit || !ready} onClick={() => save('confirm')}>确认需求，进入开发</Btn>
+    </div>
+  </div>;
+}
+export function TestLog({ result, open = false }: {result: TestResult; open?: boolean}) {
+  return <details className="test-log" open={open}>
+    <summary><span className={result.passed ? 'green' : 'red'}>{result.passed ? '通过' : '失败'}</span>
+      {result.source === 'manual' ? '手动记录' : result.command} · {stamp(result.at)}</summary>
+    {result.source === 'manual' && <p>{result.command}</p>}<pre>{result.output}</pre>
+  </details>;
+}
+function TestStep({ back }: {back: () => void}) {
+  const { ticket, act, busy, route, go } = useStudio();
+  const round = ticket.rounds.at(-1)!;
+  const draft = useDraft(ticket.id + ':test:' + round.target, { runner: 'node', command: '', output: '', passed: '' });
+  const { runner, command, output, passed } = draft.value;
+  const [trusted, trust] = useState(false);
+  const disabled = !!ticket.job || busy;
+  const manual = runner === 'manual';
+  return <div className="vertical">
+    <div>
+      <h2>验证合并后的代码</h2>
+      <p>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。
+        <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn></p>
+    </div>
+    {!!round.tests.length && <>
+      <Callout tone="warn">上一次测试未通过。可退回修正，或解决环境问题后重试。</Callout>
+      <TestLog result={round.tests.at(-1)!} open/>
+    </>}
+    <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>
+    <label className="field">测试方式
+      <select value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(false); }}>
+        <option value="node">Node.js · node --test</option><option value="npm">项目脚本 · npm test</option>
+        <option value="python">Python · unittest discover</option><option value="manual">手动测试或使用其他命令</option>
+      </select>
+    </label>
+    {manual ? <>
+      <p>在上面的目录实际测试后填写。记录中会注明由你手动验证。</p>
+      <label className="field">测试步骤或命令<input disabled={disabled} value={command} onChange={e => draft.edit({ command: e.target.value })}/></label>
+      <label className="field">实际结果<textarea disabled={disabled} value={output} rows={4} onChange={e => draft.edit({ output: e.target.value })}/></label>
+      <label className="field">测试结论<select disabled={disabled} value={passed} onChange={e => draft.edit({ passed: e.target.value })}>
+        <option value="">选择结果</option><option value="pass">通过</option><option value="fail">未通过</option>
+      </select></label>
+    </> : <>
+      <p className="hint">请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。</p>
+      <label className="check trust"><input type="checkbox" checked={trusted} onChange={e => trust(e.target.checked)}/>我信任这份代码，允许在本机执行测试</label>
+    </>}
+    <div className="action-end">
+      <Btn disabled={disabled} kind="quiet" icon="back" onClick={back}>退回开发</Btn>
+      <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !trusted)} kind="primary" icon={manual ? 'check' : 'play'}
+        onClick={async () => {
+          if (await act('test', manual ? { runner, command, output, passed: passed === 'pass' } : { runner, trusted })) trust(false);
+        }}>
+        {manual ? '保存测试结果' : '运行测试'}</Btn>
+    </div>
+  </div>;
+}
+function Delivery({ back }: {back: () => void}) {
+  const { act, ticket, busy, project, go, route, modal } = useStudio();
+  const round = ticket.rounds.at(-1)!;
+  const [apply, ask] = useState(false);
+  const done = ticket.stage === 'done';
+  return <div className="vertical">
+    <div className="review-pass">
+      <span><Icon name="checked" size={26}/></span>
+      <div><h2>{ticket.applied ? '已应用到本机项目' : done ? '需求已交付' : '评审一致通过'}</h2>
+        <p>{ticket.applied ? '请在原项目查看未提交的改动。' : done ? '代码保留在独立目录。你可以下载补丁，或将改动应用到原项目。' :
+          '测试和评审都已完成。请核对验收标准，再确认是否交付。'}</p></div>
+    </div>
+    <div className="row spread">
+      <div className="row"><Icon name="branch"/><code>{round.target!.slice(0, 9)}</code><span>· {round.files?.length} 个文件</span></div>
+      <Btn kind="link" small end="next" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn>
+    </div>
+    {!done ? <>
+      <section><h3>验收标准</h3><ul className="criteria-list">{ticket.criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul></section>
+      <TestLog result={round.tests.at(-1)!}/>
+      <ReviewResult review={round.review!}/>
+      <div className="action-end"><Btn kind="quiet" disabled={busy} icon="back" onClick={back}>退回开发</Btn>
+        <Btn kind="primary" disabled={busy} icon="check" onClick={() => act('accept', { target: round.target })}>确认交付</Btn>
+      </div>
+    </> : <>
+      <CopyPath value={round.directory!}/>
+      <div className="buttons"><CodeDiff compact/>
+        {!ticket.applied && <Btn kind="primary" end="arrow" disabled={busy || !!ticket.job} onClick={() => ask(true)}>应用到项目</Btn>}
+      </div>
+      <TestLog result={round.tests.at(-1)!}/>
+      <ReviewResult review={round.review!}/>
+      <div className="row spread">
+        <Btn kind="quiet" icon="board" onClick={() => go('board')}>返回需求看板</Btn>
+        <Btn kind="soft" icon="plus" disabled={busy || !!ticket.job} onClick={() => modal('followUp')}>发起后续变更</Btn>
+      </div>
+    </>}
+    {apply && <Dialog title="应用改动到原项目" onClose={() => ask(false)}>
+      <div className="vertical"><p>将 {round.files?.length} 个文件的改动写入以下目录，保留为未提交的修改。</p>
+        <CopyPath value={project.repo}/><p>如果项目已有未提交的改动，或最新提交发生变化，操作会停止。</p>
+        <div className="buttons"><Btn onClick={() => ask(false)}>取消</Btn><Btn kind="primary" disabled={busy}
+          onClick={async () => { if (await act('apply', { target: round.target, confirmed: true })) ask(false); }}>确认写入</Btn></div>
+      </div>
+    </Dialog>}
+  </div>;
+}
+export function Workflow({ back }: { back: () => void }) {
+  const { ticket, act, busy } = useStudio();
+  const { job, stage } = ticket;
+  return <div className="workflow">
+    {job && <div className="running">
+      <Loading text={jobNames[job.kind]}/>{job.kind !== 'apply' && <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>}
+    </div>}
+    {ticket.error && <Callout tone="error">{ticket.error}
+      {['DIRTY', 'INVALID_WORKTREE', 'GIT_ERROR'].includes(ticket.errorCode ?? '') && ['test', 'review', 'accept'].includes(stage) &&
+        <p>如果验证目录有变化，可以保留原目录，从同一版本
+          <Btn kind="link" small disabled={busy} onClick={() => act('refresh', { target: ticket.rounds.at(-1)!.target })}>新建验证目录</Btn>。</p>}
+    </Callout>}
+    {stage === 'clarify' ? <Clarify key={ticket.events.filter(e => e.title === '提出需求草案，等待你确认').length}/> :
+      stage === 'develop' ? <Development/> : stage === 'test' ? <TestStep key={ticket.rounds.at(-1)?.directory} back={back}/> :
+        stage === 'review' ? <ReviewGroup back={back}/> : <Delivery back={back}/>}
+  </div>;
+}

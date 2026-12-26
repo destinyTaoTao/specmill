@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type Database from 'better-sqlite3';
 import { stat } from 'node:fs/promises';
+import { workspaceBindings } from './workspaces.js';
 
-type WorkspaceRow = { projectId: string; path: string; needsBinding: number };
 type DirectoryStatus = 'present' | 'missing' | 'unknown';
 // Leave headroom in Node's default four-thread pool for attachments and recovery.
 const maxDirectoryChecks = 2;
@@ -29,7 +29,7 @@ export function registerProjectOverviews(app: FastifyInstance, db: Database.Data
   app.get('/api/v1/project-overviews', async () => {
     const snapshot = db.transaction(() => ({
       projects: db.prepare('SELECT id FROM projects ORDER BY created_at, id').all() as { id: string }[],
-      workspaces: db.prepare('SELECT w.project_id AS projectId, w.path, CASE WHEN r.project_id IS NULL OR r.common_key != w.common_key THEN 1 ELSE 0 END AS needsBinding FROM workspaces w LEFT JOIN project_repositories r ON r.project_id = w.project_id ORDER BY w.created_at, w.id').all() as WorkspaceRow[],
+      workspaces: workspaceBindings(db),
       counts: db.prepare("SELECT project_id AS projectId, COUNT(*) AS count FROM changes WHERE phase IN ('Draft', 'Working', 'Reviewing') GROUP BY project_id").all() as { projectId: string; count: number }[],
     }))();
     const statuses: DirectoryStatus[] = new Array(snapshot.workspaces.length).fill('unknown');
@@ -43,7 +43,7 @@ export function registerProjectOverviews(app: FastifyInstance, db: Database.Data
     }));
     const byProject = new Map(snapshot.projects.map(project => [project.id, { projectId: project.id, activeChanges: 0, workspaces: [] as { path: string; needsBinding: boolean; directoryStatus: DirectoryStatus }[] }]));
     for (const row of snapshot.counts) { const overview = byProject.get(row.projectId); if (overview) overview.activeChanges = row.count; }
-    snapshot.workspaces.forEach((row, index) => byProject.get(row.projectId)?.workspaces.push({ path: row.path, needsBinding: row.needsBinding === 1, directoryStatus: statuses[index] }));
+    snapshot.workspaces.forEach((row, index) => byProject.get(row.projectId)?.workspaces.push({ path: row.path, needsBinding: row.needsBinding, directoryStatus: statuses[index] }));
     return { projects: [...byProject.values()] };
   });
 }

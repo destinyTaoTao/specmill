@@ -1,0 +1,115 @@
+import { findings, nextStep, priorities, steps, ticketKey, workerNames,
+  type DocumentMap, type Project, type Review, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
+
+const bullets = (lines: string[]) => lines.map(line => '- ' + line).join('\n');
+const status = { running: '执行中', manual: '待接手', done: '已完成', waiting: '未开始', error: '中断' };
+const states = { collecting: '独立评审中', discussing: '相互核对中', disputed: '存在分歧', changes: '一致要求返修', approved: '一致通过' };
+const join = (...lines: (string | false | undefined)[]) => lines.filter(Boolean).join('\n\n');
+const heading = (round: Round) => '## 第 ' + round.number + ' 轮' + (round.revision ? ' · 需求第 ' + round.revision + ' 版' : '');
+export function agreedItems(review: Review) {
+  if (review.state !== 'changes') return [];
+  const ids = review.votes.at(-1)?.[0]?.fix ?? [];
+  return findings(review).filter(f => ids.includes(f.id)).map(f => f.id + ' ' + f.text);
+}
+
+function development(round: Round) {
+  return join(heading(round), round.reason && '返修原因或需求变更\n\n' + round.reason,
+    round.parent && '起点 ' + round.parent, ...round.tasks.map((task, i) => join(
+      '### ' + (i + 1) + '. ' + task.title + ' · ' + workerNames[task.worker] + ' · ' + status[task.status],
+      task.instructions, '仅可修改\n' + bullets(task.files), !!task.context?.length && '只读参考\n' + bullets(task.context),
+      task.directory && '工作目录 ' + task.directory,
+      task.summary, task.commit && '提交 ' + task.commit, task.error && '需处理 ' + task.error)),
+    round.target && '集成版本 ' + round.target, round.directory && '集成目录 ' + round.directory);
+}
+function tests(round: Round) {
+  return join(heading(round), ...round.tests.map(test => join(
+    '### ' + (test.passed ? '通过' : '失败') + ' · ' + (test.source === 'runner' ? '本机运行' : '人工记录') + ' · ' + test.at,
+    '测试版本 ' + test.target, test.command, test.output.split('\n').map(l => '    ' + l).join('\n'))));
+}
+function reviews(round: Round) {
+  const panel = round.review;
+  if (!panel) return '';
+  return join(heading(round) + ' · ' + states[panel.state], '评审版本 ' + panel.target,
+    ...panel.panel.map(({ role, worker }, i) => {
+      const opinion = panel.opinions[i];
+      return join('### ' + role + ' · ' + workerNames[opinion?.worker ?? worker], opinion?.summary ?? '等待独立评审',
+        bullets(findings(panel).filter(f => f.role === role).map(f => f.id + ' ' + f.text)));
+    }),
+    ...panel.votes.map((votes, i) => join('### 第 ' + (i + 1) + ' 次核对',
+      panel.guidance[i], ...votes.map((vote, j) => vote ?
+        '- ' + vote.role + ' · ' + workerNames[vote.worker] + ' · ' + (vote.fix.length ? '修复 ' + vote.fix.join('、') : '通过') + '\n  ' + vote.reasoning :
+        '- 等待 ' + panel.panel[j].role))),
+    panel.state === 'changes' && '### 确认需要修复\n\n' + bullets(agreedItems(panel)));
+}
+
+export function projectNotes(project: Project, items: TicketSummary[]) {
+  const rows = items.map(i => {
+    const key = ticketKey(i.number);
+    return '- [' + key + '](' + key + '/NEXT.md) ' + i.title + ' · ' + steps[i.stage] + ' · ' + i.next;
+  });
+  return join('# ' + project.name + ' · 需求与进度', project.repo, '## 项目交接',
+    '先打开对应需求的 NEXT.md，核对最新目标、验收标准与工作目录。已确认的需求版本和变更原因保存在 01-需求.md。',
+    rows.join('\n') || '暂时没有需求。') + '\n';
+}
+export function documents(ticket: Ticket, project: Project, cli: { command: string; args: string }): DocumentMap {
+  const title = '# ' + ticketKey(ticket.number) + ' ' + ticket.title;
+  const current = ticket.rounds.at(-1);
+  const summary = project.name + ' · ' + priorities[ticket.priority] + '优先级 · 需求第 ' + ticket.revision + ' 版';
+  const link = (r: TicketLink) => '[' + ticketKey(r.number) + '](../' + ticketKey(r.number) + '/NEXT.md) ' + r.title;
+  const brief = join('## 原始需求', ticket.originalTitle, ticket.brief,
+    ticket.previous && '沿用自 ' + link(ticket.previous) + ' · 需求第 ' + ticket.previous.revision + ' 版 · 交付提交 ' + ticket.previous.target,
+    !!ticket.followUps?.length && '### 后续变更\n\n' + bullets(ticket.followUps.map(link)));
+  const revisions = ticket.revisions.map(r => join('## 第 ' + r.revision + ' 版 · ' + r.title,
+    '确认时间 ' + r.at, r.reason && '变更原因\n\n' + r.reason, r.goal, r.scope, '### 验收标准', bullets(r.criteria),
+    !!r.questions.length && '### 已确认的决定', ...r.questions.map(q => '- ' + q.prompt + '\n  - ' + q.answer)));
+  const clarified = join('## 目标', ticket.goal || '待梳理', ticket.scope && '## 范围\n\n' + ticket.scope,
+    ticket.questions.length > 0 && '## 问答', ...ticket.questions.map(q => '- ' + q.prompt + '\n  - ' + (q.answer || '待回答')),
+    '## 验收标准', bullets(ticket.criteria) || '待补充');
+  const dev = ticket.rounds.map(development);
+  const plan = ticket.suggestions?.length ? join('## 待确认的开发分工',
+    ...ticket.suggestions.map(t => join('### ' + t.title + ' · ' + workerNames[t.worker], t.instructions,
+      '可修改\n' + bullets(t.files), !!t.context?.length && '只读参考\n' + bullets(t.context)))) : '';
+  const checks = ticket.rounds.filter(r => r.tests.length).map(tests);
+  const reports = ticket.rounds.map(reviews).filter(Boolean);
+  const deliveries = ticket.rounds.filter(r => r.deliveredAt || (r === current && ticket.stage === 'done')).map(r => {
+    const revision = ticket.revisions.find(v => v.revision === r.revision);
+    return join(heading(r), r.deliveredAt && '确认交付于 ' + r.deliveredAt,
+      revision?.title, revision?.goal, revision?.scope, '### 验收标准', bullets(revision?.criteria ?? ticket.criteria),
+      '### 交付代码', r.target, r.directory, bullets(r.files ?? []),
+      r.appliedAt ? '已应用到原项目，未自动提交。' : '交付时保存在独立工作目录。', tests(r), reviews(r));
+  });
+  const log = ticket.events.map(event => '### ' + event.version + ' · ' + event.title + '\n\n' +
+    event.actor + ' · ' + steps[event.stage] + ' · ' + event.at +
+    (event.run ? ' · ' + (event.run.model ?? event.run.executor) + ' · ' + event.run.durationMs + ' ms' : '') +
+    (event.detail ? '\n\n' + event.detail : ''));
+  const tip = join('## 下一步 · ' + nextStep(ticket), ticket.error,
+    ticket.job && '已有任务执行中。等待它结束后重新读取此文档，避免重复写入。',
+    current?.tasks.some(t => t.status === 'manual') && '进入对应的独立工作目录，只修改分配的文件。完成后回到工作台收集改动。',
+    ticket.changeReason && '变更原因\n\n' + ticket.changeReason,
+    current?.reason && ticket.stage === 'develop' && '本轮必须处理\n\n' + current.reason,
+    '开始前核对版本。不要改写这些生成文档。遇到分歧、需求变化或最终交付，请交给项目负责人确认。');
+  const notes = ticket.events.filter(e => e.title === '补充进展').slice(-5);
+  const handoff = join(title, summary, '阶段 ' + steps[ticket.stage] + ' · 进度版本 ' + ticket.version + ' · ' + ticket.updatedAt,
+    tip, brief, clarified, '## 代码位置', project.repo || '尚未关联本机 Git 仓库',
+    ticket.base && '原始基线 ' + ticket.base, plan, current && dev.at(-1),
+    checks.length > 0 && '## 最近测试\n\n' + checks.at(-1)?.slice(-5000),
+    reports.length > 0 && '## 最近评审\n\n' + reports.at(-1),
+    notes.length > 0 && '## 接手备注\n\n' + bullets(notes.map(e => e.actor + ' · ' + e.at + '　' + e.detail)),
+    '## 最近进展', ...log.filter((_, i) => ticket.events[i].title !== '补充进展').slice(-5), '## 继续工作',
+    '需求 ID ' + ticket.id + (process.platform === 'win32' ? ' · 以下命令在 PowerShell 运行' : '') +
+    '\n\n读取最新进度\n\n    ' + cli.command + ' task show --id ' + ticket.id + cli.args +
+    '\n\n补充进展\n\n    ' + cli.command + ' task note --id ' + ticket.id + ' --version ' + ticket.version +
+    ' --message "已完成的工作及下一步"' + cli.args,
+    '同目录保存每一步的 Markdown。history/ 按进度版本保留历史交接。') + '\n';
+  const section = (label: string, ...items: string[]) => join(title + ' · ' + label, summary, ...items) + '\n';
+  return {
+    'NEXT.md': handoff,
+    '01-需求.md': section('需求', brief, ...revisions, ...(ticket.stage === 'clarify' ? ['## 当前草案', ticket.changeReason ?? '', clarified] : [])),
+    '02-澄清.md': section('澄清', clarified),
+    ...(dev.length || plan ? { '03-开发.md': section('开发', ...dev, plan) } : {}),
+    ...(checks.length ? { '04-测试.md': section('测试', ...checks) } : {}),
+    ...(reports.length ? { '05-评审.md': section('评审', ...reports) } : {}),
+    '06-变更记录.md': section('变更记录', ...log),
+    ...(deliveries.length ? { '07-交付.md': join('# ' + ticketKey(ticket.number) + ' · 历次交付', ...deliveries) + '\n' } : {}),
+  };
+}

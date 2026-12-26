@@ -107,6 +107,25 @@ describe('local project service', () => {
     expect(diagnosticLines).not.toContain('SECRET_ERROR_DETAIL');
     expect(diagnosticLines).not.toContain('test-agent-token');
   });
+  it('keeps the default session cookie and reads only the credential for this instance when ports coexist', async () => {
+    const { app } = await setup();
+    const dataDir = await mkdtemp(join(tmpdir(), 'specmill-trial-')); dirs.push(dataDir);
+    const other = await buildApp({ dataDir, port: 43137, ownerToken: 'trial-owner', agentToken: 'trial-agent' }); apps.push(other);
+    const trial = { host: '127.0.0.1:43137', origin: 'http://127.0.0.1:43137' };
+    const original = await login(app);
+    const response = await other.inject({ method: 'POST', url: '/api/v1/session', headers: trial, payload: { token: 'trial-owner' } });
+    const alternate = response.headers['set-cookie'] as string;
+    expect(original).toMatch(/^specmill_session=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/$/);
+    expect(alternate).toMatch(/^specmill_session_43137=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/$/);
+    const a = original.split(';')[0];
+    const b = alternate.split(';')[0];
+    for (const [service, origin, own, unrelated] of [[app, headers, a, b], [other, trial, b, a]] as const) {
+      const list = (cookie: string) => service.inject({ url: '/api/v1/projects', headers: { ...origin, cookie } });
+      expect((await list(unrelated)).statusCode).toBe(401);
+      expect((await list(unrelated.split('=')[0] + '=' + own.split('=')[1])).statusCode).toBe(401);
+      expect((await list(unrelated + '; ' + own)).statusCode).toBe(200);
+    }
+  });
   it('persists projects after restart and blocks unauthenticated access', async () => {
     const { app, dataDir } = await setup();
     expect((await app.inject({ method: 'GET', url: '/api/v1/projects', headers })).statusCode).toBe(401);

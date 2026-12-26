@@ -17,3 +17,10 @@ export async function readJson<T>(response: Response, fallback: string): Promise
   if (!response.ok) throw await responseError(response, fallback);
   return await response.json() as T;
 }
+
+/** Bound a read through body consumption, while preserving the caller's cancellation signal. */
+export async function getJson<T>(url: string, fallback: string, signal?: AbortSignal): Promise<T> {
+  const deadline = AbortSignal.timeout(30_000);
+  const response = await fetch(url, { cache: 'no-store', signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+  return readJson<T>(response, fallback);
+}

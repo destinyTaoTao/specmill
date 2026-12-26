@@ -14,7 +14,7 @@ export interface AgentUsage {
   estimatedUsd?: number;
 }
 export interface AgentEvidence { executor: ExecutorId; protocol: 1; durationMs: number; model?: string; usage?: AgentUsage }
-interface AgentInput { bin: string; repo: string; prompt: string; executor?: ExecutorId; model?: string }
+interface AgentInput { studio?: boolean; bin: string; repo: string; prompt: string; executor?: ExecutorId; model?: string }
 type AgentReply = { output: string; evidence: AgentEvidence } | { error: string };
 
 export function isExecutor(value: unknown): value is ExecutorId {
@@ -51,8 +51,8 @@ function readUsage(value: unknown): AgentUsage | undefined {
   return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, estimatedUsd };
 }
 
-function validOutput(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && Buffer.byteLength(value) <= 4096;
+function validOutput(value: unknown, limit = 4096): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && Buffer.byteLength(value) <= limit;
 }
 
 export function readAgentEvidence(value: unknown): AgentEvidence | undefined {
@@ -88,7 +88,7 @@ async function stopAgent(child: ChildProcess) {
   if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
 }
 
-function readPiResult(events: (Record<string, unknown> | undefined)[], evidence: AgentEvidence, expectedModel?: string): AgentReply {
+function readPiResult(events: (Record<string, unknown> | undefined)[], evidence: AgentEvidence, expectedModel?: string, limit = 4096): AgentReply {
   const end = events.find(event => event?.type === 'agent_end');
   const messages = Array.isArray(end?.messages) ? end.messages.map(jsonObject) : [];
   const reply = messages.reverse().find(message => message?.role === 'assistant');
@@ -98,7 +98,7 @@ function readPiResult(events: (Record<string, unknown> | undefined)[], evidence:
     return { error: 'Pi CLI 未返回有效的最终输出。' };
   }
   const output = parts.filter(part => part?.type === 'text').map(part => part?.text).join('');
-  if (!validOutput(output)) return { error: 'Agent 最终输出为空或超过大小限制。' };
+  if (!validOutput(output, limit)) return { error: 'Agent 最终输出为空或超过大小限制。' };
   if (typeof reply.provider === 'string' && typeof reply.model === 'string') {
     const model = reply.provider + '/' + reply.model;
     if (isModel(model)) evidence.model = model;
@@ -114,6 +114,7 @@ async function runAgent(input: AgentInput, signal: AbortSignal): Promise<AgentRe
   const executor = input.executor ?? 'codex';
   if (!isExecutor(executor) || !await isExecutorEntry(executor, input.bin) ||
       (executor === 'pi' && !isModel(input.model))) return { error: '执行器、入口文件或模型无效。' };
+  const limit = input.studio ? 32768 : 4096;
   const started = performance.now();
   const tempRoot = await realpath(tmpdir());
   const scratch = await mkdtemp(join(tempRoot, 'specmill-pilot-agent-'));
@@ -145,7 +146,7 @@ async function runAgent(input: AgentInput, signal: AbortSignal): Promise<AgentRe
     end.addEventListener('abort', stop, { once: true });
     const chunks: Buffer[] = [];
     // Pi streams token and reasoning deltas as JSON events before the bounded final answer.
-    const maxTransportBytes = executor === 'pi' ? 1024 * 1024 : 65536;
+    const maxTransportBytes = input.studio ? 4 * 1024 * 1024 : executor === 'pi' ? 1024 * 1024 : 65536;
     let bytes = 0;
     child.stdout.on('data', (chunk: Buffer) => {
       bytes += chunk.length;
@@ -169,7 +170,7 @@ async function runAgent(input: AgentInput, signal: AbortSignal): Promise<AgentRe
     }
     const events = Buffer.concat(chunks).toString('utf8').split('\n').reverse().map(parseJson);
     const evidence: AgentEvidence = { executor, protocol: 1, durationMs: Math.round(performance.now() - started) };
-    if (executor === 'pi') return readPiResult(events, evidence, input.model);
+    if (executor === 'pi') return readPiResult(events, evidence, input.model, limit);
     const event = events.find(event => event?.type === 'turn.completed');
     if (event?.usage && typeof event.usage === 'object') {
       const raw = event.usage as Record<string, unknown>;
@@ -179,12 +180,12 @@ async function runAgent(input: AgentInput, signal: AbortSignal): Promise<AgentRe
     const file = await open(finalMessage, 'r');
     try {
       const meta = await file.stat();
-      if (!meta.isFile() || meta.size < 1 || meta.size > 4096) return { error: 'Agent 最终输出为空或超过大小限制。' };
-      const buffer = Buffer.alloc(4097);
+      if (!meta.isFile() || meta.size < 1 || meta.size > limit) return { error: 'Agent 最终输出为空或超过大小限制。' };
+      const buffer = Buffer.alloc(limit + 1);
       const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
       if (bytesRead !== meta.size) return { error: 'Agent 最终输出不完整。' };
       const output = buffer.toString('utf8', 0, bytesRead);
-      return validOutput(output) ? { output, evidence } : { error: 'Agent 最终输出为空或超过大小限制。' };
+      return validOutput(output, limit) ? { output, evidence } : { error: 'Agent 最终输出为空或超过大小限制。' };
     } finally { await file.close(); }
   } finally {
     const actual = await realpath(scratch);

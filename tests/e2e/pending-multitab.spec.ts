@@ -25,7 +25,7 @@ test('pending checkpoints stay isolated across tabs of one change', async ({ pag
   try {
     await app.listen({ host: '127.0.0.1', port: 43231 });
     // 第一个标签页：登录并准备项目、工作区、变更与活跃会话。
-    await page.goto('http://127.0.0.1:43231');
+    await page.goto('http://127.0.0.1:43231' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('多标签项目');
@@ -51,7 +51,7 @@ test('pending checkpoints stay isolated across tabs of one change', async ({ pag
     await checkpoint.getByLabel('阻塞项').fill('无');
     await checkpoint.getByLabel('下一步').fill('验证第二个标签');
     // 第二个标签页：同一浏览器上下文共享站点存储，打开同一项目。
-    await second.goto('http://127.0.0.1:43231');
+    await second.goto('http://127.0.0.1:43231' + '/?classic');
     await second.getByLabel('本次登录口令').fill('test-owner');
     await second.getByRole('button', { name: '登录' }).click();
     await second.getByRole('button', { name: '打开 多标签项目' }).click();
@@ -130,7 +130,7 @@ test('a closed tab leaves only a request pointer for receipt verification', asyn
   const context = page.context();
   try {
     await app.listen({ host: '127.0.0.1', port: 43232 });
-    await page.goto('http://127.0.0.1:43232');
+    await page.goto('http://127.0.0.1:43232' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('指针项目');
@@ -168,7 +168,7 @@ test('a closed tab leaves only a request pointer for receipt verification', asyn
     // 关闭标签页：会话存储中的正文随之清除，新标签页只能看到请求标识指针。
     await page.close();
     const reopened = await context.newPage();
-    await reopened.goto('http://127.0.0.1:43232');
+    await reopened.goto('http://127.0.0.1:43232' + '/?classic');
     await reopened.getByLabel('本次登录口令').fill('test-owner');
     await reopened.getByRole('button', { name: '登录' }).click();
     await reopened.getByRole('button', { name: '打开 指针项目' }).click();

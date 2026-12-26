@@ -4,22 +4,87 @@
 // 报告离线安装是否成功（失败后回退允许联网的安装）。
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile, readFile, realpath } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { copyFile, cp, mkdir, mkdtemp, rm, writeFile, readFile, realpath, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const options = process.argv.slice(2);
+const browser = options[0] === '--browser';
+if (browser) options.shift();
+if (options.length && (options.length !== 2 || options[0] !== '--out-dir' || !options[1].trim())) {
+  throw new Error('用法 npm run verify:package -- [--browser] [--out-dir <目录>]');
+}
+const outputDir = options.length ? resolve(options[1]) : undefined;
 const report = [];
 const log = (line) => { report.push(line); console.log(line); };
 
+// Keep filenames as separate arguments. Windows npm.cmd otherwise passes them through cmd.exe.
+function npmCommand() {
+  if (process.platform !== 'win32') return ['npm'];
+  const npm = process.env.npm_execpath;
+  if (npm && /[\\/]npm-cli\.js$/i.test(npm)) return [process.execPath, npm];
+  const locations = [dirname(process.execPath), ...(process.env.PATH || '').split(delimiter).filter(Boolean)];
+  const cli = locations.map(dir => join(dir, 'node_modules/npm/bin/npm-cli.js')).find(file => existsSync(file));
+  if (!cli) throw new Error('未找到 npm 入口，请使用 npm run verify:package 运行。');
+  return [process.execPath, cli];
+}
+const [npm, ...npmArgs] = npmCommand();
+
+// npm still invokes Windows .cmd shims for native dependencies. Their launcher splits
+// paths containing shell metacharacters even when npm itself received literal arguments.
+let installRoot = tmpdir();
+if (process.platform === 'win32' && /[&^%!]/.test(installRoot)) {
+  const localTemp = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Temp');
+  if (!localTemp || /[&^%!]/.test(localTemp) || !existsSync(localTemp)) {
+    throw new Error('原生依赖的安装脚本需要不含 &、^、% 或 ! 的 Windows 临时目录，请调整 TEMP 后再试。');
+  }
+  installRoot = localTemp;
+  log('原生依赖安装改用当前用户的本地临时目录，避免 Windows 命令行拆分路径。');
+}
+const installDir = await mkdtemp(join(installRoot, 'specmill-verify-install-'));
 const workDir = await mkdtemp(join(tmpdir(), 'specmill-verify-'));
-const installDir = await mkdtemp(join(tmpdir(), 'specmill-verify-install-'));
 const dataDir = await mkdtemp(join(tmpdir(), 'specmill-verify-data-'));
 const repoDir = await mkdtemp(join(tmpdir(), 'specmill-verify-repo-'));
 const port = 43244;
 let server = null;
 let tgzPath = '';
+
+// The browser suite imports ../../src/server/app.js. Resolve that path to the installed
+// JS and keep the development tools separate from the package's runtime dependencies.
+async function verifyBrowser(packageDir) {
+  const root = join(await realpath(workDir), 'browser');
+  const links = [];
+  async function link(name, target) {
+    const path = join(root, name);
+    await symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir');
+    links.push(path);
+  }
+  await mkdir(join(root, 'tests', 'fixtures'), { recursive: true });
+  await mkdir(join(root, 'scripts'));
+  await cp(join(projectRoot, 'tests/e2e'), join(root, 'tests/e2e'), { recursive: true });
+  for (const file of ['playwright.config.ts', 'tests/fixtures/pilot-worker.mjs', 'tests/fixtures/team-worker.mjs',
+    'scripts/verify-review-restore.mjs']) await copyFile(join(projectRoot, file), join(root, file));
+  await copyFile(join(packageDir, 'package.json'), join(root, 'package.json'));
+  // The repository UI test uses a Vite server with mocked HTTP responses.
+  await copyFile(join(packageDir, 'dist/index.html'), join(root, 'index.html'));
+  await cp(join(packageDir, 'dist/assets'), join(root, 'public/assets'), { recursive: true });
+  try {
+    await link('node_modules', join(projectRoot, 'node_modules'));
+    await link('src', join(packageDir, 'dist-server'));
+    for (const name of ['dist', 'dist-cli']) await link(name, join(packageDir, name));
+    const result = spawnSync(process.execPath, [join(projectRoot, 'node_modules/@playwright/test/cli.js'), 'test'], {
+      cwd: root, windowsHide: true, stdio: 'inherit', env: { ...process.env, SPECMILL_TEST_PACKAGE_DIR: packageDir },
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error('安装产物浏览器验证未通过。');
+  } finally {
+    for (const path of links.reverse()) await unlink(path);
+  }
+  log('安装产物浏览器验证通过。');
+}
 
 function runGit(args) {
   const result = spawnSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: 'NUL', GIT_AUTHOR_NAME: '验证', GIT_AUTHOR_EMAIL: 'verify@example.com', GIT_COMMITTER_NAME: '验证', GIT_COMMITTER_EMAIL: 'verify@example.com' } });
@@ -29,28 +94,33 @@ function runGit(args) {
 
 try {
   // 1. 打包
-  const packDestination = process.platform === 'win32' ? `"${workDir}"` : workDir;
-  const tgzName = execFileSync('npm', ['pack', '--json', '--pack-destination', packDestination], { cwd: projectRoot, encoding: 'utf8', shell: process.platform === 'win32' });
+  const tgzName = execFileSync(npm, [...npmArgs, 'pack', '--json', '--pack-destination', workDir], { cwd: projectRoot, encoding: 'utf8' });
   const packed = JSON.parse(tgzName)[0];
   tgzPath = resolve(workDir, packed.filename);
   log(`打包完成：${packed.filename}（${packed.size} 字节，入口数 ${packed.entryCount}）`);
-  log(`安装包 SHA-256：${createHash('sha256').update(await readFile(tgzPath)).digest('hex')}`);
+  const packageBytes = await readFile(tgzPath);
+  log(`安装包 SHA-256：${createHash('sha256').update(packageBytes).digest('hex')}`);
   const names = packed.files.map(file => file.path);
   // 2. 内容检查：必需产物在；个人数据与开发产物不在
-  const required = ['package.json', 'README.md', 'dist/index.html', 'dist-server/server/main.js', 'dist-cli/cli/main.js',
-    'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py'];
+  const required = ['package.json', 'README.md', 'dist/index.html', 'dist/THIRD-PARTY-NOTICES.md',
+    'dist-server/server/main.js', 'dist-cli/cli/main.js', 'dist-server/server/studio/routes.js',
+    'dist-server/server/studio/jobs.js', 'dist-server/server/studio/review.js',
+    'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py',
+    'python/suggest_sources.py', 'python/suggest_mutations.py'];
   for (const item of required) if (!names.includes(item)) throw new Error(`安装包缺少必需文件：${item}`);
   const forbiddenPatterns = [/^tests\//, /^src\//, /^scripts\//, /^docs\//, /\.db$/, /^attachments\//, /cli-token/, /^playwright\.config/, /^tsconfig/];
-  const forbidden = names.filter(name => forbiddenPatterns.some(pattern => pattern.test(name)));
+  const allowedBuildPath = /^(?:(?:dist-server|dist-cli)\/[\w/-]+\.js|dist\/assets\/[\w-]+\.(?:css|js))$/;
+  const forbidden = names.filter(name => forbiddenPatterns.some(pattern => pattern.test(name)) ||
+    (!required.includes(name) && !allowedBuildPath.test(name)));
   if (forbidden.length > 0) throw new Error(`安装包含不应打包的内容：${forbidden.join('、')}`);
   log(`内容检查通过：${required.length} 项必需资源在位，无个人数据／测试产物／源码。`);
 
   // 3. 隔离安装（先尝试严格离线，失败后允许联网）
   let networkNeeded = false;
   const install = (offline) => {
-    // Windows 上 npm 是 .cmd，需要 shell；路径加引号避免空格问题。
-    const command = ['npm', 'install', '--no-audit', '--no-fund', '--no-save', '--package-lock=false', '--loglevel=error', '--prefix', `"${installDir}"`, ...(offline ? ['--offline'] : []), `"${tgzPath}"`].join(' ');
-    return spawnSync(command, { cwd: installDir, encoding: 'utf8', timeout: 240000, shell: process.platform === 'win32' });
+    const args = [...npmArgs, 'install', '--no-audit', '--no-fund', '--no-save', '--package-lock=false',
+      '--loglevel=error', '--prefix', installDir, ...(offline ? ['--offline'] : []), tgzPath];
+    return spawnSync(npm, args, { cwd: installDir, encoding: 'utf8', timeout: 240000 });
   };
   let installResult = install(true);
   if (installResult.status !== 0) {
@@ -63,6 +133,14 @@ try {
 
   const packageDir = join(installDir, 'node_modules', 'specmill');
   const packageJson = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
+  const notices = (await readFile(join(packageDir, 'dist/THIRD-PARTY-NOTICES.md'), 'utf8')).split(/^## /m);
+  for (const name of ['react', 'react-dom', 'scheduler']) {
+    const notice = notices.find(part => part.startsWith(name + ' - '));
+    if (!notice?.includes('Copyright') || !notice.includes('Permission is hereby granted')) {
+      throw new Error('安装包缺少前端依赖的许可文本 ' + name);
+    }
+  }
+  log('前端依赖许可文本检查通过。');
   if (!packageJson.bin || !packageJson.bin.specmill) throw new Error('安装产物缺少 specmill 可执行入口声明。');
   log(`安装产物入口：specmill → ${packageJson.bin.specmill}；specmill-cli → ${packageJson.bin['specmill-cli']}`);
 
@@ -73,7 +151,7 @@ try {
   runGit(['commit', '-q', '-m', 'spec']);
   const baseCommit = runGit(['rev-parse', 'HEAD']).trim();
   await writeFile(join(repoDir, 'test_example.py'), [
-    'import unittest',
+    'import unittest; from reader import Reader',
     'class Example(unittest.TestCase):',
     '    def test_example(self):',
     '        hit = Reader().parse("reader:1:3")',
@@ -82,13 +160,15 @@ try {
     '        self.assertIsNotNone(hit["end"])',
     '        self.assertTrue(hit["author"])',
     '',
+  ].join('\n'));
+  await writeFile(join(repoDir, 'reader.py'), [
     'class Reader:',
     '    def parse(self, text):',
     '        role, start, end = text.split(":")',
     '        return {"role": role, "start": int(start), "end": int(end), "author": role}',
     '',
   ].join('\n'));
-  runGit(['add', 'test_example.py']);
+  runGit(['add', 'test_example.py', 'reader.py']);
   runGit(['commit', '-q', '-m', 'test']);
 
   // 5. 从安装产物启动服务（任意工作目录，验证静态页面相对包根解析）
@@ -126,10 +206,26 @@ try {
 
   // 7. CLI 最小闭环：会话 → 观察 → 保存点 → 交接 → 释放
   const cli = (args) => {
-    const result = spawnSync(process.execPath, [join(packageDir, packageJson.bin['specmill-cli']), ...args, '--data-dir', dataDir, '--server', base, '--json'], { cwd: repoDir, encoding: 'utf8', timeout: 60000 });
+    const result = spawnSync(process.execPath, [join(packageDir, packageJson.bin['specmill-cli']), ...args.slice(0, 2), '--data-dir', dataDir, '--server', base, '--json', ...args.slice(2)], { cwd: repoDir, encoding: 'utf8', timeout: 60000 });
     if (result.status !== 0) throw new Error(`CLI ${args.join(' ')} 失败：${result.stderr}`);
     return JSON.parse(result.stdout);
   };
+  const consoleProject = await post('/api/v1/studio/projects', { name: '安装验证', repo: repoDir, requestId: 'check-studio' });
+  if (!consoleProject.id) throw new Error('新版控制台无法关联本机项目。');
+  const task = await post('/api/v1/studio/projects/' + consoleProject.id + '/issues',
+    { requestId: 'check-task', title: '检查跨工具交接', brief: '需求、问题和进度可读。' });
+  if (task.stage !== 'clarify' || !cli(['task', 'list']).issues.some(item => item.id === task.id)) {
+    throw new Error('CLI 没有读到网页创建的需求。');
+  }
+  const note = ['task', 'note', '--id', task.id, '--version', '1', '--message', '另一个终端补充的进度'];
+  const saved = cli(note);
+  if (saved.version !== 2 || cli(note).version !== 2) throw new Error('同一次交接没有幂等保存。');
+  const latest = cli(['task', 'show', '--id', task.id]);
+  const nextMarkdown = await readFile(join(latest.folder, 'NEXT.md'), 'utf8');
+  if (latest.events.length !== 2 || latest.events[1].actor !== '外部 Agent' ||
+      !nextMarkdown.includes(note.at(-1)) || latest.documents['NEXT.md'] !== nextMarkdown ||
+      !nextMarkdown.includes('--server ' + base)) throw new Error('CLI 和本机 Markdown 内容不一致。');
+  log('新版需求看板与跨 Agent 交接验证通过。');
   const grantFile = join(dataDir, 'verify-grant.json');
   const session = cli(['session', 'start', '--change', change.resourceId, '--workspace', workspace.resourceId, '--binding-version', '1', '--version', '1', '--tool', '安装验证工具', '--request-id', 'verify-session', '--grant-file', grantFile]);
   const observation = cli(['workspace', 'observe', '--workspace', workspace.resourceId, '--binding-version', '1', '--request-id', 'verify-observe', '--grant-file', grantFile]);
@@ -176,13 +272,33 @@ try {
     const sourceArgs = ['--test-map', map, '--test-source', 'test_example.py', '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit', head];
     const plan = join(workDir, 'plan.json');
     const mutations = join(workDir, 'mutations.json');
-    await writeFile(plan, JSON.stringify([{ ...draft[0], target: 'test_example:Reader.parse', path: [], fields: ['role', 'start', 'end'] }]));
-    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_mutate.py'), '--plan', plan, '--report', mutations], {
+    const reviewArgs = ['evidence', 'impact', ...common, '--base', baseCommit, '--python', python, '--report', xml, ...sourceArgs];
+    const analysis = cli([...reviewArgs, '--mutation-plan', plan]);
+    const generated = JSON.parse(await readFile(plan, 'utf8'));
+    if (analysis.suggestions?.[0]?.path !== 'reader.py' || analysis.suggestions[0].key !== 'example' ||
+        analysis.unmapped.join() !== 'reader.py' || generated.commit !== head || generated.plan.length !== 1 ||
+        generated.plan[0].target !== 'reader:Reader.parse' || generated.plan[0].fields.slice().sort().join() !== 'author,end,occurred_at,source_id,start') {
+      throw new Error('安装包未能从已提交源码和字段缺口生成预期的建议。');
+    }
+    const automatic = join(workDir, 'generated-results.json');
+    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_mutate.py'), '--plan', plan, '--confirm-commit', head, '--report', automatic], {
+      cwd: repoDir, timeout: 60000, windowsHide: true, stdio: 'pipe',
+    });
+    const reviewed = cli([...reviewArgs, '--mutations', automatic]);
+    const actual = new Map(reviewed.mutations.map(item => [item.field, item.reason]));
+    if (actual.size !== 5 || actual.get('start') !== 'passed' || actual.get('end') !== 'passed' ||
+        actual.get('occurred_at') !== 'not_hit' || actual.get('source_id') !== 'not_hit' || actual.get('author') !== 'passed') {
+      throw new Error('自动计划执行结果未区分漏检和路径未命中。');
+    }
+    log('安装包源码建议与变异计划复核通过。');
+    const manualPlan = join(workDir, 'manual-plan.json');
+    await writeFile(manualPlan, JSON.stringify([{ ...draft[0], target: 'reader:Reader.parse', path: [], fields: ['role', 'start', 'end'] }]));
+    execFileSync(python, ['-I', '-B', join(packageDir, 'python/specmill_mutate.py'), '--plan', manualPlan, '--report', mutations], {
       cwd: repoDir, timeout: 60000, windowsHide: true, stdio: 'pipe',
     });
     const impact = cli(['evidence', 'impact', ...common, '--base', baseCommit, '--test-map', map, '--mutations', mutations]);
     const preview = await (await fetch(`${base}/api/v1/changes/${sample.resourceId}/impact`, { headers: owner })).json();
-    if (impact.commit !== head || impact.rerunKeys.join() !== 'example' || impact.unmapped.length ||
+    if (impact.commit !== head || impact.rerunKeys.join() !== 'example' || impact.unmapped.join() !== 'reader.py' ||
         preview.status !== 'ready' || preview.impact.mutations.map(item => item.status).join() !== 'killed,survived,survived') {
       throw new Error('安装包影响分析或变异结果与样本不符。');
     }
@@ -212,6 +328,18 @@ try {
       throw new Error('安装包样本应仅保留一条证据，仍待人工验收。');
     }
     log('安装包 Python 报告采集通过。');
+    const scan = cli(['spec', 'check', '--change', sample.resourceId, '--baseline', baseline.resourceId]);
+    if (scan.conditionCount !== 1 || scan.source !== 'baseline') throw new Error('安装包未能核对冻结条件。');
+    const captured = cli(['test', 'run', ...common, '--baseline', baseline.resourceId, '--request-id', 'sample-capture',
+      '--test-source', 'test_example.py', '--test-map', map, '--python', python,
+      '--', python, '-I', '-B', join(packageDir, 'python/specmill_unittest.py'), '{report}', 'test_example']);
+    const executions = cli(['run', 'list', '--change', sample.resourceId]).executions;
+    const capture = executions.find(row => row.id === captured.resourceId)?.uploadContext?.capture;
+    if (executions.length !== 2 || !capture || capture.beforeHead !== head || capture.reportSha256 !== captured.collection.sha256 ||
+        captured.summary?.currentPasses !== 1 || captured.summary?.canComplete || captured.summary?.assertions[1]?.status !== 'missing') {
+      throw new Error('安装包未正确关联命令运行、提交和断言。');
+    }
+    log('安装包 CLI 本机测试采集通过。');
   } else log('未提供 SPECMILL_TEST_PYTHON，跳过可选 Python 运行验证。');
 
   // 8. 静态页面从安装产物可访问
@@ -219,6 +347,13 @@ try {
   const html = await page.text();
   if (page.status !== 200 || !html.includes('id="root"')) throw new Error('安装产物静态页面不可用');
   log('静态页面从安装产物可访问。');
+  if (browser) await verifyBrowser(await realpath(packageDir));
+  if (outputDir) {
+    await mkdir(outputDir, { recursive: true });
+    const output = join(outputDir, packed.filename);
+    await writeFile(output, packageBytes, { flag: 'wx' });
+    log('已保留本次安装验证使用的文件 ' + output);
+  }
   log('安装包验证全部通过。');
   process.exitCode = 0;
 } catch (error) {

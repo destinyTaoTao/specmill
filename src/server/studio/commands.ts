@@ -1,0 +1,128 @@
+import { randomUUID } from 'node:crypto';
+import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
+import { confirmRequirement, newRound } from './rounds.js';
+import { plans } from './files.js';
+import { event, StudioStore } from './store.js';
+import { manualReview } from './review.js';
+import { atStage, checkVersion, field, priority, requirement, requireThat, StudioError, type Input } from './validation.js';
+
+export function createTicket(store: StudioStore, projectId: string, data: Input, seed = false) {
+  const project = store.project(projectId);
+  const title = field(data.title, '标题', 160);
+  const brief = field(data.brief, '需求描述', 12000, false);
+  const issue: Ticket = {
+    id: randomUUID(), number: store.nextNumber(), projectId, title, brief, priority: priority(data.priority),
+    goal: title, scope: '', questions: [], criteria: [], stage: 'clarify', revision: 1, version: 0, base: '',
+    createdAt: new Date().toISOString(), updatedAt: '', rounds: [], events: [], revisions: [], originalTitle: title,
+  };
+  if (data.fromIssue !== undefined) {
+    const previous = store.read(field(data.fromIssue, '关联需求', 64));
+    const target = previous.rounds.at(-1)?.target;
+    requireThat(previous.projectId === projectId && previous.stage === 'done' && !previous.archived && !previous.job && target,
+      'NOT_DELIVERED', '只能基于同一项目中已交付且未归档的需求发起变更。');
+    checkVersion(previous, data);
+    issue.previous = { id: previous.id, number: previous.number, title: previous.title, target, revision: previous.revision };
+    issue.criteria = previous.criteria;
+    issue.scope = previous.scope;
+    (previous.followUps ??= []).push({ id: issue.id, number: issue.number, title });
+    event(previous, '提出后续变更', ticketKey(issue.number) + ' ' + title);
+    store.save(previous);
+    event(issue, '基于已交付需求提出变更', ticketKey(previous.number) + ' ' + previous.title);
+  } else event(issue, '提出需求', brief || title, project.example && seed ? '示例' : '我');
+  return store.save(issue);
+}
+export function update(issue: Ticket, data: Input, fromCli = false) {
+  const kind = fromCli ? 'note' : field(data.kind, '操作', 30);
+  checkVersion(issue, data);
+  requireThat(!issue.archived || kind === 'restore', 'ARCHIVED', '请先恢复这条归档需求。');
+  requireThat(!issue.job || kind === 'note', 'JOB_ACTIVE', '已有任务运行中，可先停止再修改。');
+  if (kind === 'note') {
+    event(issue, '补充进展', field(data.message, '进展'), fromCli ? '外部 Agent' : '我');
+    return;
+  }
+  if (!['priority', 'archive', 'restore'].includes(kind)) {
+    delete issue.error;
+    delete issue.errorCode;
+  }
+  switch (kind) {
+    case 'edit':
+      atStage(issue, 'clarify');
+      Object.assign(issue, requirement(data));
+      if (data.title !== undefined) issue.title = field(data.title, '标题', 160);
+      event(issue, '更新需求和澄清记录', issue.goal);
+      break;
+    case 'confirm': {
+      atStage(issue, 'clarify');
+      if (data.goal !== undefined) Object.assign(issue, requirement(data));
+      if (data.title !== undefined) issue.title = field(data.title, '标题', 160);
+      requireThat(!issue.questions.some(q => !q.answer), 'OPEN_QUESTIONS', '请先回答或移除未解决的问题。');
+      requireThat(issue.goal && issue.criteria.length, 'INCOMPLETE', '请填写目标和至少一条验收标准。');
+      confirmRequirement(issue);
+      event(issue, '确认第 ' + issue.revision + ' 版需求', issue.criteria.join('\n'));
+      break;
+    }
+    case 'revise':
+      atStage(issue, 'develop', 'test', 'review', 'accept', 'done');
+      requireThat(!issue.applied, 'ALREADY_APPLIED', '已应用到项目，请从最新代码另建一条需求。');
+      issue.stage = 'clarify'; issue.revision++;
+      delete issue.suggestions;
+      issue.changeReason = field(data.reason, '变更原因');
+      event(issue, '重新梳理需求', issue.changeReason);
+      break;
+    case 'savePlan':
+      atStage(issue, 'develop');
+      requireThat(!issue.rounds.at(-1)?.tasks.length, 'PLAN_LOCKED', '已启动开发，不能覆盖本轮任务。');
+      issue.suggestions = plans(data.tasks);
+      event(issue, '保存开发分工', issue.suggestions.map(t => t.title).join('、'));
+      break;
+    case 'replan': {
+      atStage(issue, 'develop');
+      const current = issue.rounds.at(-1);
+      requireThat(current?.tasks.length && !current.target, 'NO_TASKS', '当前分工还可以直接编辑。');
+      const reason = field(data.reason, '调整原因', 2000);
+      issue.suggestions = plans(current.tasks);
+      newRound(issue, current.reason);
+      event(issue, '重新分配开发任务', reason);
+      break;
+    }
+    case 'return': {
+      atStage(issue, 'test', 'review', 'accept');
+      const reason = field(data.reason, '退回原因');
+      newRound(issue, reason);
+      event(issue, '退回开发', reason);
+      break;
+    }
+    case 'takeover': {
+      atStage(issue, 'review');
+      const review = issue.rounds.at(-1)?.review;
+      const index = data.index;
+      requireThat(review && review.target === data.target && typeof index === 'number' && needsResponse(review, index) &&
+        review.panel[index].worker !== 'manual', 'WRONG_REVIEW', '只能接手当前尚未完成的评审任务。');
+      const member = review.panel[index];
+      event(issue, member.role + ' 改为手动接手', '原执行者 ' + workerNames[member.worker] + '，已提交的意见和核对记录保留。');
+      member.worker = 'manual';
+      break;
+    }
+    case 'opinion':
+    case 'vote': manualReview(issue, data); break;
+    case 'accept': {
+      atStage(issue, 'accept');
+      const round = issue.rounds.at(-1)!;
+      const test = round.tests.at(-1);
+      requireThat(round.target && round.target === data.target && round.review?.target === round.target &&
+        round.review.state === 'approved' && test?.passed && test.target === round.target,
+      'NO_CONSENSUS', '请完成同一版本的测试和一致评审后再确认交付。');
+      issue.stage = 'done';
+      event(issue, '确认交付', round.target);
+      round.deliveredAt = issue.updatedAt;
+      break;
+    }
+    case 'priority':
+      issue.priority = priority(data.priority);
+      event(issue, '调整优先级', priorities[issue.priority]);
+      break;
+    case 'archive': issue.archived = true; event(issue, '归档需求'); break;
+    case 'restore': issue.archived = false; event(issue, '恢复需求'); break;
+    default: throw new StudioError('INVALID_INPUT', '未知操作。', 400);
+  }
+}

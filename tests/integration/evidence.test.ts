@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { buildApp } from '../../src/server/app.js';
+import { readTestReport } from '../../src/cli/test-reports.js';
 import { sameFingerprint } from '../../src/server/storage/request-ids.js';
 import { decodeSecret, encodeSecret } from '../../src/shared/credentials.js';
+import { startRequestId } from '../../src/shared/test-run.js';
 import * as workspaceGit from '../../src/server/workspace/git.js';
 
 const runFile = promisify(execFile);
@@ -59,7 +61,322 @@ async function startSession(app: Awaited<ReturnType<typeof buildApp>>, changeId:
   return started.json() as { resourceId: string; generation: number };
 }
 
+async function captureFixture() {
+  const fixture = await setup(undefined, ['[test:sort] 按时间降序']);
+  const { app, workspaceId, changeId, ownerHeaders, specSha, dataDir, repoDir } = fixture;
+  const base = '/api/v1/changes/' + changeId;
+  const read = async (path: string) => (await app.inject({ url: base + '/' + path, headers: ownerHeaders })).json();
+  const frozen = await app.inject({ method: 'POST', url: base + '/baselines', headers: ownerHeaders, payload: {
+    requestId: 'freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1, path: 'spec.md', expectedSha256: specSha,
+      selection: '# 验收规格', criterionLinks: [null], previousSourceItemId: null },
+  } });
+  expect(frozen.statusCode, frozen.body).toBe(201);
+  await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+  const grant = join(dataDir, 'grant');
+  const cli = (...args: string[]) => runFile(process.execPath, [
+    '--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, resolve('src/cli/main.ts'), ...args.slice(0, 2),
+    '--data-dir', dataDir, '--server', headers.origin, '--change', changeId, '--grant-file', grant, '--json', ...args.slice(2),
+  ], { cwd: repoDir, timeout: 30000, windowsHide: true });
+  await cli('session', 'start', '--workspace', workspaceId, '--version', '2', '--binding-version', '1', '--tool', 'test-run', '--request-id', 'writer');
+  return { ...fixture, read, cli, baselineId: frozen.json().resourceId as string };
+}
+
+function runnerScript(failed = false) {
+  const status = failed ? 'failed' : 'passed';
+  const report = { success: !failed, numTotalTests: 1, numFailedTestSuites: Number(failed), numFailedTests: Number(failed),
+    testResults: [{ name: 'cases.test.ts', status, assertionResults: [{ title: '[sort] order', status, failureMessages: failed ? ['private failure'] : [] }] }] };
+  return `require('node:fs').writeFileSync(process.env.SPECMILL_REPORT, ${JSON.stringify(JSON.stringify(report))});`;
+}
+
 describe('execution evidence and acceptance targets', () => {
+  it('[test.run] runs Vitest once, checks both Git observations and distinguishes capture from user acceptance', async () => {
+    const { repoDir, git, read, cli, baselineId } = await captureFixture();
+    await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+    await writeFile(join(repoDir, 'sort.test.js'), "test('[sort] order', () => expect([1, 3].sort((a,b) => b-a)).toEqual([3, 1]));\n");
+    git(['add', '.']); git(['commit', '-qm', 'test']);
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    const vitest = join(dirname(createRequire(import.meta.url).resolve('vitest/package.json')), 'vitest.mjs');
+    const args = ['test', 'run', '--request-id', 'run-vitest', '--', process.execPath, vitest,
+      'run', '--globals', '--reporter=json', '--outputFile={report}'];
+    const result = JSON.parse((await cli(...args)).stdout);
+    expect(result).toMatchObject({ requestId: 'run-vitest', collection: { framework: 'vitest', baselineId, outcomes: [{ result: 'passed' }] },
+      summary: { claimedCommit: commit, claimedClean: true, currentPasses: 0, targetStatus: 'missing' } });
+    const runs = (await read('executions')).executions;
+    expect(runs).toMatchObject([{ result: 'passed', claimedCommit: commit, claimedClean: true, commitVerified: true,
+      uploadContext: { head: commit, dirty: false, capture: { runner: 'node', beforeHead: commit, durationMs: expect.any(Number),
+        commandSha256: expect.stringMatching(/^[a-f0-9]{64}$/), reportSha256: result.collection.sha256 } } }]);
+    expect((await read('evidence')).evidence).toMatchObject([{ result: 'passed', formal: true, actualCommit: commit }]);
+    expect((await read('review')).snapshot.decisionCount).toBe(0);
+    await expect(cli(...args)).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('TEST_ALREADY_STARTED') });
+    expect((await read('executions')).executions).toHaveLength(1);
+  }, 60000);
+
+  it('[test.run-npm] captures a native Playwright report through an npm script without passing workbench settings to the tests', async () => {
+    const { repoDir, git, read, cli, baselineId } = await captureFixture();
+    const modules = createRequire(import.meta.url);
+    await writeFile(join(repoDir, '.gitignore'), 'test-results/\n');
+    await writeFile(join(repoDir, 'package.json'), JSON.stringify({ scripts: { test: 'node run.cjs' } }));
+    await writeFile(join(repoDir, 'run.cjs'), `require(${JSON.stringify(modules.resolve('@playwright/test/cli'))});`);
+    await writeFile(join(repoDir, 'sort.spec.cjs'), [
+      `const { test, expect } = require(${JSON.stringify(modules.resolve('@playwright/test'))});`,
+      "test('[sort] order', () => {",
+      '  expect([1,3].sort((a,b) => b-a)).toEqual([3,1]);',
+      '  expect(process.env.SPECMILL_REPORT).toBeTruthy();',
+      '  expect(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE).toBe(process.env.SPECMILL_REPORT);',
+      "  expect(Object.keys(process.env).filter(key => /^SPECMILL_/i.test(key))).toEqual(['SPECMILL_REPORT']);",
+      '});',
+    ].join('\n'));
+    git(['add', '.']); git(['commit', '-qm', 'playwright']);
+    const receipt = JSON.parse((await cli('test', 'run', '--', 'npm', 'test', '--', 'test', '--reporter=json')).stdout);
+    expect(receipt.collection).toMatchObject({ framework: 'playwright', baselineId, outcomes: [{ result: 'passed' }] });
+    expect((await read('executions')).executions).toMatchObject([{ uploadContext: { capture: {
+      runner: 'npm', reportSha256: receipt.collection.sha256, beforeHead: git(['rev-parse', 'HEAD']).trim(),
+    } } }]);
+    expect((await read('review')).snapshot).toMatchObject({ evidenceCount: 1, decisionCount: 0 });
+  }, 60000);
+
+  it('[test.run-failure] records a failing report, returns a failure exit and never stores command arguments or logs', async () => {
+    const { read, cli } = await captureFixture();
+    const failed = await cli('test', 'run', '--', 'node', '-e',
+      runnerScript(true) + "console.log('local-only-argument');process.exitCode=7").catch(error => error);
+    expect(failed.code).toBe(1);
+    const receipt = JSON.parse(failed.stdout);
+    expect(receipt).toMatchObject({ requestId: expect.any(String), collection: { outcomes: [{ result: 'failed' }] } });
+    const runs = await read('executions');
+    expect(runs.executions).toMatchObject([{ exitStatus: '7', result: 'failed', uploadContext: { capture: { runner: 'node' } } }]);
+    const review = await read('review');
+    expect(review.criteria[0].blockingFailures).toHaveLength(1);
+    expect(JSON.stringify([runs, receipt, review, await read('evidence')])).not.toMatch(/private failure|local-only-argument/);
+    const nonzero = await cli('test', 'run', '--', 'node', '-e', runnerScript() + 'process.exitCode=1').catch(error => error);
+    expect(nonzero.code).toBe(1);
+    expect(JSON.parse(nonzero.stdout).collection.outcomes[0].result).toBe('inconclusive');
+    expect((await read('evidence')).evidence).toHaveLength(1);
+  }, 60000);
+
+  it('[test.run-worktree] refuses to launch on a dirty tree and rejects post-run changes even with a passing report', async () => {
+    const { cli, read, repoDir, dataDir, git } = await captureFixture();
+    const marker = join(dataDir, 'launched');
+    const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');` + runnerScript();
+    const dirty = join(repoDir, 'extra.txt');
+    await writeFile(dirty, 'pending');
+    await expect(cli('test', 'run', '--', 'node', '-e', script)).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('TEST_WORKTREE_DIRTY') });
+    await rm(dirty);
+    await expect(cli('test', 'run', '--baseline', 'stale', '--', 'node', '-e', script)).rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('BASELINE_CHANGED') });
+    await expect(cli('test', 'run', '--claimed-clean', 'true', '--', 'node', '-e', script)).rejects.toMatchObject({ code: 2 });
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(cli('test', 'run', '--', 'node', '-e', script + "require('node:fs').writeFileSync('extra.txt', 'changed');"))
+      .rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('TEST_WORKTREE_CHANGED') });
+    expect(await readFile(marker, 'utf8')).toBe('ran');
+    expect(await readFile(dirty, 'utf8')).toBe('changed');
+    git(['add', 'extra.txt']); git(['commit', '-qm', 'new head']);
+    await expect(cli('test', 'run', '--', 'node', '-e', script + "require('node:child_process').execFileSync('git',['checkout','--detach','HEAD~1']);"))
+      .rejects.toMatchObject({ code: 3, stderr: expect.stringContaining('TEST_WORKTREE_CHANGED') });
+    expect((await read('executions')).executions).toEqual([]);
+    expect((await read('evidence')).evidence).toEqual([]);
+  }, 90000);
+
+  it('[test.run-order] binds one start to one session and excludes failures registered during that execution', async () => {
+    const { app, read, dataDir, workspaceId, changeId, baselineId, headSha, ownerHeaders } = await captureFixture();
+    const { sessionId, generation, writerToken } = JSON.parse(await decodeSecret(await readFile(join(dataDir, 'grant'), 'utf8')));
+    const writer = { ...agentHeaders, 'x-specmill-writer-token': writerToken };
+    const grant = { writerSessionId: sessionId, generation };
+    const url = '/api/v1/workspaces/' + workspaceId + '/observations';
+    const testRun = { changeId, baselineId, requestId: 'long-test', runner: 'node', commandSha256: 'd'.repeat(64), nodeVersion: 'v24.22.3', platform: 'win32-x64' };
+    const startBody = { requestId: startRequestId(testRun.requestId), expectedBindingVersion: 1, selectedUntracked: [], testRun, ...grant };
+    const spoof = await app.inject({ method: 'POST', url, headers: ownerHeaders, payload: startBody });
+    expect(spoof.statusCode).toBe(400);
+    const [left, right] = await Promise.all([1, 2].map(() => app.inject({ method: 'POST', url, headers: writer, payload: startBody })));
+    expect([left.statusCode, right.statusCode].sort()).toEqual([201, 409]);
+    const start = (left.statusCode === 201 ? left : right).json();
+    expect(start.testHead).toBe(headSha);
+    const capture = { observationId: start.resourceId, durationMs: 1000 };
+    const submit = (requestId: string, result: 'failed' | 'passed', observed?: typeof capture) => app.inject({
+      method: 'POST', url: '/api/v1/changes/' + changeId + '/executions', headers: writer,
+      payload: { requestId, workspaceId, ...grant, payload: { method: 'Vitest', result, claimedClean: true, claimedCommit: headSha,
+        exitStatus: result === 'failed' ? '1' : '0', capture: observed,
+        report: { baselineId, framework: 'vitest', sha256: 'e'.repeat(64), tests: [{ key: 'sort', result, file: 'sort.test.ts' }] } } },
+    });
+    const fail = await submit('in-between', 'failed');
+    expect(fail.statusCode, fail.body).toBe(201);
+    const reused = await submit('wrong-id', 'passed', capture);
+    expect(reused.statusCode).toBe(409);
+    expect(reused.json().code).toBe('INVALID_TEST_START');
+    const pass = await submit('long-test', 'passed', capture);
+    expect(pass.statusCode, pass.body).toBe(201);
+    expect((await submit('long-test', 'passed', capture)).json()).toEqual(pass.json());
+    const criterion = (await read('review')).criteria[0];
+    expect(criterion.blockingFailures).toHaveLength(1);
+    expect(criterion.evidence).toMatchObject([{ executionId: pass.json().resourceId, retestThrough: 0 }]);
+    expect((await read('executions')).executions).toHaveLength(2);
+  }, 60000);
+
+  it('[test.run-invalid] refuses arbitrary or absent reports, missing executables, interrupted runs and stale outputs', async () => {
+    const { read, cli } = await captureFixture();
+    await expect(cli('test', 'run')).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('INVALID_ARGUMENT') });
+    await expect(cli('test', 'run', '--', 'specmill-never-installed.exe')).rejects.toMatchObject({ code: 6, stderr: expect.stringContaining('TEST_LAUNCH_FAILED') });
+    await expect(cli('test', 'run', '--', 'node', '-e', 'process.exit(0)')).rejects.toMatchObject({ code: 5, stderr: expect.stringContaining('TEST_REPORT_MISSING') });
+    await expect(cli('test', 'run', '--', 'node', '-e', "require('node:fs').writeFileSync(process.env.SPECMILL_REPORT, '{}')"))
+      .rejects.toMatchObject({ code: 5, stderr: expect.stringContaining('INVALID_TEST_REPORT') });
+    await expect(cli('test', 'run', '--timeout-ms', '1000', '--', 'node', '-e', runnerScript() + 'setInterval(() => {}, 60000)'))
+      .rejects.toMatchObject({ code: 5, stderr: expect.stringContaining('TEST_TIMEOUT') });
+    expect((await read('executions')).executions).toEqual([]);
+    expect((await read('evidence')).evidence).toEqual([]);
+  }, 90000);
+
+  it('[impact.review] keeps inferred source links separate and compares Vitest fields from the same report', async () => {
+    const { app, dataDir, repoDir, workspaceId, changeId, ownerHeaders, git } =
+      await setup(undefined, ['[test:quote] [assert:start] 保留角色和起止位置']);
+    const file = join(repoDir, 'reader.test.ts');
+    const testTitle = '[quote] result';
+    await writeFile(file, [
+      "import { read } from './reader';", "it('[quote] result', () => {", '  const hit = read();',
+      '  expect(hit.start).toBe(1);', '});',
+      // The report selects the top-level case, even though a different suite uses the same title.
+      "describe('other', () => { it('[quote] result', () => {}); });", '',
+    ].join('\n'));
+    git(['add', '.']);
+    git(['commit', '-qm', 'test']);
+    const base = git(['rev-parse', 'HEAD']).trim();
+    await writeFile(join(repoDir, 'reader.ts'), 'export function read() { return { start: 1, end: 3, role: "a" }; }\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'reader']);
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    const grant = join(dataDir, 'grant');
+    const report = join(dataDir, 'report.json');
+    const map = join(dataDir, 'map.json');
+    const payload = { success: true, numTotalTests: 1, numFailedTestSuites: 0, numFailedTests: 0,
+      testResults: [{ name: file, status: 'passed', assertionResults: [
+        { title: testTitle, status: 'passed', failureMessages: [], ancestorTitles: [] }] }] };
+    await writeFile(report, JSON.stringify(payload));
+    await writeFile(map, JSON.stringify([{ key: 'quote', test: readTestReport(payload).cases[0].id }]));
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    const modules = createRequire(import.meta.url);
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, [
+      '--import', pathToFileURL(modules.resolve('tsx')).href, resolve('src/cli/main.ts'), ...args,
+      '--workspace', workspaceId, '--change', changeId, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'],
+    { cwd: repoDir, timeout: 20000 })).stdout);
+    const args = ['evidence', 'impact', '--base', base, '--typescript', modules.resolve('typescript'),
+      '--report', report, '--claimed-clean', 'true', '--claimed-commit', commit];
+    await expect(cli(...args, '--exit-status', '0')).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('--test-source') });
+    const local = await cli(...args, '--test-source', 'reader.test.ts', '--exit-status', '1');
+    expect(local.fields.map((item: {status: string}) => item.status)).toEqual(['unchecked', 'unchecked', 'unchecked']);
+    expect(local.suggestions).toBeUndefined();
+    await cli('session', 'start', '--grant-file', grant, '--version', '1', '--binding-version', '1', '--tool', 'review', '--request-id', 'start');
+    const preview = await cli(...args, '--exit-status', '0', '--test-map', map, '--grant-file', grant);
+    expect(preview).toMatchObject({ unmapped: ['reader.ts'], affected: [], rerunKeys: [], candidateKeys: ['quote'],
+      suggestions: [{ key: 'quote', path: 'reader.ts', testPath: 'reader.test.ts', symbol: 'read', line: 3 }],
+      suggested: [{ index: 1, keys: ['quote'] }],
+      fields: [{ field: 'start', declared: true, status: 'covered' }, { field: 'role', declared: false, status: 'missing' },
+        { field: 'end', declared: false, status: 'missing' }] });
+    expect(preview.mutationPlan).toBeUndefined();
+    const ref = '/api/v1/changes/' + changeId;
+    const saved = (await app.inject({ url: ref + '/impact', headers: ownerHeaders })).json();
+    expect(saved.summary.fields).toEqual(preview.fields);
+    expect(preview.inferredTestSources).toEqual(['reader.test.ts']);
+    expect(saved.impact.inferredTestSources).toBeUndefined();
+    expect((await app.inject({ url: ref + '/field-coverage', headers: ownerHeaders })).json()).toEqual({ status: 'absent' });
+    expect((await app.inject({ url: ref + '/executions', headers: ownerHeaders })).json().executions).toEqual([]);
+    await mkdir(join(repoDir, 'other'));
+    await writeFile(join(repoDir, 'other', 'reader.test.ts'), 'throw new Error("wrong file");');
+    git(['add', '.']);
+    git(['commit', '-qm', 'duplicate basename']);
+    const head = git(['rev-parse', 'HEAD']).trim();
+    const duplicate = [...args.slice(0, -1), head, '--exit-status', '0', '--test-map', map];
+    await expect(cli(...duplicate)).rejects.toMatchObject({ code: 5, stderr: expect.stringContaining('--test-source') });
+    const selected = await cli(...duplicate, '--test-source', 'reader.test.ts');
+    expect(selected.inferredTestSources).toBeUndefined();
+    expect(selected.fields).toEqual(preview.fields);
+  }, 45000);
+
+  it.runIf(process.env.SPECMILL_TEST_PYTHON)('reviews changed source and field gaps against one frozen version, without running the tests', async () => {
+    const { app, dataDir, repoDir, workspaceId, changeId, ownerHeaders, git, headSha, specSha } =
+      await setup(undefined, ['[test:excerpt] [assert:role,start] 核对角色、发生时间与起止位置']);
+    const ref = '/api/v1/changes/' + changeId;
+    const freeze = await app.inject({ method: 'POST', url: ref + '/baselines', headers: ownerHeaders,
+      payload: { requestId: 'freeze', expectedVersion: 1, payload: { workspaceId, expectedBindingVersion: 1,
+        path: 'spec.md', expectedSha256: specSha, selection: '# 验收规格', criterionLinks: [null], previousSourceItemId: null } } });
+    expect(freeze.statusCode).toBe(201);
+    const edited = await app.inject({ method: 'PATCH', url: ref, headers: ownerHeaders, payload: {
+      requestId: 'edit', expectedVersion: 2, payload: { title: '新草案', goal: '', scope: '', nonGoals: '', criteria: ['[test:excerpt] [assert:secret] 新要求'] },
+    } });
+    expect(edited.statusCode).toBe(200);
+    await writeFile(join(repoDir, 'source.py'), 'class Reader:\n    def read(self):\n        return {"start": 1, "end": 2, "role": "reader", "occurred_at": 4}\n');
+    await writeFile(join(repoDir, 'test_example.py'), [
+      'import unittest', 'from source import Reader', 'raise RuntimeError("must never import")',
+      'class Sample(unittest.TestCase):', '    def test_read(self):', '        hit = Reader().read()',
+      '        self.assertEqual(hit["start"], 1)', '        self.assertTrue(hit["end"])', '',
+    ].join('\n'));
+    git(['add', '.']);
+    git(['commit', '-qm', 'reader']);
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    const grant = join(dataDir, 'grant');
+    const report = join(dataDir, 'report.xml');
+    const map = join(dataDir, 'map.json');
+    const plan = join(dataDir, 'plan.json');
+    await writeFile(join(dataDir, 'cli-token'), await encodeSecret(testAgentToken));
+    await writeFile(map, JSON.stringify([{ key: 'excerpt', test: 'test_example.Sample.test_read' }]));
+    await writeFile(report, '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase classname="test_example.Sample" name="test_read"/></testsuite>');
+    const cli = async (...args: string[]) => JSON.parse((await runFile(process.execPath, [
+      '--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, resolve('src/cli/main.ts'), ...args,
+      '--workspace', workspaceId, '--change', changeId, '--data-dir', dataDir, '--server', 'http://127.0.0.1:43226', '--json'],
+    { cwd: repoDir, timeout: 20000 })).stdout);
+    const session = await cli('session', 'start', '--grant-file', grant, '--version', '3', '--binding-version', '1', '--tool', 'review', '--request-id', 'start');
+    const args = ['evidence', 'impact', '--base', headSha, '--python', process.env.SPECMILL_TEST_PYTHON!, '--test-map', map,
+      '--report', report, '--exit-status', '0', '--claimed-clean', 'true', '--claimed-commit'];
+    const read = async () => (await app.inject({ url: ref + '/impact', headers: ownerHeaders })).json();
+    await expect(cli(...args, headSha, '--mutation-plan', plan)).rejects.toMatchObject({ code: 5 });
+    await expect(cli(...args, commit, '--mutation-plan', join(repoDir, 'plan.json'))).rejects.toMatchObject({ code: 2 });
+    await expect(cli(...args, commit, '--mutation-plan', plan, '--grant-file', join(dataDir, 'absent'))).rejects.toMatchObject({ code: 6 });
+    await expect(readFile(plan)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await read()).toEqual({ status: 'absent' });
+    const local = await cli(...args, commit, '--mutation-plan', plan, '--grant-file', grant);
+    expect(local.inferredTestSources).toEqual(['test_example.py']);
+    const explicit = await cli(...args, commit, '--test-source', 'test_example.py');
+    expect(explicit.inferredTestSources).toBeUndefined();
+    expect(explicit.coverage).toEqual(local.coverage);
+    expect(explicit.mutationPlan).toEqual(local.mutationPlan);
+    const preview = await read();
+    expect(preview.status).toBe('ready');
+    expect(preview.summary.fields).toEqual(local.fields);
+    expect(local.fields.map((item: { field: string; status: string }) => item.field + '/' + item.status).sort())
+      .toEqual(['end/unknown', 'occurred_at/missing', 'role/missing', 'start/covered']);
+    expect(local.suggestions).toContainEqual(expect.objectContaining({ key: 'excerpt', path: 'source.py', testPath: 'test_example.py' }));
+    expect(local.unmapped).toContain('source.py');
+    const draft = JSON.parse(await readFile(plan, 'utf8'));
+    expect(draft).toEqual({ format: 'specmill-mutation-plan-v1', commit, plan: preview.impact.mutationPlan.plan });
+    expect(draft.plan).toMatchObject([{ key: 'excerpt', target: 'source:Reader.read', path: [] }]);
+    expect(draft.plan[0].fields.sort()).toEqual(['end', 'occurred_at', 'role']);
+    expect(JSON.stringify(preview)).not.toContain('must never import');
+    await expect(cli(...args, commit, '--mutation-plan', plan)).rejects.toMatchObject({ code: 6 });
+    const token = JSON.parse(await decodeSecret(await readFile(grant, 'utf8'))).writerToken;
+    const { coverage, mutationPlan } = preview.impact;
+    const [link] = preview.impact.suggestions;
+    expect(link.functionImpact).toEqual({ status: 'hit', side: 'commit', start: 2, end: 3, changed: 2 });
+    expect(preview.impact.files).toContainEqual(expect.objectContaining({ path: link.path, status: 'A' }));
+    for (const change of [{ coverage: { ...coverage, commit: headSha } }, { coverage: { ...coverage, mappingSha256: 'f'.repeat(64) } },
+      { coverage: { ...coverage, tests: [{ ...coverage.tests[0], inventory: { complete: false, fields: [] } }] },
+        mutationPlan: { plan: [{ ...draft.plan[0], fields: ['role', 'start', 'occurred_at', 'end'] }], skipped: [] } },
+      { coverage: { ...coverage, version: 1 } }, { coverage: undefined }, { coverage: { ...coverage, passed: false } },
+      { suggestions: [link, link] }, { suggestions: [{ ...link, key: 'missing' }] }, { suggestions: [{ ...link, testPath: '../bad.py' }] },
+      { suggestions: [{ ...link, path: 'unrelated.py' }] }, { files: preview.impact.files.map((file: object) => ({ ...file, keys: ['excerpt'] })) },
+      ...[{ ...link.functionImpact, start: 4 }, { ...link.functionImpact, changed: 1 }, { ...link.functionImpact, changed: 4 },
+        { ...link.functionImpact, side: 'base' }, { status: 'miss', start: 2, end: 3 }, { status: 'unknown', changed: 2 }]
+        .map(functionImpact => ({ suggestions: [{ ...link, functionImpact }] })),
+      { files: preview.impact.files.map((file: {path: string}) => file.path === link.path ? { ...file, status: 'M' } : file),
+        suggestions: [{ ...link, functionImpact: { status: 'miss', start: 2, end: 3, changed: 2 } }] },
+      ...[{ fields: ['start'] }, { path: ['..'] }, { target: 'bad' }, { test: 'other.Sample.test_read' }].map(item =>
+        ({ mutationPlan: { ...mutationPlan, plan: [{ ...draft.plan[0], ...item }] } }))]) {
+      const reply = await app.inject({ method: 'POST', url: ref + '/impact', headers: { ...agentHeaders, 'x-specmill-writer-token': token },
+        payload: { writerSessionId: session.resourceId, generation: session.generation, impact: { ...preview.impact, ...change } } });
+      expect([400, 422]).toContain(reply.statusCode);
+    }
+    expect(await read()).toEqual(preview);
+    expect((await app.inject({ url: ref + '/executions', headers: ownerHeaders })).json().executions).toEqual([]);
+    expect(git(['status', '--porcelain'])).toBe('');
+    git(['commit', '--allow-empty', '-qm', 'move']);
+    expect(await read()).toEqual({ status: 'stale' });
+  }, 45000);
+
   it('[impact.diff] publishes impact against frozen criteria and invalidates it on HEAD drift without writing evidence', async () => {
     const { app, dataDir, repoDir, workspaceId, changeId, ownerHeaders, git, headSha, specSha } =
       await setup(undefined, ['[test:excerpt] 摘录可追溯', '检查说明']);
@@ -204,6 +521,15 @@ describe('execution evidence and acceptance targets', () => {
     const unchecked = (await check('no-source')).summary.assertions;
     expect(unchecked.map((f: { status: string }) => f.status)).toEqual(Array(5).fill('unchecked'));
     expect(JSON.stringify(unchecked)).not.toMatch(/issue|suggestion/);
+    // Replaying the earlier scan cannot make the newer report look checked or hide the older findings.
+    const replay = await check('scan', ...args);
+    expect(replay.summary.assertions).toEqual(unchecked);
+    const refreshed = await cli('review', 'show');
+    const [latest, older] = refreshed.criteria[0].evidence;
+    expect(latest.assertions).toEqual(unchecked.slice(0, 2).map(({ key, field, status }: { key: string; field: string; status: string }) => ({ key, field, status })));
+    expect(older.executionId).toBe(result.resourceId);
+    expect(older.assertions).toEqual(review.criteria[0].assertions);
+    expect(refreshed.snapshot).toMatchObject({ evidenceCount: 4, decisionCount: 0 });
   }, 60000);
 
   it('[mapping.suggest] proposes a separate reusable map against frozen criteria without writing evidence or overwriting files', async () => {

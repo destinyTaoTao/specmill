@@ -169,12 +169,15 @@ describe('restore from recovery package', () => {
     const target = await setup(43219, undefined, 'workspace-order-target');
     const restored = await target.app.inject({ method: 'POST', url: '/api/v1/restore?requestId=workspace-order-restore', headers: { ...target.ownerHeaders, 'content-type': 'application/octet-stream' }, payload: archive.rawPayload });
     expect(restored.statusCode).toBe(201);
+    const listBindings = async () => (await target.app.inject({ url: `/api/v1/projects/${source.projectId}/workspaces`, headers: target.ownerHeaders })).json().workspaces;
+    expect(await listBindings()).toEqual(workspaceIds.map(() => expect.objectContaining({ version: 1, needsBinding: true })));
     const restoredReplay = await target.app.inject({ method: 'POST', url: `/api/v1/changes/${source.changeId}/acceptance-targets`, headers: target.ownerHeaders, payload: { requestId: exportedExplicitBody.requestId, payload: { workspaceId: workspaceIds[0], commit } } });
     expect(restoredReplay.statusCode).toBe(201);
     expect(restoredReplay.json()).toEqual(exportedExplicit.json());
     const rebound = await target.app.inject({ method: 'POST', url: `/api/v1/projects/${source.projectId}/workspaces`, headers: target.ownerHeaders,
       payload: { requestId: 'workspace-order-rebind', expectedVersion: 1, payload: { workspaceId: workspaceIds[1], path: otherDir } } });
     expect(rebound.statusCode).toBe(200);
+    expect(await listBindings()).toContainEqual(expect.objectContaining({ id: workspaceIds[1], version: 2, needsBinding: false }));
     const afterTarget = await submitTarget(target.app, target.ownerHeaders, 'workspace-order-after');
     expect(afterTarget.statusCode).toBe(201);
     const after = (await target.app.inject({ url: `/api/v1/changes/${source.changeId}/acceptance-targets`, headers: target.ownerHeaders })).json().targets.find((item: { id: string }) => item.id === afterTarget.json().resourceId);

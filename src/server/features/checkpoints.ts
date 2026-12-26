@@ -42,10 +42,26 @@ export function registerCheckpoints(app: FastifyInstance, db: Database.Database,
     return error(request, reply, 404, 'NOT_FOUND', '没有找到该请求的已保存回执。');
   });
 
-  app.get<{ Params: { changeId: string } }>('/api/v1/changes/:changeId/checkpoints', async (request, reply) => {
-    if (!db.prepare('SELECT 1 FROM changes WHERE id = ?').get(request.params.changeId)) return error(request, reply, 404, 'NOT_FOUND', '变更不存在。');
-    const rows = db.prepare('SELECT p.id, p.cycle, p.record_version AS recordVersion, p.draft_revision_id AS draftRevisionId, p.baseline_id AS baselineId, p.writer_session_id AS writerSessionId, p.observation_id AS observationId, p.actor, p.goal, p.done, p.failures, p.unverified, p.blockers, p.next_steps AS nextSteps, p.created_at AS createdAt, o.path AS observationPath, o.binding_version AS observationBindingVersion, o.created_at AS observationCreatedAt, o.data_json AS observationJson FROM checkpoints p JOIN workspace_observations o ON o.id = p.observation_id WHERE p.change_id = ? ORDER BY p.record_version DESC').all(request.params.changeId) as { observationJson: string }[];
-    return { checkpoints: rows.map(({ observationJson, ...row }) => { const observation = JSON.parse(observationJson) as { stable: boolean; limitations: string[] }; return { ...row, observationStable: observation.stable, observationLimitations: observation.limitations }; }) };
+  app.get<{ Params: { changeId: string }; Querystring: { latest?: '1' } }>('/api/v1/changes/:changeId/checkpoints', {
+    schema: { querystring: { type: 'object', properties: { latest: { type: 'string', const: '1' } } } },
+  }, async (request, reply) => {
+    const { changeId } = request.params;
+    const latest = request.query.latest === '1';
+    const change = db.prepare('SELECT version, current_checkpoint_id AS checkpointId FROM changes WHERE id = ?').get(changeId) as { version: number; checkpointId: string | null } | undefined;
+    if (!change) return error(request, reply, 404, 'NOT_FOUND', '变更不存在。');
+    const rows = db.prepare(`SELECT p.id, p.cycle, p.record_version AS recordVersion, p.draft_revision_id AS draftRevisionId,
+        p.baseline_id AS baselineId, p.writer_session_id AS writerSessionId, p.observation_id AS observationId, p.actor,
+        p.goal, p.done, p.failures, p.unverified, p.blockers, p.next_steps AS nextSteps, p.created_at AS createdAt,
+        o.workspace_id AS observationWorkspaceId, o.path AS observationPath, o.binding_version AS observationBindingVersion,
+        o.created_at AS observationCreatedAt, o.data_json AS observationJson
+      FROM checkpoints p JOIN workspace_observations o ON o.id = p.observation_id
+      WHERE p.change_id = ? ${latest ? 'AND p.id = ?' : 'ORDER BY p.record_version DESC'}`)
+      .all(latest ? [changeId, change.checkpointId] : [changeId]) as { observationJson: string; observationWorkspaceId: string }[];
+    const checkpoints = rows.map(({ observationJson, observationWorkspaceId, ...row }) => {
+      const observation = JSON.parse(observationJson) as { stable: boolean; limitations: string[] };
+      return { ...row, ...(latest ? { observationWorkspaceId } : {}), observationStable: observation.stable, observationLimitations: observation.limitations };
+    });
+    return latest ? { changeVersion: change.version, checkpoints } : { checkpoints };
   });
 
   app.post<{ Params: { changeId: string }; Body: Input }>('/api/v1/changes/:changeId/checkpoints', {

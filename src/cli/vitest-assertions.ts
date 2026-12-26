@@ -145,8 +145,7 @@ function assertedFields(ts: typeof TS, call: TS.CallExpression, fixtures: Set<st
   return keys.length ? keys : undefined;
 }
 
-function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Scan | undefined)[] {
-  const file = ts.createSourceFile('test.ts', source, ts.ScriptTarget.Latest);
+export function locateVitestCases(ts: typeof TS, file: TS.SourceFile, tests: TestLocation[]) {
   const line = (node: TS.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
   const titles = new Set(tests.map(test => test.title));
   const definitions = new Map<string, Definition[]>();
@@ -171,6 +170,20 @@ function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Sca
     }
   }
 
+  // The parser can recover plausible-looking calls even from a truncated test.
+  const diagnostics = (file as TS.SourceFile & { parseDiagnostics?: readonly TS.Diagnostic[] }).parseDiagnostics;
+  if (diagnostics?.length === 0 && !shadowsVitest(ts, file.statements)) index(file.statements, []);
+  return tests.map(({ title, ancestors }) => {
+    const candidates = definitions.get(title) ?? [];
+    const matches = ancestors ? candidates.filter(test =>
+      test.ancestors.length === ancestors.length && ancestors.every((part, i) => part === test.ancestors[i])) : candidates;
+    return matches.length === 1 ? matches[0] : undefined;
+  });
+}
+
+function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Scan | undefined)[] {
+  const file = ts.createSourceFile('test.ts', source, ts.ScriptTarget.Latest);
+  const line = (node: TS.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
   function containsExpect(node: TS.Node): boolean {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'expect') return true;
     return !!ts.forEachChild(node, containsExpect);
@@ -216,16 +229,9 @@ function inspectFile(ts: typeof TS, source: string, tests: TestLocation[]): (Sca
     return { checks, incomplete };
   }
 
-  // The parser can recover plausible-looking calls even from a truncated test.
-  const diagnostics = (file as TS.SourceFile & { parseDiagnostics?: readonly TS.Diagnostic[] }).parseDiagnostics;
-  if (diagnostics?.length === 0 && !shadowsVitest(ts, file.statements)) index(file.statements, []);
   const scanned = new Map<Definition, Scan>();
-  return tests.map(({ title, ancestors }) => {
-    const candidates = definitions.get(title) ?? [];
-    const matches = ancestors ? candidates.filter(test =>
-      test.ancestors.length === ancestors.length && ancestors.every((part, i) => part === test.ancestors[i])) : candidates;
-    const [match] = matches;
-    if (matches.length !== 1 || !match.body) return;
+  return locateVitestCases(ts, file, tests).map(match => {
+    if (!match?.body) return;
     const result = scanned.get(match) ?? { line: match.line, ...scan(match.body) };
     scanned.set(match, result);
     return result;

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useState } from 'react';
 import { compareField, type CoveragePreview } from '../shared/field-coverage';
 import { applyFields, suggestFields } from '../shared/field-suggestions';
-import { readJson } from './api';
+import { getJson } from './api';
 import { TestAdvice } from './TestAdvice';
 
 type Props = {
@@ -37,8 +37,7 @@ function Coverage({ rows, refresh, ...props }: Props & { rows: Suggestion[]; ref
     if (!changeId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void fetch(`/api/v1/changes/${encodeURIComponent(changeId)}/field-coverage`, { signal, cache: 'no-store' })
-      .then(response => readJson<CoveragePreview>(response, '读取字段覆盖失败。'))
+    void getJson<CoveragePreview>(`/api/v1/changes/${encodeURIComponent(changeId)}/field-coverage`, '读取字段覆盖失败。', signal)
       .then(result => { if (!signal.aborted) setPreview(result); })
       .catch(() => { if (!signal.aborted) setPreview('error'); });
     return () => controller.abort();

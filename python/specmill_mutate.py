@@ -284,6 +284,7 @@ def evaluate(tree, plan, timeout, env):
 def main():
     cli = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     cli.add_argument("--plan", required=True, type=Path)
+    cli.add_argument("--confirm-commit", help="Full commit reviewed for a generated plan")
     cli.add_argument("--report", required=True, type=Path)
     cli.add_argument("--timeout", type=int, default=30)
     args = cli.parse_args()
@@ -295,13 +296,21 @@ def main():
     if len(data) > 128 * 1024:
         raise ValueError()
     try:
-        plan = validate_plan(json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object))
+        draft = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object)
+        if isinstance(draft, dict):
+            if (draft.keys() != {"format", "commit", "plan"} or draft["format"] != "specmill-mutation-plan-v1"
+                    or not args.confirm_commit or args.confirm_commit != draft["commit"]):
+                cli.error("Review the generated plan and pass --confirm-commit with its full commit.")
+            draft = draft["plan"]
+        plan = validate_plan(draft)
     except (ValueError, RecursionError):
         cli.error("Invalid mutation plan. Check test and target names (up to 255 characters), paths and unique key/field pairs.")
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1",
                GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="")
     commit = clean_head(env)
+    if args.confirm_commit is not None and args.confirm_commit != commit:
+        cli.error("The reviewed commit does not match HEAD. Regenerate the plan.")
     if Path(tempfile.gettempdir()).resolve().is_relative_to(Path.cwd().resolve()):
         raise ValueError()
     with tempfile.TemporaryDirectory() as folder:

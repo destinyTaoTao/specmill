@@ -6,14 +6,26 @@ import { containsCommits, identifyWorkspace, ObservationTempInsideWorkspace, obs
 import { checkProjectCapacity, projectRecordBytes } from '../storage/project-capacity.js';
 import { requestIdUsedElsewhere } from '../storage/request-ids.js';
 import type { WriterAuthorization } from './writer-sessions.js';
+import { startRequestId, type TestRunStart } from '../../shared/test-run.js';
+import { lastFailure, testRunSchema } from './test-runs.js';
 
 type BindInput = { requestId: string; expectedVersion: number | null; payload: { workspaceId: string | null; path: string; confirmUnverified?: boolean } };
 type Receipt = { requestId: string; resourceId: string; recordVersion: number; committedAt: string };
 type Previous = { fingerprint: string; resourceId: string; recordVersion: number; committedAt: string };
 
+// A restore retains the path and version, but deliberately drops the repository binding.
+export function workspaceBindings(db: Database.Database, projectId?: string) {
+  const rows = db.prepare(`SELECT w.id, w.project_id AS projectId, w.path, w.version,
+      r.project_id IS NULL OR r.common_key != w.common_key AS needsBinding
+    FROM workspaces w LEFT JOIN project_repositories r ON r.project_id = w.project_id
+    WHERE @projectId IS NULL OR w.project_id = @projectId ORDER BY w.created_at, w.id`)
+    .all({ projectId: projectId ?? null }) as { id: string; projectId: string; path: string; version: number; needsBinding: number }[];
+  return rows.map(row => ({ ...row, needsBinding: !!row.needsBinding }));
+}
+
 export function registerWorkspaces(app: FastifyInstance, db: Database.Database, recordsLimit: number, isOwner: (request: FastifyRequest) => boolean, authorizeWriter: WriterAuthorization) {
   app.get<{ Params: { projectId: string } }>('/api/v1/projects/:projectId/workspaces', async request => ({
-    workspaces: db.prepare('SELECT id, path, version FROM workspaces WHERE project_id = ? ORDER BY created_at, id').all(request.params.projectId),
+    workspaces: workspaceBindings(db, request.params.projectId).map(({ id, path, version, needsBinding }) => ({ id, path, version, needsBinding })),
   }));
   app.get<{ Params: { projectId: string } }>('/api/v1/projects/:projectId/capacity', async (request, reply) => {
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(request.params.projectId)) return reply.code(404).send({ code: 'NOT_FOUND', message: '项目不存在。', requestId: request.id });
@@ -101,30 +113,36 @@ export function registerWorkspaces(app: FastifyInstance, db: Database.Database, 
     return { ...metadata, ...JSON.parse(dataJson) };
   });
 
-  app.post<{ Params: { workspaceId: string }; Body: { requestId: string; expectedBindingVersion: number; selectedUntracked: string[]; writerSessionId?: string; generation?: number } }>('/api/v1/workspaces/:workspaceId/observations', {
+  app.post<{ Params: { workspaceId: string }; Body: { requestId: string; expectedBindingVersion: number; selectedUntracked: string[]; testRun?: TestRunStart; writerSessionId?: string; generation?: number } }>('/api/v1/workspaces/:workspaceId/observations', {
     schema: { body: { type: 'object', required: ['requestId', 'expectedBindingVersion', 'selectedUntracked'], additionalProperties: false, properties: {
       requestId: { type: 'string', minLength: 1, maxLength: 128 }, expectedBindingVersion: { type: 'integer', minimum: 1 },
+      testRun: testRunSchema,
       selectedUntracked: { type: 'array', maxItems: 10000, items: { type: 'string', minLength: 1, maxLength: 4096 } },
       writerSessionId: { type: 'string', minLength: 1 }, generation: { type: 'integer', minimum: 1 },
     } } },
   }, async (request, reply) => {
     const { workspaceId } = request.params;
-    const { requestId, expectedBindingVersion, selectedUntracked, writerSessionId, generation } = request.body;
+    const { requestId, expectedBindingVersion, selectedUntracked, testRun, writerSessionId, generation } = request.body;
+    if (testRun && (isOwner(request) || requestId !== startRequestId(testRun.requestId))) {
+      return reply.code(400).send({ code: 'INVALID_TEST_START', message: '测试前观察需要命令行写会话和独立的运行编号。', requestId: request.id });
+    }
     const owner = isOwner(request);
     const validateAgent = () => {
       if (owner) return null;
-      const session = authorizeWriter(request, writerSessionId ?? '', generation ?? 0);
+      const session = authorizeWriter(request, writerSessionId ?? '', generation ?? 0, testRun?.changeId);
       if (typeof session === 'string') return session;
       return session.workspaceId === workspaceId && session.bindingVersion === expectedBindingVersion ? null : 'WORKSPACE_CHANGED';
     };
     const invalid = validateAgent();
     if (invalid) return reply.code(invalid === 'FORBIDDEN' ? 403 : 409).send({ code: invalid, message: invalid === 'FORBIDDEN' ? '没有此写会话的授权。' : '写会话或工作区绑定已失效。', requestId: request.id });
-    const fingerprint = JSON.stringify(owner ? [workspaceId, expectedBindingVersion, selectedUntracked] : [workspaceId, expectedBindingVersion, selectedUntracked, 'agent', writerSessionId, generation]);
+    const fingerprint = JSON.stringify(owner ? [workspaceId, expectedBindingVersion, selectedUntracked] : [workspaceId, expectedBindingVersion, selectedUntracked, 'agent', writerSessionId, generation, ...(testRun ? [testRun] : [])]);
     type PriorObservation = { fingerprint: string; observationId: string; committedAt: string };
     const findPrior = () => db.prepare('SELECT fingerprint, observation_id AS observationId, committed_at AS committedAt FROM observation_requests WHERE request_id = ?').get(requestId) as PriorObservation | undefined;
     const receipt = (prior: PriorObservation) => ({ requestId, resourceId: prior.observationId, recordVersion: 1, committedAt: prior.committedAt });
+    const alreadyStarted = () => reply.code(409).send({ code: 'TEST_ALREADY_STARTED', message: '该编号已有测试前观察，未重复执行。请核对执行回执或更换运行编号。', requestId: testRun?.requestId });
     const previous = findPrior();
     if (previous) {
+      if (testRun) return alreadyStarted();
       if (previous.fingerprint !== fingerprint) return reply.code(409).send({ code: 'REQUEST_ID_CONFLICT', message: '请求标识已用于不同的内容。', requestId: request.id });
       return reply.code(201).send(receipt(previous));
     }
@@ -147,6 +165,7 @@ export function registerWorkspaces(app: FastifyInstance, db: Database.Database, 
     }
     const result = db.transaction(() => {
       const concurrent = findPrior();
+      if (concurrent && testRun) return 'TEST_ALREADY_STARTED';
       if (concurrent) return concurrent.fingerprint === fingerprint ? receipt(concurrent) : 'REQUEST_ID_CONFLICT';
       if (requestIdUsedElsewhere(db, requestId, 'observations')) return 'REQUEST_ID_CONFLICT';
       const authorization = validateAgent();
@@ -156,15 +175,28 @@ export function registerWorkspaces(app: FastifyInstance, db: Database.Database, 
       if (latest.version !== expectedBindingVersion) return { currentVersion: latest.version };
       const currentRepo = db.prepare('SELECT common_key AS commonKey FROM project_repositories WHERE project_id = ?').get(latest.projectId) as { commonKey: string } | undefined;
       if (!currentRepo || currentRepo.commonKey !== latest.commonKey) return 'WORKSPACE_CHANGED';
+      let start;
+      if (testRun) {
+        if (observation.dirty || !observation.stable || !observation.head) return 'TEST_WORKTREE_DIRTY';
+        if (requestIdUsedElsewhere(db, testRun.requestId, 'executions') ||
+            db.prepare('SELECT 1 FROM execution_requests WHERE request_id = ?').get(testRun.requestId)) return 'REQUEST_ID_CONFLICT';
+        const change = db.prepare(`SELECT cycle FROM changes WHERE id = ? AND project_id = ? AND current_baseline_id = ?
+          AND phase IN ('Working', 'Reviewing')`).get(testRun.changeId, latest.projectId, testRun.baselineId) as { cycle: number } | undefined;
+        if (!change) return 'BASELINE_CHANGED';
+        start = { ...testRun, writerSessionId, generation, cycle: change.cycle, priorFailureId: lastFailure(db, testRun.changeId, change.cycle) };
+      }
       const before = projectRecordBytes(db, latest.projectId);
       const result: Receipt = { requestId, resourceId: randomUUID(), recordVersion: 1, committedAt: new Date().toISOString() };
-      db.prepare('INSERT INTO workspace_observations(id,workspace_id,project_id,binding_version,path,data_json,created_at) VALUES (?,?,?,?,?,?,?)').run(result.resourceId, workspaceId, latest.projectId, latest.version, latest.path, JSON.stringify(observation), result.committedAt);
+      db.prepare('INSERT INTO workspace_observations(id,workspace_id,project_id,binding_version,path,data_json,created_at) VALUES (?,?,?,?,?,?,?)').run(result.resourceId, workspaceId, latest.projectId, latest.version, latest.path, JSON.stringify({ ...observation, testRun: start }), result.committedAt);
       db.prepare('INSERT INTO observation_requests(request_id,fingerprint,observation_id,committed_at) VALUES (?,?,?,?)').run(requestId, fingerprint, result.resourceId, result.committedAt);
       checkProjectCapacity(db, latest.projectId, before, recordsLimit);
       return result;
     })();
+    if (result === 'TEST_ALREADY_STARTED') return alreadyStarted();
+    if (result === 'TEST_WORKTREE_DIRTY') return reply.code(409).send({ code: result, message: '测试尚未运行。请在有提交、干净且稳定的工作区重新执行。', requestId: request.id });
+    if (result === 'BASELINE_CHANGED') return reply.code(409).send({ code: result, message: '冻结基线已变化，测试尚未运行。', requestId: request.id });
     if (typeof result === 'string') return reply.code(result === 'NOT_FOUND' ? 404 : result === 'FORBIDDEN' ? 403 : 409).send({ code: result, message: result === 'NOT_FOUND' ? '工作区不存在。' : result === 'WORKSPACE_CHANGED' || result === 'SESSION_EXPIRED' ? '工作区或写会话已变化，请重新核对。' : result === 'FORBIDDEN' ? '没有此写会话的授权。' : '请求标识已用于不同的内容。', requestId: request.id });
     if ('currentVersion' in result) return reply.code(409).send({ code: 'VERSION_CONFLICT', message: '工作区绑定已变化，请刷新后重试。', requestId: request.id, currentVersion: result.currentVersion });
-    return reply.code(201).send(result);
+    return reply.code(201).send(testRun ? { ...result, testHead: observation.head } : result);
   });
 }
