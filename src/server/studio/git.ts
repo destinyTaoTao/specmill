@@ -206,6 +206,27 @@ export class Repository {
     await this.verify(dir);
     await cleanAt(dir, round.target!);
   }
+  async hasMavenOutput(dir: string, signal: AbortSignal) {
+    // A fresh Surefire XML can still describe stale bytecode. A clean Git
+    // status says nothing about ignored build directories in a reactor.
+    const files = split(await git(dir, ['ls-files', '-z'], undefined, signal));
+    const modules = new Set(files.filter(p => /(^|\/)pom\.xml$/.test(p)).map(p => p.slice(0, -'pom.xml'.length)));
+    requireThat(modules.has(''), 'NO_POM', '当前提交的根目录没有 pom.xml，请选择其他测试方式。');
+    requireThat(!files.some(path => {
+      const match = /^(.*\/)?target\/(?:test-)?classes\/.+\.class$/i.exec(path);
+      return match && modules.has(match[1] ?? '');
+    }), 'TRACKED_CLASSES', '项目提交中包含 Maven 编译的 class 文件，请移除构建产物后重新验证，或手动测试。');
+    for (const module of modules) {
+      signal.throwIfAborted();
+      try {
+        await lstat(join(dir, module, 'target'));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    return false;
+  }
   async assertFiles(base: string, files: string[], references: string[] = []) {
     const paths = [...files, ...references];
     const entries = split(await git(this.repo, ['ls-tree', '-z', oid(base), '--', ...paths]));

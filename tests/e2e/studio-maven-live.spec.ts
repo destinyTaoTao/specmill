@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -121,6 +121,13 @@ test('Petclinic: Pi reproduces failed lookups, Codex repairs, both review the Ma
         git(merged.directory!, 'diff', '--no-ext-diff', pin, merged.target!, '--', main, tests) + '\n');
     }
     checkEdit(merged.directory!, file, 'public Pet getPet(String name, boolean ignoreNew) {');
+    // Retained, ignored build output must not accompany a new verification.
+    const marker = join(merged.directory!, 'target', 'old-build.txt');
+    if (worker === 'pi') {
+      await mkdir(dirname(marker), { recursive: true });
+      await writeFile(marker, 'preserve the old directory');
+      expect(git(merged.directory!, 'status', '--porcelain')).toBe('');
+    }
     await expect(page.getByLabel('测试方式')).toHaveValue('maven');
     await expect(button('运行测试')).toBeDisabled();
     if (worker === 'codex') {
@@ -129,7 +136,15 @@ test('Petclinic: Pi reproduces failed lookups, Codex repairs, both review the Ma
       await capture('ready');
     }
     await page.getByLabel(/我信任/).check();
-    return run('运行测试', 'test');
+    const tested = await run('运行测试', 'test');
+    const current = tested.rounds.at(-1)!;
+    expect(current.target).toBe(merged.target);
+    if (worker === 'pi') {
+      expect(current.directory).not.toBe(merged.directory);
+      expect(await readFile(marker, 'utf8')).toBe('preserve the old directory');
+      await expect(readFile(join(current.directory!, 'target', 'old-build.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } else expect(current.directory).toBe(merged.directory);
+    return tested;
   };
 
   let app: Awaited<ReturnType<typeof buildApp>> | undefined;

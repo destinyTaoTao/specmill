@@ -3,7 +3,7 @@ import { outcome, testsReady } from '../../shared/studio-checks.js';
 import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../shared/studio-inputs.js';
 import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, recordTest } from './evidence.js';
-import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
+import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
@@ -229,12 +229,7 @@ class Work {
         event(issue, '合并完成，等待测试', result.target, 'Git');
       }, true);
     } else if (kind === 'refresh') {
-      const directory = await this.repo.worktree(round.target!, 'verify' + round.number, this.signal);
-      await this.repo.checkTarget({ ...round, directory });
-      this.save(issue => {
-        issue.rounds.at(-1)!.directory = directory;
-        event(issue, '已从同一提交新建验证目录', '原目录保留在 ' + round.directory + '\n新目录 ' + directory, 'Git');
-      }, true);
+      await this.freshCheckout(round);
     } else if (kind === 'apply') {
       await this.repo.apply(this.initial, this.source);
       this.save(issue => {
@@ -244,14 +239,28 @@ class Work {
       }, true);
     } else if (kind === 'test') {
       await this.repo.checkTarget(round);
-      const result = await testCode(round.directory!, round.target!, this.input, this.signal);
-      await this.repo.checkTarget(round);
+      const fresh = this.input.runner === 'maven' && await this.repo.hasMavenOutput(round.directory!, this.signal);
+      const checkout = fresh ? await this.freshCheckout(round) : round;
+      const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal);
+      await this.repo.checkTarget(checkout);
       this.save(issue => {
         recordTest(issue, result, this.input);
         if (testsReady(issue)) issue.stage = 'review';
         event(issue, '测试' + outcome(result), result.command, result.source === 'manual' ? '手动录入' : '本机测试');
       }, true);
     } else await this.review();
+  }
+  private async freshCheckout(round: Round) {
+    const manual = this.initial.job!.kind === 'refresh';
+    const directory = await this.repo.worktree(round.target!, 'verify' + round.number, this.signal);
+    const checkout = { ...round, directory };
+    await this.repo.checkTarget(checkout);
+    this.save(issue => {
+      issue.rounds.at(-1)!.directory = directory;
+      const title = manual ? '已从同一提交新建验证目录' : '检测到 Maven 构建产物，已从同一提交新建验证目录';
+      event(issue, title, '原目录保留在 ' + round.directory + '\n新目录 ' + directory, 'Git');
+    }, manual);
+    return checkout;
   }
   private async refine(worker: Engine) {
     const ticket = this.initial;

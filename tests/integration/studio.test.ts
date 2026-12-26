@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, link, unlink, rename, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -9,7 +9,7 @@ import { developmentHandoff } from '../../src/shared/studio-handoff.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../src/server/app.js';
-import { testCode as runTests } from '../../src/server/studio/testing.js';
+import * as runners from '../../src/server/studio/testing.js';
 
 let root: string;
 let server: Awaited<ReturnType<typeof buildApp>>;
@@ -924,6 +924,70 @@ it('keeps failed review work through priority and archive changes, retries missi
   expect((await call(path)).stage).toBe('clarify');
 }, 40000);
 
+async function mavenProject(tracked = false) {
+  const { run, act, repo } = await repoTicket();
+  await writeFile(join(repo, 'pom.xml'), '<project/>');
+  await mkdir(join(repo, 'billing'));
+  await writeFile(join(repo, 'billing', 'pom.xml'), '<project/>');
+  if (tracked) {
+    const classes = join(repo, 'target', 'test-classes', 'shop');
+    await mkdir(classes, { recursive: true });
+    await writeFile(join(classes, 'StockTests.class'), 'tracked');
+  } else await writeFile(join(repo, '.gitignore'), 'target/\n.cache/\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'Maven project');
+  const task = await run('develop', { tasks: [{ ...plans[0], worker: 'manual' }] });
+  await writeFile(join(task.rounds[0].tasks[0].directory!, 'sum.cjs'), 'module.exports = (a,b) => a+b;\n');
+  await run('collect', { index: 0 });
+  const initial = (await run('integrate')).rounds[0];
+  return { run, act, initial };
+}
+
+it('uses the same Git target without stale Maven classes and preserves the previous directory', async () => {
+  const { run, act, initial } = await mavenProject();
+  const dir = initial.directory!;
+  const maven = { runner: 'maven', trusted: true };
+  // Use the real Git directories and job handling without needing Maven or a network.
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (directory, target) => {
+    expect(git(directory, 'rev-parse', 'HEAD')).toBe(initial.target);
+    return { command: 'mvn test', target, source: 'runner', at: new Date().toISOString(), passed: false, output: 'failed' };
+  });
+  try {
+    await mkdir(join(dir, '.cache'));
+    await writeFile(join(dir, '.cache', 'other'), 'unrelated');
+    expect((await run('test', maven)).rounds[0].directory).toBe(dir);
+    const classes = join(dir, 'billing', 'target', 'test-classes');
+    await mkdir(classes, { recursive: true });
+    const stale = join(classes, 'Old.class');
+    await writeFile(stale, 'stale');
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    await act('test', { runner: 'maven', trusted: false }, 400);
+    await writeFile(join(dir, 'README.md'), 'local work');
+    expect((await run('test', maven, true)).errorCode).toBe('DIRTY');
+    expect(runner).toHaveBeenCalledTimes(1);
+    await writeFile(join(dir, 'README.md'), 'test\n');
+    const tested = await run('test', maven);
+    const fresh = tested.rounds[0].directory!;
+    expect(fresh).not.toBe(dir);
+    expect(runner.mock.calls[1][0]).toBe(fresh);
+    expect(tested.rounds[0].target).toBe(initial.target);
+    expect(tested.documents['06-变更记录.md']).toContain(dir);
+    expect(await readFile(stale, 'utf8')).toBe('stale');
+    await expect(readFile(join(fresh, 'billing', 'target', 'test-classes', 'Old.class'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await mkdir(join(fresh, 'target'));
+    await writeFile(join(fresh, 'target', 'old.jar'), 'original');
+    expect((await run('test', maven)).rounds[0].directory).not.toBe(fresh);
+  } finally { runner.mockRestore(); }
+}, 60000);
+
+it('will not use committed Maven bytecode as a fresh test result', async () => {
+  const { run, initial } = await mavenProject(true);
+  const blocked = await run('test', { runner: 'maven', trusted: true }, true);
+  expect(blocked.errorCode).toBe('TRACKED_CLASSES');
+  expect(blocked.stage).toBe('test');
+  expect(blocked.rounds[0].tests).toHaveLength(0);
+  expect(blocked.rounds[0].directory).toBe(initial.directory);
+}, 30000);
+
 it('does not accept a hidden change in the test checkout and can re-create it without deleting the old one', async () => {
   const { directory, target, run, act } = await practice();
   git(directory, 'update-index', '--assume-unchanged', 'total.cjs');
@@ -1066,7 +1130,7 @@ it('refuses to call the same command a retest when the failing case has been ski
 
 it('requires a real success even if Python classifies failures as expected', async () => {
   const file = join(root, 'test_example.py');
-  const run = () => runTests(root, 'target', { runner: 'python', trusted: true }, new AbortController().signal);
+  const run = () => runners.testCode(root, 'target', { runner: 'python', trusted: true }, new AbortController().signal);
   const cases = [
     'import unittest', 'class Example(unittest.TestCase):',
     '    @unittest.expectedFailure', '    def test_pending(self): self.fail()',
@@ -1082,7 +1146,7 @@ it('requires a real success even if Python classifies failures as expected', asy
 }, 15000);
 
 it('requires actual test output for npm and rejects zero or all-skipped Node results', async () => {
-  const run = (runner: string) => runTests(root, 'target', { runner, trusted: true }, new AbortController().signal);
+  const run = (runner: string) => runners.testCode(root, 'target', { runner, trusted: true }, new AbortController().signal);
   const script = (test: string) => writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { test } }));
   await script('node -e "process.exit(0)"');
   expect((await run('npm')).passed).toBe(false);

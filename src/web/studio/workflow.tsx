@@ -158,7 +158,7 @@ function TestStep({ back }: {back: () => void}) {
         set={checks => draft.edit({ checks })}/>}
     </> : <>
       <p className="hint">{runner === 'maven' ?
-        '使用本机 Maven 和 JDK 11 以上版本。会执行项目代码和插件，可能下载依赖，最长 10 分钟。' :
+        '使用本机 Maven 和 JDK 11 以上版本。会执行项目代码和插件，可能下载依赖，最长 10 分钟。有旧构建产物时会从同一提交新建测试目录。' :
         '请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。'}</p>
       <label className="check trust"><input type="checkbox" checked={trusted} onChange={e => trust(e.target.checked)}/>我信任这份代码，允许在本机执行测试</label>
     </>}
