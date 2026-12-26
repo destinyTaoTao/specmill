@@ -1,0 +1,10 @@
+# The installed runtime and a clean SDD build are compared byte for byte.
+# TypeScript preserves line endings inside multi-line template literals.
+/src/**/*.ts text eol=lf
+/src/**/*.tsx text eol=lf
+/src/**/*.css text eol=lf
+/index.html text eol=lf
+/python/*.py text eol=lf
+/README.md text eol=lf
+/package.json text eol=lf
+/package-lock.json text eol=lf
