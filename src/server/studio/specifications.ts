@@ -18,7 +18,7 @@ export function publications(ticket: Ticket): PublishedSpec[] {
     });
     return [{
       ...publication, source: { id: ticket.id, number: ticket.number, title: frozen.title },
-      revision: frozen.revision, round: round.number, target: round.target, files: round.files ?? [],
+      revision: frozen.revision, round: round.number, target: round.target, files: round.files ?? [], baseline: round.baseline,
       inheritedFiles: round.inheritedFiles, fileStates: round.fileStates, goal: frozen.goal, scope: frozen.scope,
       reason: frozen.reason, questions: frozen.questions, checks,
     }];
@@ -49,7 +49,7 @@ export function publish(ticket: Ticket, round: Round, book: SpecBook, data: Inpu
 // A replacement explicitly confirms its own diff. Any other overlapping
 // rules need a separate decision, including when publication is deferred.
 export function confirmImpacts(round: Round, book: SpecBook, data: Input) {
-  const impacts = affectedSpecs(book, round.files ?? []);
+  const impacts = round.baseline ? [] : affectedSpecs(book, round.files ?? []);
   const replaced = round.publication?.mode === 'replace' && round.publication.basis;
   const needed = impacts.filter(s => s.key !== replaced).map(s => s.key);
   const decision = data.impact === undefined ? undefined : object(data.impact);
@@ -89,7 +89,7 @@ export function ruleDocument(book: SpecBook, current: PublishedSpec, comparison?
     current.questions.length && '## 已确认的决定',
     bullet(current.questions.map(q => q.prompt + '　' + q.answer)),
     '## 交付依据', '[' + sourceLabel(current) + '](' + folder + '/07-交付.md) · ' + current.at,
-    '交付版本 ' + current.target, '交付时的改动文件', bullet(current.files),
+    '交付版本 ' + current.target, current.baseline ? '核验已有功能时选择的文件' : '交付时的改动文件', bullet(current.files),
     current.inheritedFiles?.length && '沿用上次交付的文件（不在本次补丁内）', bullet(current.inheritedFiles ?? []),
     comparison?.commit && '核对原项目提交 ' + comparison.commit + '（不含未提交的改动）',
     comparisonLabel(differences), differences && bullet(differences),

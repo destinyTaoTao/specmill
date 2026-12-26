@@ -6,6 +6,7 @@ export type Publication = {
   key: string; root: string; order: number; topic: string; mode: SpecAction; basis?: string; at: string;
 };
 export type PublishedSpec = Publication & {
+  baseline?: true;
   source: TicketLink; revision: number; round: number; target: string; files: string[];
   inheritedFiles?: string[]; fileStates?: string[];
   goal: string; scope: string; reason: string; questions: Question[];
@@ -54,7 +55,7 @@ export function affectedSpecs(book: SpecBook, changed: string[]): RuleImpact[] {
 
 export function ticketImpacts(ticket: Ticket, book: SpecBook) {
   const round = ticket.rounds.at(-1);
-  if (!round || ticket.archived || ticket.stage === 'clarify' || ticket.stage === 'done') return [];
+  if (!round || round.baseline || ticket.archived || ticket.stage === 'clarify' || ticket.stage === 'done') return [];
   const plans = round.tasks.length ? round.tasks : ticket.suggestions;
   return affectedSpecs(book, round.files ?? plans?.flatMap(task => task.files) ?? []);
 }

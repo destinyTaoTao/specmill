@@ -11,7 +11,7 @@ import { useDraft } from './drafts';
 import { PlanImpact, ImpactList } from './specifications';
 
 function FileField({ files, set, paths, n, readOnly = false, limited }: {
-  files: string[]; set: (files: string[]) => void; paths: string[]; n: number; readOnly?: boolean; limited?: boolean;
+  files: string[]; set: (files: string[]) => void; paths: string[]; n?: number; readOnly?: boolean; limited?: boolean;
 }) {
   const [value, type] = useState('');
   const [show, focus] = useState(false);
@@ -24,16 +24,17 @@ function FileField({ files, set, paths, n, readOnly = false, limited }: {
     type(''); focus(false);
     if (text && !files.includes(text)) set([...files, text]);
   };
-  const title = readOnly ? '参考文件' : '要修改的文件';
+  const title = n === undefined ? '核验文件' : readOnly ? '参考文件' : '要修改的文件';
+  const id = n === undefined ? 'verify-files' : 'files-' + n + readOnly;
   return <div className="field file-input">
-    <label htmlFor={'files-' + n + readOnly}>{title}{readOnly && <span className="optional">本轮起点 · 只读</span>}</label>
+    <label htmlFor={id}>{title}{readOnly && <span className="optional">本轮起点 · 只读</span>}</label>
     {files.length > 0 && <div className="chips">{files.map(path => <span key={path} className="file-tag">
       <Icon name="file" size={14}/>{path}<button type="button" aria-label={'移除 ' + path} onClick={() => set(files.filter(p => p !== path))}><Icon name="close" size={14}/></button>
     </span>)}</div>}
     <div className="combo">
       <div className="suggest">
-        <input placeholder={readOnly ? '搜索已有文件' : '搜索文件，或输入完整路径新建'} value={value} id={'files-' + n + readOnly}
-          autoComplete="off" aria-label={title + ' ' + (n + 1)} onChange={e => { type(e.target.value); focus(true); }}
+        <input placeholder={readOnly ? '搜索已有文件' : '搜索文件，或输入完整路径新建'} value={value} id={id}
+          autoComplete="off" aria-label={n === undefined ? title : title + ' ' + (n + 1)} onChange={e => { type(e.target.value); focus(true); }}
           onFocus={() => focus(true)} onBlur={() => focus(false)} onKeyDown={e => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Escape') focus(false);
@@ -109,6 +110,7 @@ function Plan() {
       kind === 'savePlan' ? '分工已保存到开发文档' : undefined)) draft.reset();
   };
   const [planning, ask] = useState(false);
+  const [baseline, select] = useState<string[]>();
   const [planner, agent] = useState<Worker>(available(0));
   const locked = !!ticket.job || busy || draft.conflict;
   const edit = (index: number, change: Partial<TaskPlan>) => set(items.map((item, n) => n === index ? { ...item, ...change } : item));
@@ -122,6 +124,23 @@ function Plan() {
     items.length === 1 ? '开始开发' : '开始并行开发';
   const paths = files.value?.paths ?? [];
   const catalog = files.value;
+  const canVerify = !ticket.previous && !ticket.base && round.number === 1 && !ticket.suggestions?.length && !draft.dirty;
+  if (canVerify && baseline && catalog) return <div className="vertical plan">
+    <div className="row spread"><h2>核验已有功能</h2>
+      <Btn kind="link" small disabled={locked} onClick={() => select(undefined)}>返回开发分工</Btn></div>
+    <p>选择实现和测试文件。工作台从提交 <code>{catalog.base.slice(0, 9)}</code> 准备独立副本，不改动原项目。</p>
+    {catalog.dirty && <Callout tone="warn">本次不含未提交的改动。</Callout>}
+    <fieldset disabled={locked}>
+      <FileField readOnly files={baseline} set={select} paths={paths} limited={catalog.limited}/>
+    </fieldset>
+    <div className="action-end">
+      <span className="hint">只准备代码，运行测试和评审需要另行确认。</span>
+      <Btn kind="primary" end="arrow" disabled={locked || !baseline.length || baseline.length > 16}
+        onClick={() => act('baseline', { base: catalog.base, files: baseline })}>准备测试</Btn>
+    </div>
+    {baseline.length > 16 && <Callout tone="warn">请将核验范围缩小到 16 个文件以内。</Callout>}
+    {ticket.errorCode === 'BASE_MOVED' && <Btn onClick={files.retry}>刷新项目提交</Btn>}
+  </div>;
   if (ticket.previous && !ticket.base && !catalog && !files.error) return <Loading text="正在核对上次交付"/>;
   if (ticket.previous && catalog?.continuation && catalog.continuation !== 'included') {
     const missing = catalog.continuation === 'unavailable';
@@ -148,6 +167,7 @@ function Plan() {
       {(agents.codex || agents.pi) && <Btn icon="spark" small kind="soft" disabled={locked || !files.value} onClick={() => ask(true)}>帮我分工</Btn>}
     </div>
       <p>{repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
+        {canVerify && <Btn small kind="link" disabled={locked || !catalog} onClick={() => select([])}>核验已有功能</Btn>}
         {reuse && <Btn small kind="link" disabled={locked || !files.value} onClick={reuse}>沿用上轮分工</Btn>}
       </p></div>
     {planning && <Dialog title="拆分开发任务" onClose={() => ask(false)}>

@@ -75,7 +75,7 @@ function Proposal({ book, children, disabled, close }: Controls & { book: SpecBo
   const related = mode === 'replace' || mode === 'extend';
   const basis = related && selected.find(s => s.key === id) || undefined;
   const changes = mode === 'replace' && basis ? ruleChanges(basis.checks.map(c => c.text), ticket.criteria) : undefined;
-  const impacts = done ? [] : affectedSpecs(book, round.files ?? []).filter(s => !changes || s.key !== basis?.key);
+  const impacts = done || round.baseline ? [] : affectedSpecs(book, round.files ?? []).filter(s => !changes || s.key !== basis?.key);
   const invalid = (related && !basis) || ((mode === 'replace' || !!impacts.length) && !ack) || (mode === 'add' && !topic.trim());
   const submit = async () => {
     if (await act(done ? 'publish' : 'accept', { target: round.target,
@@ -153,7 +153,7 @@ function Rule({ spec, book, differences }: { spec: PublishedSpec; book: SpecBook
     <div className="rule-tools">
       <details><summary>交付依据</summary>
         <div><p>交付提交 <code>{spec.target}</code></p>
-          <p>改动文件　{spec.files.join('、')}</p>
+          <p>{spec.baseline ? '核验文件' : '改动文件'}　{spec.files.join('、')}</p>
           {!!spec.inheritedFiles?.length && <p>沿用上次交付　{spec.inheritedFiles.join('、')}</p>}
           {!!differences?.length && <p>与原项目提交有差异　{differences.join('、')}</p>}
           {spec.questions.map((q, i) => <p key={i}><b>{q.prompt}</b>　{q.answer}</p>)}

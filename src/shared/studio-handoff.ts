@@ -29,7 +29,8 @@ function verifyBrief(ticket: TicketView) {
   const checks = packet.criteriaEvidence;
   return join(ticket.documents['02-澄清.md'], round.reason && '本轮要求\n' + round.reason,
     '验证目录 ' + round.directory + '\n核对 HEAD ' + round.target +
-    '\n查看完整改动\n    git diff ' + ticket.base + ' ' + round.target,
+    (round.baseline ? '\n核验已有功能，只读检查以下文件\n' + round.files!.join('\n') :
+      '\n查看完整改动\n    git diff ' + ticket.base + ' ' + round.target),
     regressionNotes(ticket.impacts),
     '标准已关联 ' + checks.filter(c => c.run).length + '/' + checks.length + '\n' +
     checks.map(c => c.criterion + '. ' + (c.via ? proofLabels[c.via] + ' · 测试 ' + c.run : '缺少依据')).join('\n'),

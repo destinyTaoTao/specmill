@@ -49,6 +49,8 @@ export type Review = {
 };
 export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
+  /** Verify existing files at the project's pinned commit without a patch. */
+  baseline?: true;
   suggestedRunner?: 'maven';
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
@@ -66,7 +68,7 @@ export type AgentRun = { executor: Engine; durationMs: number; model?: string; u
 } };
 export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
 export type TicketLink = { id: string; number: number; title: string };
-export type JobKind = 'refine' | 'chooseStart' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
+export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number }; followUps?: TicketLink[];
   fromDelivery?: boolean;
@@ -92,6 +94,7 @@ export type Board = { projects: Project[]; issues: TicketSummary[]; agents: Agen
 export const ticketKey = (n: number) => 'S-' + String(n).padStart(3, '0');
 export const jobNames: Record<JobKind, string> = {
   chooseStart: '正在准备开发起点',
+  baseline: '正在准备现有代码',
   refine: '正在梳理需求', plan: '正在拆分任务', develop: '正在开发', collect: '正在收集改动', integrate: '正在合并改动', test: '正在运行测试',
   review: '正在独立评审', discuss: '正在核对彼此意见', refresh: '正在新建验证目录', apply: '正在应用改动',
 };

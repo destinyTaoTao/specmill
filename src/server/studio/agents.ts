@@ -89,11 +89,13 @@ export const planPrompt = [
   'Format: {"tasks":[{"title":"...","instructions":"...","files":["path/to/source.ext"],"context":[],"inputs":[],"worker":"codex"}]}. Workers may be codex, pi or manual.',
 ].join('\n');
 export const reviewPrompt = [
+  'If existingFiles is provided, review those selected files as existing behavior at the given commit. No change or diff is required.',
   'Review the exact integrated diff independently in your assigned role. Check the goal, scope, criteria, tests and correctness. Report concrete actionable bugs only, with file/location, trigger, impact and fix. Do not claim you ran commands. Give [] if no blocking issues.',
   'Check the assertions against the behavior of each relevant criterion. A name match or a green run does not prove coverage. An unlinked criterion is a prompt to inspect the diff, not by itself a defect. Cite the criterion number for any actual gap.',
   'Format: {"summary":"short assessment with evidence","findings":["one required change per string"]}. At most 8 findings.',
 ].join('\n');
 export const discussPrompt = [
+  'If existingFiles is provided, assess the selected existing code and its tests instead of expecting a patch.',
   'All independent opinions about the same diff are now visible. Re-evaluate each finding against the diff, test evidence and discussion. Reach your own reasoned decision on the complete list of IDs that require fixing, including peers’ findings. Do not vote by majority. Include a concise reason for accepting or dismissing each point.',
   'If multiple IDs describe the same real defect, include all those IDs. Keep the original IDs. A prior round’s required fixes describe what to verify, not new findings. Do not carry over an issue that was fixed.',
   'Format: {"reasoning":"evidence for your decision","fix":["A1","B1"]}. fix must use only real IDs from findings. Use [] if no changes are needed.',

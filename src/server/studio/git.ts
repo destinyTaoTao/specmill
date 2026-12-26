@@ -160,7 +160,7 @@ export class Repository {
     this.dir = directory(dataDir, 'studio', 'work', String(issue.number));
     this.repo = join(this.dir, 'repo');
   }
-  async prepare(source: string, issue: Ticket, signal: AbortSignal, expected?: unknown) {
+  async prepare(source: string, issue: Ticket, signal: AbortSignal, expected?: unknown, verifyFiles?: string[]) {
     requireThat(pathKey(await realpath(source)) === pathKey(source) &&
       !inside(source, this.dataDir) && this.validSource(source), 'INVALID_REPO', '项目目录已变更，请检查路径。');
     const delivery = issue.fromDelivery && issue.previous;
@@ -168,6 +168,9 @@ export class Repository {
     // The clone stays at the original commit. A repair starts at the last integration.
     const start = issue.rounds.at(-1)?.parent || pinned;
     requireThat(expected === undefined || start === expected, 'BASE_MOVED', '开发起点已变化。请刷新并核对文件后再开始。');
+    // Reject a bad selection before committing the issue to a private clone.
+    // After a missing file is committed the same draft can be tried again.
+    if (verifyFiles) await this.baselineSources(pinned, verifyFiles, source);
     if (!await lstat(this.repo).catch(() => null)) {
       const temp = join(this.dir, 'new-' + randomUUID().slice(0, 8));
       if (delivery) {
@@ -227,13 +230,35 @@ export class Repository {
     }
     return false;
   }
-  async assertFiles(base: string, files: string[], references: string[] = []) {
+  async assertFiles(base: string, files: string[], references: string[] = [], repo = this.repo) {
     const paths = [...files, ...references];
-    const entries = split(await git(this.repo, ['ls-tree', '-z', oid(base), '--', ...paths]));
+    const entries = split(await git(repo, ['ls-tree', '-z', oid(base), '--', ...paths]));
     requireThat(entries.every(entry => entry.startsWith('100') && paths.includes(entry.slice(entry.indexOf('\t') + 1))),
       'UNSAFE_PATH', '只能选择普通文件，请检查是否有目录、链接或子模块。');
     const missing = references.find(path => !entries.some(entry => entry.endsWith('\t' + path)));
     requireThat(!missing, 'MISSING_REFERENCE', '找不到参考文件 ' + missing + '，请重新分工并核对路径。');
+  }
+  // Read the original blobs, never the source working tree or files a test
+  // might have written. Only these explicitly selected files go to reviewers.
+  async baselineSources(target: string, paths: string[], repo = this.repo) {
+    await this.assertFiles(target, [], paths, repo);
+    const sources = [];
+    let size = 0;
+    for (const path of paths) {
+      requireThat(safePath(path), 'UNSAFE_PATH', '文件路径不安全。');
+      const object = oid(target) + ':' + path;
+      size += Number(await git(repo, ['cat-file', '-s', object]));
+      requireThat(size <= 128 * 1024, 'FILE_SIZE', '核验文件总量超过 128 KiB，请缩小范围。');
+      const content = await git(repo, ['cat-file', 'blob', object]);
+      requireThat(!content.includes('\0') && !content.includes('\uFFFD'), 'FILE_TYPE', path + ' 需要是 UTF-8 文本。');
+      sources.push({ path, content });
+    }
+    return sources;
+  }
+  async baseline(target: string, files: string[], signal: AbortSignal) {
+    const dir = await this.worktree(target, 'baseline', signal);
+    await cleanAt(dir, target);
+    return this.snapshot(dir, target, files);
   }
   async taskDirectory(round: Round, index: number, signal: AbortSignal) {
     const task = round.tasks[index];
@@ -302,6 +327,9 @@ export class Repository {
     await cleanAt(dir, target);
     const changed = new Set(files);
     const inheritedFiles = prior && deliveryFiles(prior).filter(path => !changed.has(path));
+    return this.snapshot(dir, target, files, inheritedFiles);
+  }
+  private async snapshot(dir: string, target: string, files: string[], inheritedFiles?: string[]) {
     const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target));
     const pom = await git(this.repo, ['ls-tree', '-z', target, '--', 'pom.xml']);
     const suggestedRunner = pom.startsWith('100') ? 'maven' as const : undefined;

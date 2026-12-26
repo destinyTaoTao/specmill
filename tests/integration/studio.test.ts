@@ -123,6 +123,65 @@ async function practice() {
   return { ...ops, directory: directory!, target: target! };
 }
 
+it('verifies an existing feature on the selected commit without manufacturing a patch or sending unrelated files', async () => {
+  const { repo, path, project, act, run } = await repoTicket();
+  await writeFile(join(repo, 'sum.cjs'), 'module.exports = (x,y) => x+y;\n');
+  await writeFile(join(repo, 'sum.test.cjs'), testCode.replace("'sum'", "'1 + 2 = 3'"));
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'existing implementation');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  const files = ['sum.cjs', 'sum.test.cjs'];
+  await writeFile(join(repo, 'sum.cjs'), 'uncommitted local edits\n');
+  const checked = await run('baseline', { base, files });
+  expect(checked.stage).toBe('test');
+  expect(checked.rounds[0]).toMatchObject({ baseline: true, parent: base, target: base, tasks: [], files, tests: [] });
+  expect(checked.rounds[0].directory).not.toBe(repo);
+  expect(await call(path + '/diff')).toMatchObject({ diff: '', target: base, files });
+  expect((await call(path + '/files')).base).toBe(base);
+  const tested = await run('test', { runner: 'node', trusted: true });
+  expect(tested.rounds[0].tests[0]).toMatchObject({ target: base, passed: true });
+  const messages: string[] = [];
+  ask = async ({ purpose, prompt }) => {
+    messages.push(prompt);
+    return JSON.stringify(purpose === 'review' ? { summary: '检查现有功能', findings: [] } : { reasoning: '一致', fix: [] });
+  };
+  await run('review', { panel });
+  expect(messages).toHaveLength(4);
+  for (const prompt of messages) {
+    expect(prompt).toContain('module.exports = (x,y) => x+y;');
+    expect(prompt).not.toMatch(/README\.md|uncommitted local edits/);
+  }
+  const done = await act('accept', { target: base, spec: { mode: 'add', edition: 0 } });
+  expect(done.documents['07-交付.md']).toContain('核验已有功能');
+  expect((await act('apply', { target: base, confirmed: true }, 409))).toMatchObject({ code: 'NO_CHANGES' });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(base);
+  expect(await readFile(join(repo, 'sum.cjs'), 'utf8')).toBe('uncommitted local edits\n');
+  const handoff = await call('/projects/' + project.id + '/handoff');
+  expect(handoff.comparison.differences['S-001-R1']).toEqual([]);
+}, 45000);
+
+it('rejects a stale checkout, missing files and unsafe paths before verifying existing code', async () => {
+  const { act, run, repo, base, path } = await repoTicket();
+  const files = ['sum.cjs'];
+  await act('baseline', { base, files: [] }, 400);
+  await act('baseline', { base, files: ['.env', ...files] }, 400);
+  await act('baseline', { base, files: ['../outside'] }, 400);
+  await act('baseline', { base, files: [...files, ...files] }, 400);
+  await call(path, { kind: 'baseline', base, files, expectedVersion: 2 }, 403, true);
+  git(repo, 'commit', '--allow-empty', '-qm', 'new base');
+  expect((await run('baseline', { base, files }, true)).errorCode).toBe('BASE_MOVED');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const missing = await run('baseline', { base: head, files: ['gone.cjs'] }, true);
+  expect(missing).toMatchObject({ errorCode: 'MISSING_REFERENCE', stage: 'develop', base: '' });
+  expect(missing.rounds[0].target).toBeUndefined();
+  await writeFile(join(repo, 'gone.cjs'), 'module.exports = 3;\n');
+  git(repo, 'add', 'gone.cjs'); git(repo, 'commit', '-qm', 'add missing file');
+  const latest = git(repo, 'rev-parse', 'HEAD');
+  const ready = await run('baseline', { base: latest, files: ['gone.cjs'] });
+  expect(ready.rounds[0].target).toBe(latest);
+  await act('return', { reason: '还需要覆盖负数' });
+  await act('baseline', { base: head, files }, 409);
+}, 45000);
+
 it('uses only the selected result of a peer task and merges each change exactly once', async () => {
   const { base, repo, run } = await repoTicket();
   const sequence: string[] = [];

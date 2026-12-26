@@ -131,10 +131,11 @@ function TestStep({ back }: {back: () => void}) {
   }
   return <div className="vertical">
     <div>
-      <div className="row spread"><h2>验证合并后的代码</h2>
+      <div className="row spread"><h2>{round.baseline ? '验证已有功能' : '验证合并后的代码'}</h2>
         <Btn small kind="link" icon="copy" disabled={disabled} onClick={() => copy(testHandoff(ticket, runner))}>复制测试任务</Btn></div>
-      <p>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。
-        <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn></p>
+      <p>{round.baseline ? <>在独立副本测试提交 <code>{round.target!.slice(0, 9)}</code>。</> :
+        <>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。</>}
+        <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>{round.baseline ? '查看核验文件' : '查看差异'}</Btn></p>
     </div>
     <FailedChecks/>
     <ImpactList items={ticket.impacts}/>
@@ -185,12 +186,12 @@ function Delivery({ back }: {back: () => void}) {
     <div className={'review-pass' + (missing ? ' incomplete' : '')}>
       <span><Icon name={missing ? 'info' : 'checked'} size={26}/></span>
       <div><h2>{ticket.applied ? '已应用到本机项目' : done ? '需求已交付' : missing ? '还有 ' + missing + ' 条标准缺少依据' : '评审一致通过'}</h2>
-        <p>{ticket.applied ? '请在原项目查看未提交的改动。' : done ? '代码保留在独立目录。你可以下载补丁，或将改动应用到原项目。' :
+        <p>{ticket.applied ? '请在原项目查看未提交的改动。' : done && round.baseline ? '已有功能核验完成。可以从这里继续迭代，原项目未改动。' : done ? '代码保留在独立目录。你可以下载补丁，或将改动应用到原项目。' :
           missing ? '评审已通过，补齐测试依据后才能交付。' : '请核对验收标准和测试结果，再确认交付。'}</p></div>
     </div>
     <div className="row spread">
       <div className="row"><Icon name="branch"/><code>{round.target!.slice(0, 9)}</code><span>· {round.files?.length} 个文件</span></div>
-      <Btn kind="link" small end="next" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn>
+      <Btn kind="link" small end="next" onClick={() => go(route.view, ticket.id, 'changes')}>{round.baseline ? '查看核验文件' : '查看差异'}</Btn>
     </div>
     <FailureHistory/>
     <EvidenceList/>
@@ -199,9 +200,9 @@ function Delivery({ back }: {back: () => void}) {
     </SpecApproval>
     {done && <>
       <CopyPath value={round.directory!}/>
-      <div className="buttons"><CodeDiff compact/>
+      {!round.baseline && <div className="buttons"><CodeDiff compact/>
         {!ticket.applied && <Btn kind="primary" end="arrow" disabled={busy || !!ticket.job} onClick={() => ask(true)}>应用到项目</Btn>}
-      </div>
+      </div>}
       <div className="row spread">
         <Btn kind="quiet" icon="board" onClick={() => go('board')}>返回需求看板</Btn>
         <Btn kind="soft" icon="plus" disabled={busy || !!ticket.job} onClick={() => modal('followUp')}>发起后续变更</Btn>

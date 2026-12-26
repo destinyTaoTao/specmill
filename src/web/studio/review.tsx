@@ -73,7 +73,8 @@ function ManualInput({ review, index, voting }: {review: Review; index: number; 
   </form>;
 }
 function Panel() {
-  const { board, act, busy } = useStudio();
+  const { board, act, busy, ticket } = useStudio();
+  const round = ticket.rounds.at(-1)!;
   const { codex, pi } = board.agents;
   const options: Worker[] = [...(codex ? ['codex' as const] : []), ...(pi ? ['pi' as const] : [])];
   const slots = ['实现正确性', '边界与测试', '可维护性', '用户体验'];
@@ -93,7 +94,8 @@ function Panel() {
       {members.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...members, defaults(members.length)])}>添加评审人</Btn>}
     </div>
     <div className="action-end">
-      <p className="hint">{anyAI ? '需求、完整差异、测试摘要及所有评审意见将发送给选中的模型。每位 Agent 至少调用两次。' :
+      <p className="hint">{anyAI ? '需求、' + (round.baseline ? '所选的 ' + round.files!.length + ' 个文件全文' : '完整差异') +
+        '、测试摘要及所有评审意见将发送给选中的模型。每位 Agent 至少调用两次。' :
         '手动录入每位评审人的意见与核对结果。'}</p>
       <Btn kind="primary" icon="review" disabled={busy || members.some(m => !m.role.trim())}
         onClick={() => act('review', { panel: members })}>发起并行评审</Btn>

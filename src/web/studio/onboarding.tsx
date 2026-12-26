@@ -25,8 +25,9 @@ export function Login({ signIn, waiting, error }: {signIn: (token: string) => vo
 type Created = {onCreated: (project: Project) => void};
 function Fields({ onCreated, first }: Created & {first?: boolean}) {
   const { write, modal, busy, problem } = useStudio();
-  const [name, setName] = useState('');
+  const [customName, setName] = useState<string>();
   const [repo, setRepo] = useState('');
+  const name = customName ?? repo.trim().split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 100) ?? '';
   return <form className="form vertical" onSubmit={e => {
     e.preventDefault();
     void write<Project>('/projects', { name, repo }, onCreated);

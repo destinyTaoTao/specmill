@@ -113,7 +113,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
       !!r.impacts?.length && '### 已核对关联规则\n\n' + bullets(r.impacts.map(s =>
         '[' + s.topic + '](../requirements/' + s.root + '.md) · ' + s.key + ' · ' + s.files.join('、'))),
       revision?.title, revision?.goal, revision?.scope, evidence(ticket, r),
-      '### 交付代码', r.target, r.directory, bullets(r.files ?? []),
+      r.baseline ? '### 核验已有功能（无代码改动）' : '### 交付代码', r.target, r.directory, bullets(r.files ?? []),
       !!r.inheritedFiles?.length && '### 沿用的交付文件（不在本次补丁内）\n\n' + bullets(r.inheritedFiles!),
       r.appliedAt ? '已应用到原项目，未自动提交。' : '交付时保存在独立工作目录。', tests(r), reviews(r));
   });

@@ -198,8 +198,13 @@ function Documents() {
 export function CodeDiff({ round, compact = false }: {round?: number; compact?: boolean}) {
   const ticket = useTicket();
   const selected = ticket.rounds.find(r => r.number === round) ?? ticket.rounds.at(-1);
-  const { value, error, retry } = useData<Diff>(selected?.target ? '/issues/' + ticket.id + '/diff?round=' + selected.number : '');
+  const { value, error, retry } = useData<Diff>(selected?.target && !selected.baseline ? '/issues/' + ticket.id + '/diff?round=' + selected.number : '');
   if (!selected?.target) return <p className="hint">合并开发任务后可查看代码差异。</p>;
+  if (selected.baseline) return compact ? null : <div className="vertical">
+    <p>核验提交 <code>{selected.target.slice(0, 9)}</code> 的已有功能，没有代码改动。</p>
+    {selected.files?.map(file => <code key={file}>{file}</code>)}
+    <CopyPath value={selected.directory!}/>
+  </div>;
   if (error) return <Callout tone="error">{error} <Btn small onClick={retry}>重试</Btn></Callout>;
   if (!value || value.target !== selected.target) return <Loading/>;
   const { base, target, diff, files } = value;
@@ -223,7 +228,7 @@ function Changes() {
   const rounds = ticket.rounds.filter(r => r.target);
   const [round, set] = useState(rounds.at(-1)?.number);
   return <>
-    <div className="row spread section-head"><h2>代码差异</h2>
+    <div className="row spread section-head"><h2>{rounds.find(r => r.number === round)?.baseline ? '核验文件' : '代码差异'}</h2>
       {rounds.length > 1 && <select aria-label="选择轮次" value={round} onChange={e => set(Number(e.target.value))}>
         {rounds.map(r => <option key={r.number} value={r.number}>第 {r.number} 轮</option>)}</select>}
     </div>
@@ -284,7 +289,7 @@ export function Detail() {
     <Progress/>
     <div className="tabs">
       {tabs.map(([key, label, icon]) => <button key={key} aria-pressed={tab === key} onClick={() => go(route.view, ticket.id, key)}>
-        <Icon name={icon} size={16}/>{label}</button>)}
+        <Icon name={icon} size={16}/>{key === 'changes' && ticket.rounds.at(-1)?.baseline ? '核验文件' : label}</button>)}
     </div>
     {ticket.documentError && <Callout tone="warn">{ticket.documentError}</Callout>}
     <div className="detail-content">

@@ -5,7 +5,7 @@ import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, recordTest } from './evidence.js';
 import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
-import { applyEdits, plans, readSources } from './files.js';
+import { applyEdits, paths, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
 import { beginDiscussion, openReview, opinion, resolveReview, vote } from './review.js';
 import { event, interrupt, StudioStore } from './store.js';
@@ -26,6 +26,15 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   const round = issue.rounds.at(-1);
   let taskIndexes: number[] | undefined;
   switch (kind) {
+    case 'baseline': {
+      atStage(issue, 'develop');
+      requireThat(source && round && round.number === 1 && !round.tasks.length && !issue.previous && !issue.base,
+        'BASELINE_LOCKED', '只能在新需求首次开发前核验已关联仓库中的功能。');
+      field(data.base, '项目提交', 64);
+      const files = paths(data.files, 1);
+      requireThat(new Set(files).size === files.length, 'DUPLICATE_FILE', '请移除重复的文件。', 400);
+      break;
+    }
     case 'chooseStart':
       atStage(issue, 'develop');
       requireThat(issue.previous && round && !issue.base && !round.tasks.length,
@@ -126,6 +135,7 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
       break;
     case 'apply':
       atStage(issue, 'done');
+      requireThat(!round?.baseline, 'NO_CHANGES', '核验已有功能没有代码改动，无需应用。');
       requireThat(!issue.applied && round?.target && round.target === data.target && data.confirmed === true,
         'NOT_CONFIRMED', '请确认要应用的交付版本。已应用的改动不能重复执行。');
       break;
@@ -205,6 +215,19 @@ class Work {
     if (kind === 'refine') return this.refine(engine(this.input.worker));
     this.repo = new Repository(this.db.dataDir, this.initial);
     const round = this.initial.rounds.at(-1)!;
+    if (kind === 'baseline') {
+      const files = paths(this.input.files, 1);
+      const base = await this.repo.prepare(this.source, this.initial, this.signal, this.input.base, files);
+      const result = await this.repo.baseline(base, files, this.signal);
+      this.save(issue => {
+        issue.base = base;
+        Object.assign(issue.rounds.at(-1)!, result, { parent: base, baseline: true });
+        delete issue.suggestions;
+        issue.stage = 'test';
+        event(issue, '核验已有功能，等待测试', [base, ...result.files].join('\n'), 'Git');
+      }, true);
+      return;
+    }
     if (kind === 'chooseStart') {
       const fromDelivery = this.input.from === 'delivery';
       const base = await this.repo.prepare(this.source, { ...this.initial, fromDelivery }, this.signal, this.input.base);
@@ -388,8 +411,9 @@ class Work {
     const round = this.initial.rounds.at(-1)!;
     const review = round.review!;
     await this.repo.checkTarget(round);
-    const diff = await this.repo.diff(this.initial, review.target);
-    const data = { spec: spec(this.initial), target: review.target, diff, requiredFixes: round.reason,
+    const material = round.baseline ? { existingFiles: await this.repo.baselineSources(review.target, round.files!) }
+      : { diff: await this.repo.diff(this.initial, review.target) };
+    const data = { spec: spec(this.initial), target: review.target, ...material, requiredFixes: round.reason,
       ...reviewEvidence(this.initial) };
     if (review.state === 'collecting') {
       await this.settle(review.panel.map(async (member, i) => {

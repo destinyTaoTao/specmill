@@ -82,6 +82,49 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await expect(button('开始并行开发')).toBeEnabled();
 }
 
+test('brings an existing repository into verification without editing, applying or downloading a patch', async ({ page }) => {
+  const { repo, git, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true }).last();
+  try {
+    await writeFile(join(repo, 'sum.test.cjs'), "require('node:test')('起始金额为零',()=>require('node:assert').equal(require('./sum.cjs')(),0));\n");
+    git('add', 'sum.test.cjs'); git('commit', '-qm', 'existing feature');
+    const base = git('rev-parse', 'HEAD');
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目目录').fill(repo);
+    await expect(page.getByLabel('项目名称')).toHaveValue('checkout');
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('核对现有金额规则');
+    await button('创建需求').click();
+    await page.getByLabel('验收标准').fill('起始金额为零');
+    await button('确认需求，进入开发').click();
+    await button('核验已有功能').click();
+    await expect(button('开始开发')).toHaveCount(0);
+    await expect(button('准备测试')).toBeDisabled();
+    for (const file of ['sum.cjs', 'sum.test.cjs']) {
+      const input = page.getByLabel('核验文件', { exact: true });
+      await input.fill(file); await input.press('Enter');
+    }
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await screenshot('existing-files-mobile');
+    await button('准备测试').click();
+    await expect(button('运行测试')).toBeDisabled({ timeout: 20000 });
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await expect(page.getByText(/所选的 2 个文件/)).toBeVisible({ timeout: 18000 });
+    await button('发起并行评审').click();
+    await button('确认交付').click({ timeout: 16000 });
+    await expect(button('发起后续变更')).toBeVisible();
+    await expect(button('下载补丁')).toHaveCount(0);
+    await expect(button('应用到项目')).toHaveCount(0);
+    await button('查看核验文件').click();
+    await expect(page.getByText('sum.test.cjs', { exact: true }).first()).toBeVisible();
+    await expect(button('下载补丁')).toHaveCount(0);
+    expect(git('rev-parse', 'HEAD')).toBe(base);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('a committed root POM suggests Maven without authorizing a run or resetting a manual selection', async ({ page }) => {
   test.setTimeout(55000);
   const { repo, git, origin, screenshot, finish } = await start(page);

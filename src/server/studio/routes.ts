@@ -104,7 +104,7 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
     const round = request.query.round ? issue.rounds[Number(request.query.round) - 1] : issue.rounds.at(-1);
     requireThat(round?.target, 'NEED_TARGET', '请先合并开发任务。');
     const repo = new Repository(dir, issue);
-    const diff = await repo.diff(issue, round.target);
+    const diff = round.baseline ? '' : await repo.diff(issue, round.target);
     return { diff, target: round.target, base: issue.base, files: round.files };
   });
   app.post(api + '/projects', async (request, reply) => {

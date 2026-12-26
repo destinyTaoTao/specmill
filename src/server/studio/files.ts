@@ -12,7 +12,7 @@ export function safePath(path: string) {
   return path.length <= 220 && parts.length <= 16 && parts.every(p => p.length > 0 && p.length <= 120 &&
     /^[\p{L}\p{M}\p{N} _@.[\]()+-]+$/u.test(p) && p.trim() === p && !p.endsWith('.') && !secret.test(p) && !devices.test(p));
 }
-function paths(items: unknown, min: number) {
+export function paths(items: unknown, min: number) {
   return list(items, '文件', 16, min).map(item => {
     const path = field(item, '文件路径', 220).replaceAll('\\', '/');
     requireThat(safePath(path), 'UNSAFE_PATH', '请用仓库相对路径。不能包含上级目录、敏感文件或特殊路径。', 400);
