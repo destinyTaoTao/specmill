@@ -13,6 +13,10 @@ import org.w3c.dom.Node;
 // Run with the user's JDK in source-file mode. Never load classes from the project.
 // Only bounded case identifiers and results cross stdout, never logs or XML properties.
 final class Surefire extends SimpleFileVisitor<Path> {
+    // Never guess from a message, a stack trace or the suffix of a custom class.
+    private static final Set<String> ASSERTIONS = Set.of("java.lang.AssertionError",
+        "org.opentest4j.AssertionFailedError", "org.opentest4j.MultipleFailuresError",
+        "junit.framework.AssertionFailedError", "junit.framework.ComparisonFailure", "org.junit.ComparisonFailure");
     private final Path root;
     private final String suffix;
     private final DocumentBuilder reader;
@@ -110,8 +114,11 @@ final class Surefire extends SimpleFileVisitor<Path> {
                 if (!(child instanceof Element) || metadata(child.getNodeName())) continue;
                 check(status.equals("passed"));
                 switch (child.getNodeName()) {
-                    case "failure": failed++; status = "failed"; break;
-                    case "error": errors++; status = "failed"; break;
+                    case "failure":
+                        failed++;
+                        status = ASSERTIONS.contains(((Element) child).getAttribute("type")) ? "assertion" : "failure";
+                        break;
+                    case "error": errors++; status = "error"; break;
                     case "skipped": skipped++; status = "skipped"; break;
                     default: throw new IllegalArgumentException();
                 }

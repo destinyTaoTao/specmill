@@ -28,7 +28,11 @@ export type DevelopmentTask = TaskPlan & {
   directory?: string; start?: string; commit?: string; summary?: string; error?: string;
 };
 export type CaseStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'expected';
-export type TestCase = { name: string; status: CaseStatus; suite?: string };
+export type TestCase = {
+  name: string; status: CaseStatus; suite?: string;
+  /** Surefire only. An unclassified failure is insufficient for a version comparison. */
+  failureKind?: 'assertion' | 'failure' | 'error';
+};
 export type PriorCheck = { text: string; regression?: { command: string; cases: Pick<TestCase, 'name' | 'suite'>[] } };
 export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
 export type TestResult = {

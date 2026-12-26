@@ -63,10 +63,24 @@ it('reads matching Maven reactor reports only, preserving module and class ident
   expect(result?.cases).toEqual(expect.arrayContaining([
     { name: 's001v2c1_ok', suite: 'api:shop.OrderTest', status: 'passed' },
     { name: '订单 & tax', suite: 'api:shop.OrderTest', status: 'skipped' },
-    { name: 's001v2c1_ok', suite: 'service:shop.OrderTest', status: 'failed' },
-    { name: 'initialization', suite: 'service:shop.OrderTest', status: 'failed' },
+    { name: 's001v2c1_ok', suite: 'service:shop.OrderTest', status: 'failed', failureKind: 'failure' },
+    { name: 'initialization', suite: 'service:shop.OrderTest', status: 'failed', failureKind: 'error' },
   ]));
   expect(JSON.stringify(result)).not.toContain('local only');
+}, 25000);
+
+it('distinguishes assertion failures from errors and checks both against the Maven summary', async () => {
+  const content = row('price', '<failure type="org.opentest4j.AssertionFailedError">private</failure>') +
+    row('tax', '<failure type="java.lang.AssertionError"/>') +
+    row('custom', '<failure type="example.NotAnAssertionError"/>') +
+    row('setup', '<error type="java.lang.AssertionError"/>');
+  await report('', suite(content, 'tests="4" failures="3" errors="1" skipped="0"'));
+  const log = '[ERROR] Tests run: 4, Failures: 3, Errors: 1, Skipped: 0';
+  expect(await read(log.replace('3, Errors: 1', '4, Errors: 0'))).toBeUndefined();
+  const result = await read(log);
+  expect(result?.failed).toBe(4);
+  expect(result?.cases?.map(c => c.failureKind)).toEqual(['assertion', 'assertion', 'failure', 'error']);
+  expect(JSON.stringify(result)).not.toMatch(/private|AssertionError/);
 }, 25000);
 
 it('rejects stale, partial, inconsistent, ambiguous, and DTD-bearing Surefire reports', async () => {

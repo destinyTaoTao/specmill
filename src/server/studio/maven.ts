@@ -52,11 +52,12 @@ export function mavenLaunch(dir: string) {
 }
 
 function totals(log: string) {
-  const result = { total: 0, failed: 0, skipped: 0 };
+  const result = { total: 0, failed: 0, errors: 0, skipped: 0 };
   const output = stripVTControlCharacters(log).replaceAll('\r', '');
   for (const row of output.matchAll(/^\[(?:INFO|WARNING|ERROR)\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)(?:, Flakes: 0)? *$/gm)) {
     result.total += Number(row[1]);
     result.failed += Number(row[2]) + Number(row[3]);
+    result.errors += Number(row[3]);
     result.skipped += Number(row[4]);
   }
   return result;
@@ -83,16 +84,21 @@ export async function readSurefire(dir: string, suffix: string, log: string, sig
   const report: TestReport = { passed: 0, failed: 0, skipped: 0, todo: 0, expected: 0, cases };
   for (const line of stdout.trimEnd().split(/\r?\n/)) {
     const [status, owner, title] = line.split('\t');
-    if (!owner || !title || !['passed', 'skipped', 'failed'].includes(status)) return;
+    if (!owner || !title) return;
     const suite = Buffer.from(owner, 'base64').toString('utf8');
     const name = Buffer.from(title, 'base64').toString('utf8');
     if ([suite, name].some(text => !text.trim() || /[\p{Cc}\p{Cf}]/u.test(text))) return;
-    const result = status as TestCase['status'];
-    report[result]++;
-    cases.push({ name, suite, status: result });
+    if (status === 'passed' || status === 'skipped') {
+      report[status]++;
+      cases.push({ name, suite, status });
+    } else if (status === 'assertion' || status === 'failure' || status === 'error') {
+      report.failed++;
+      cases.push({ name, suite, status: 'failed', failureKind: status });
+    } else return;
   }
   // Cross-check reactor totals. Missing a module, a truncated log or a
   // missing XML file must not turn a partial set of reports into evidence.
-  if (cases.length !== summary.total || report.failed !== summary.failed || report.skipped !== summary.skipped) return;
+  if (cases.length !== summary.total || report.failed !== summary.failed || report.skipped !== summary.skipped ||
+    cases.filter(c => c.failureKind === 'error').length !== summary.errors) return;
   return report;
 }
