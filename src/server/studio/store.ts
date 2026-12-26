@@ -11,7 +11,8 @@ import { field, requireThat, type Input } from './validation.js';
 export function event(issue: Ticket, title: string, detail = '', actor = '我', run?: AgentRun) {
   issue.version++;
   issue.updatedAt = new Date().toISOString();
-  issue.events.push({ version: issue.version, stage: issue.stage, at: issue.updatedAt, title, detail, actor, run });
+  issue.events.push({ version: issue.version, revision: issue.revision, round: issue.rounds.at(-1)?.number,
+    stage: issue.stage, at: issue.updatedAt, title, detail, actor, run });
 }
 export function interrupt(issue: Ticket, reason: string) {
   for (const task of issue.rounds.at(-1)?.tasks ?? []) {
@@ -23,7 +24,7 @@ export function interrupt(issue: Ticket, reason: string) {
 }
 function summary(ticket: Ticket): TicketSummary {
   const { id, projectId, number, title, priority, stage, version, updatedAt, job, error, archived } = ticket;
-  const round = ticket.rounds.at(-1);
+  const round = stage === 'clarify' || archived ? undefined : ticket.rounds.at(-1);
   const tasks = round?.tasks ?? [];
   const planned = stage === 'develop' && !tasks.length && !!ticket.suggestions?.length;
   const members = round?.review?.panel ?? (planned ? ticket.suggestions! : tasks);
@@ -66,7 +67,9 @@ export class StudioStore {
       for (const item of this.list()) {
         if (item.job) {
           const ticket = this.read(item.id);
-          interrupt(ticket, '服务曾中断。已保留完成的工作，请检查目录和进度后继续。');
+          interrupt(ticket, item.job.kind === 'apply' ?
+            '写回时服务中断，改动可能已应用。请先核对原项目的未提交文件，再决定是否重试。' :
+            '服务曾中断。已保留完成的工作，请检查目录和进度后继续。');
           this.save(ticket);
         }
         if (this.db.prepare('SELECT 1 FROM snapshots WHERE issue=? AND written=0').get(item.id)) this.view(item.id);

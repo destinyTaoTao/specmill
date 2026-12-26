@@ -110,6 +110,21 @@ test('new console creates a real project, hands off, develops twice in parallel,
     await expect(page.getByLabel('验收标准')).toHaveValue('10 加 20 等于 30');
     await page.locator('.overview').getByRole('button', { name: 'S-001' }).click();
     await expect(page.locator('.overview').getByRole('button', { name: 'S-002' })).toBeVisible();
+    await page.locator('.overview').getByRole('button', { name: 'S-002' }).click();
+    await button('确认需求，进入开发').click();
+    await expect(button('从上次交付继续')).toBeVisible();
+    await screenshot('choose-start');
+    await button('从上次交付继续').click();
+    await expect(page.getByLabel('任务名称 1')).toBeVisible({ timeout: 15000 });
+    const file = page.getByLabel('要修改的文件 1');
+    await file.fill('sum.test');
+    await file.press('Enter');
+    await expect(button('移除 sum.test.cjs')).toBeVisible();
+    await expect(button('移除 sum.test')).toHaveCount(0);
+    await page.getByText('任务说明与参考文件').click();
+    await page.getByLabel('参考文件 1').fill('made-up-path');
+    await page.getByLabel('参考文件 1').press('Enter');
+    await expect(button('移除 made-up-path')).toHaveCount(0);
   } finally { await finish(); }
 });
 
@@ -168,6 +183,38 @@ test('new board has an actionable example, search, revision history and a usable
     await screenshot('mobile-list');
     expect(await page.locator('.main-scroll').evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
   } finally { await clean.close(); await finish(); }
+});
+
+test('a different passing check leaves the failure visible until a person explicitly handles it', async ({ page }) => {
+  const { origin, finish, screenshot } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await button('去测试').click({ timeout: 25000 });
+    await page.getByLabel('测试方式').selectOption('manual');
+    await page.getByLabel('测试步骤或命令').fill('检查折扣券');
+    await page.getByLabel('实际结果').fill('优惠券暂时无法使用');
+    await page.getByLabel('测试结论').selectOption('fail');
+    await button('保存测试结果').click();
+    await expect(page.getByText('还有 1 项失败待处理')).toBeVisible();
+    await page.getByLabel('测试方式').selectOption('node');
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await expect(page.getByText('本次测试通过，仍需处理之前的失败。')).toBeVisible({ timeout: 15000 });
+    await expect(button('发起并行评审')).toHaveCount(0);
+    await screenshot('unresolved');
+    await button('处理失败').click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('处理方式').selectOption('risk');
+    await expect(button('确认接受风险')).toBeDisabled();
+    await dialog.getByLabel('处理依据').fill('本次内部演示暂时禁用优惠券');
+    await button('确认接受风险').click();
+    await expect(page.getByText('已接受 1 项风险')).toBeVisible();
+    await button('发起并行评审').click();
+    await expect(button('确认交付')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('已接受 1 项风险')).toBeVisible();
+  } finally { await finish(); }
 });
 
 test('an unfinished requirement survives a doc lookup and reload but cannot overwrite a concurrent edit', async ({ page }) => {
@@ -233,6 +280,15 @@ test('a disputed review stays open until a shared fix list, with editable assign
     await expect(title).toHaveValue('补充赠品测试');
     await screenshot('repair');
     await button('创建工作目录').click();
+    await expect(button('收集改动')).toBeVisible({ timeout: 20000 });
+    const id = new URL(page.url()).hash.split('/')[2];
+    const snapshot = await page.request.get(origin + 'api/v1/studio/issues/' + id);
+    expect(snapshot.ok()).toBe(true);
+    const { base, rounds } = await snapshot.json();
+    expect(rounds[0].target).not.toBe(base);
+    const directory = rounds[1].tasks[0].directory;
+    expect(execFileSync('git', ['-C', directory, 'rev-parse', 'HEAD'],
+      { encoding: 'utf8', windowsHide: true }).trim()).toBe(rounds[0].target);
     await button('重新分工').click({ timeout: 20000 });
     await page.getByLabel('调整原因').fill('也要覆盖混合购物车');
     await button('调整分工').click();
@@ -278,6 +334,20 @@ test('switching to the diff preserves notes and reviewer drafts, and a requireme
     await button('提交意见').click();
     await button('共享意见并开始核对').click();
     await expect(page.getByLabel('最终结论的依据')).toHaveCount(2);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async (text: string) => { sessionStorage.setItem('test-clipboard', text); },
+      } });
+    });
+    await page.getByLabel('最终结论的依据').first().fill('第一人的本轮依据');
+    await button('同意通过').first().click();
+    await expect(button('复制评审任务')).toHaveCount(1);
+    await button('复制评审任务').click();
+    const packet = await page.evaluate(() => sessionStorage.getItem('test-clipboard'));
+    expect(packet).toContain('核对了订单金额计算');
+    expect(packet).toContain('已验证边界');
+    expect(packet).not.toContain('第一人的本轮依据');
+    await expect(page.getByText('第一人的本轮依据')).toHaveCount(0);
     await button('需求操作').click();
     await button('变更需求').click();
     const dialog = page.getByRole('dialog');

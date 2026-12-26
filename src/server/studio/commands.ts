@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
+import { decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
 import { confirmRequirement, newRound } from './rounds.js';
 import { plans } from './files.js';
 import { event, StudioStore } from './store.js';
@@ -105,12 +106,28 @@ export function update(issue: Ticket, data: Input, fromCli = false) {
     }
     case 'opinion':
     case 'vote': manualReview(issue, data); break;
+    case 'resolveFailure': {
+      atStage(issue, 'test');
+      const round = issue.rounds.at(-1)!;
+      const target = round.target;
+      const pending = pendingFailures(issue).find(f => f.key === data.failure);
+      requireThat(target && target === data.target && pending, 'WRONG_FAILURE', '请刷新并核对待处理的失败和代码版本。');
+      const decision = data.decision;
+      requireThat(decision === 'retest' || decision === 'irrelevant' || decision === 'risk',
+        'INVALID_INPUT', '请选择处理方式。', 400);
+      const reason = field(data.reason, '处理依据', 1000);
+      const retest = decision === 'retest' ? pending.retest : undefined;
+      requireThat(decision !== 'retest' || retest, 'NO_RETEST', '请用原测试方式在本轮重新验证并通过。');
+      (round.resolutions ??= []).push({ failure: pending.key, decision, reason, target, retest, at: new Date().toISOString() });
+      if (testsReady(issue)) issue.stage = 'review';
+      event(issue, '失败 ' + pending.key + ' · ' + decisions[decision], reason);
+      break;
+    }
     case 'accept': {
       atStage(issue, 'accept');
       const round = issue.rounds.at(-1)!;
-      const test = round.tests.at(-1);
       requireThat(round.target && round.target === data.target && round.review?.target === round.target &&
-        round.review.state === 'approved' && test?.passed && test.target === round.target,
+        round.review.state === 'approved' && testsReady(issue),
       'NO_CONSENSUS', '请完成同一版本的测试和一致评审后再确认交付。');
       issue.stage = 'done';
       event(issue, '确认交付', round.target);

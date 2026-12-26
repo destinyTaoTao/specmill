@@ -186,7 +186,7 @@ it('develops in parallel, tests a real integration, resolves disagreements, repa
   expect(changes.rounds[1].parent).toBe(target);
   expect(changes.documents['05-评审.md']).toContain('同意补全用例');
   repair = true;
-  await run('develop', { tasks: [plans[1]] });
+  await run('develop', { base: target, tasks: [plans[1]] });
   const fixed = await run('integrate');
   expect(fixed.rounds[1].target).not.toBe(target);
   await act('accept', {}, 409);
@@ -234,9 +234,13 @@ it('creates the local example only once and exercises authentic manual votes wit
   await step('opinion', { ...note, index: 1 });
   await step('discuss');
   await step('vote', { ...note, fix: ['A2'], reasoning: '无此项' }, 400);
-  await step('vote', { ...note, fix: [], reasoning: '验证通过' });
+  const waiting = await step('vote', { ...note, fix: [], reasoning: 'A 的本轮依据' });
+  for (const name of ['05-评审.md', 'NEXT.md', '06-变更记录.md']) {
+    expect(waiting.documents[name]).not.toContain('A 的本轮依据');
+  }
   await step('accept', { target: sha }, 409);
-  await step('vote', { ...note, index: 1, fix: [], reasoning: '同意交付' });
+  const closed = await step('vote', { ...note, index: 1, fix: [], reasoning: '同意交付' });
+  expect(closed.documents['05-评审.md']).toContain('A 的本轮依据');
   await step('accept', { target: 'stale' }, 409);
   expect((await step('accept', { target: sha })).stage).toBe('done');
   await writeFile(join(example.repo, 'notes.txt'), 'local changes');
@@ -288,6 +292,15 @@ it('prevents edits outside the assigned files and preserves successful tasks for
   expect(revised.documents['06-变更记录.md']).toContain('补充计算范围');
   expect(git(repo, 'status', '--porcelain')).toBe('');
 }, 40000);
+
+it('rejects missing read-only files before a development prompt is sent', async () => {
+  const { run } = await repoTicket();
+  let called = false;
+  ask = async () => { called = true; throw Error('unexpected prompt'); };
+  const issue = await run('develop', { tasks: [{ ...plans[0], context: ['absent.txt'] }] }, true);
+  expect(called).toBe(false);
+  expect(issue.errorCode).toBe('MISSING_REFERENCE');
+}, 15000);
 
 it('deduplicates an active generation and rejects stale writes across cancellation and restart', async () => {
   const { act, path } = await repoTicket();
@@ -359,6 +372,7 @@ it('keeps failed review work through priority and archive changes, retries missi
   };
   const interrupted = await run('review', { panel }, true);
   expect(interrupted.rounds[0].review?.opinions[0]?.worker).toBe('codex');
+  expect(Object.values(interrupted.documents).join(' ')).not.toContain('codex completed');
   expect(interrupted.error).toBeTruthy();
   expect((await act('priority', { priority: 'urgent' })).error).toBe(interrupted.error);
   await act('archive');
@@ -368,6 +382,8 @@ it('keeps failed review work through priority and archive changes, retries missi
   expect(calls.sort()).toEqual(['codex:discuss', 'codex:review', 'pi:discuss', 'pi:review', 'pi:review']);
   expect(retried.error).toContain('未知问题');
   expect(retried.rounds[0].review?.state).toBe('discussing');
+  expect(retried.documents['05-评审.md']).toContain('codex completed');
+  expect(Object.values(retried.documents).join(' ')).not.toContain('范围内满足要求');
   await act('accept', { target }, 409);
   await act('takeover', { target, index: 0 }, 409);
   await act('takeover', { target: 'wrong', index: 1 }, 409);
@@ -378,6 +394,7 @@ it('keeps failed review work through priority and archive changes, retries missi
   const accepted = await act('vote', { target, index: 1, reasoning: '已确认范围', fix: [] });
   expect(accepted.stage).toBe('accept');
   expect(accepted.documents['05-评审.md']).toContain('手动接手');
+  expect(accepted.documents['05-评审.md']).toContain('范围内满足要求');
   await writeFile(join(directory, 'untracked.txt'), 'later');
   await act('accept', { target }, 409);
   const fresh = await run('refresh', { target });
@@ -410,6 +427,26 @@ it('does not accept a hidden change in the test checkout and can re-create it wi
   const tested = await run('test', { runner: 'node', trusted: true });
   expect(tested.stage).toBe('review');
 }, 30000);
+
+it('retires work instructions on archive or revision but keeps the previous handoff intact', async () => {
+  const { act, run, path } = await repoTicket();
+  const manual = await run('develop', { tasks: [{ ...plans[0], worker: 'manual' }] });
+  const dir = manual.rounds[0].tasks[0].directory!;
+  expect(manual.documents['NEXT.md']).toContain(dir);
+  const archived = await act('archive');
+  expect(archived.documents['NEXT.md']).not.toContain(' task note ');
+  expect(archived.documents['NEXT.md']).not.toContain(dir);
+  expect((await act('restore')).documents['NEXT.md']).toContain(dir);
+  const draft = await act('revise', { reason: '更改计算方法' });
+  const handoff = await readFile(join(draft.folder, 'NEXT.md'), 'utf8');
+  expect(handoff).toBe((await call(path, undefined, 200, true)).documents['NEXT.md']);
+  expect(handoff).not.toContain(dir);
+  expect(handoff).not.toContain('进入对应的独立工作目录');
+  expect(handoff).toContain('更改计算方法');
+  expect(draft.documents['03-开发.md']).toContain(dir);
+  expect((await call(path + '/history/' + manual.version)).markdown).toContain(dir);
+  await act('collect', { index: 0 }, 409);
+}, 20000);
 
 it('allows replanning a started round without silently changing requirements or losing external work', async () => {
   const { act, run, base } = await repoTicket();
@@ -452,6 +489,59 @@ it('keeps valid clarification when optional assignments overlap and repairs bloc
   expect(await readFile(file, 'utf8')).toContain('尚未回答');
   expect(await readFile(keep, 'utf8')).toBe('protected');
 });
+
+it('keeps a failed run open across manual passes and repairs, and binds its resolution to a matching retest', async () => {
+  const { act, run, path } = await repoTicket();
+  const manual = await run('develop', { tasks: [{ ...plans[1], worker: 'manual' }] });
+  await writeFile(join(manual.rounds[0].tasks[0].directory!, 'sum.test.cjs'), testCode);
+  await run('collect', { index: 0 });
+  await run('integrate');
+  const failed = await run('test', { runner: 'node', trusted: true });
+  const target = failed.rounds[0].target;
+  expect(failed.rounds[0].tests[0].passed).toBe(false);
+  const green = await run('test', { runner: 'manual', command: '查看文件', output: '文件存在'.repeat(1800) + '完成核对', passed: true });
+  expect(green.documents['NEXT.md']).toContain('测试版本 ' + target);
+  expect(green.documents['NEXT.md']).toContain('查看文件');
+  expect(green.documents['NEXT.md']).toContain('完成核对');
+  expect(green.documents['NEXT.md']).not.toContain('文件存在'.repeat(1800));
+  expect(green.stage).toBe('test');
+  expect(green.documents['NEXT.md']).toContain('未处理的失败');
+  await act('review', { panel }, 409);
+  const resolve = { target, failure: '1/1', decision: 'retest', reason: '已补测' };
+  await act('resolveFailure', resolve, 409);
+  await act('resolveFailure', { ...resolve, decision: 'risk', reason: '' }, 400);
+  await call(path, { kind: 'resolveFailure', ...resolve, decision: 'risk', expectedVersion: green.version }, 403, true);
+  await act('return', { reason: '修正加法' });
+  const next = await run('develop', { base: target, tasks: [{ ...plans[0], worker: 'manual' }] });
+  await writeFile(join(next.rounds[1].tasks[0].directory!, 'sum.cjs'), 'module.exports = (a,b) => a+b;\n');
+  await run('collect', { index: 0 });
+  await run('integrate');
+  const fixed = await run('test', { runner: 'node', trusted: true });
+  expect(fixed.stage).toBe('test');
+  await act('resolveFailure', resolve, 409);
+  const decided = await act('resolveFailure', { ...resolve, target: fixed.rounds[1].target });
+  expect(decided.stage).toBe('review');
+  expect(decided.rounds[1].resolutions).toMatchObject([{ failure: '1/1', retest: 1, decision: 'retest' }]);
+  expect(decided.documents['04-测试.md']).toContain('已补测');
+  await server.close(); await boot();
+  expect((await call(path)).documents['04-测试.md']).toEqual(decided.documents['04-测试.md']);
+}, 50000);
+
+it('requires a real success even if Python classifies failures as expected', async () => {
+  const file = join(root, 'test_example.py');
+  const run = () => runTests(root, 'target', { runner: 'python', trusted: true }, new AbortController().signal);
+  const cases = [
+    'import unittest', 'class Example(unittest.TestCase):',
+    '    @unittest.expectedFailure', '    def test_pending(self): self.fail()',
+    '    @unittest.skip("later")', '    def test_skipped(self): pass', '',
+  ].join('\n');
+  await writeFile(file, cases);
+  const pending = await run();
+  expect(pending.output).toContain('expected failures=1');
+  expect(pending.passed).toBe(false);
+  await writeFile(file, cases + '    def test_valid(self): self.assertEqual(2+2, 4)\n');
+  expect((await run()).passed).toBe(true);
+}, 15000);
 
 it('requires actual test output for npm and rejects zero or all-skipped Node results', async () => {
   const run = (runner: string) => runTests(root, 'target', { runner, trusted: true }, new AbortController().signal);
@@ -510,4 +600,24 @@ it('respects source line endings, refuses to overwrite local edits and links a f
   expect(original.followUps).toHaveLength(1);
   expect(original.documents['01-需求.md']).toContain('../S-002/NEXT.md');
   expect(await readFile(join(original.folder, '01-需求.md'), 'utf8')).toBe(original.documents['01-需求.md']);
+  const actions = actionsFor('/issues/' + follow.id);
+  await actions.act('confirm', { goal: '支持小数', scope: '', criteria: ['1.2 + 1.1 ≈ 2.3'], questions: [] });
+  const files = await call(actions.path + '/files');
+  expect(files.continuation).toBe('different');
+  const tasks = [{ ...plans[0], worker: 'manual' }];
+  expect(await actions.act('develop', { base: files.base, tasks }, 409)).toMatchObject({ code: 'CHOOSE_START' });
+  await actions.act('chooseStart', { from: 'delivery', base: files.base }, 409);
+  const selection = await actions.run('chooseStart', { from: 'delivery', base: target });
+  expect(selection.base).toBe(target);
+  const development = await actions.run('develop', { base: target, tasks });
+  expect(await readFile(join(development.rounds[0].tasks[0].directory!, 'sum.cjs'), 'utf8')).toContain('a + b');
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(files.base);
+  git(repo, '-c', 'core.autocrlf=true', 'add', '.');
+  git(repo, '-c', 'core.autocrlf=true', 'commit', '-qm', 'merge previous delivery');
+  const later = await call(create, { ...request, requestId: randomUUID(), expectedVersion: original.version }, 201);
+  const laterActions = actionsFor('/issues/' + later.id);
+  await laterActions.act('confirm', { goal: '小数', scope: '', criteria: ['接受小数'], questions: [] });
+  const updated = await call(laterActions.path + '/files');
+  expect(updated.continuation).toBe('included');
+  expect((await laterActions.run('develop', { base: updated.base, tasks })).base).toBe(updated.base);
 }, 45000);

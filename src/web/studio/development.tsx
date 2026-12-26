@@ -7,13 +7,16 @@ import { Avatar, Btn, Callout, CopyPath, Dialog, Loading, WorkerSelect, useData,
 import { ReviewResult } from './review';
 import { useDraft } from './drafts';
 
-function FileField({ files, set, paths, n, readOnly = false }: {
-  files: string[]; set: (files: string[]) => void; paths: string[]; n: number; readOnly?: boolean;
+function FileField({ files, set, paths, n, readOnly = false, limited }: {
+  files: string[]; set: (files: string[]) => void; paths: string[]; n: number; readOnly?: boolean; limited?: boolean;
 }) {
   const [value, type] = useState('');
   const [show, focus] = useState(false);
   const term = value.trim().replaceAll('\\', '/');
   const suggestions = paths.filter(p => (!term || p.toLowerCase().includes(term.toLowerCase())) && !files.includes(p)).slice(0, 8);
+  const exact = paths.includes(term);
+  const candidate = exact ? term : suggestions[0];
+  const canAdd = term && !files.includes(term) && (exact || !readOnly || limited);
   const add = (text: string) => {
     type(''); focus(false);
     if (text && !files.includes(text)) set([...files, text]);
@@ -26,21 +29,27 @@ function FileField({ files, set, paths, n, readOnly = false }: {
     </span>)}</div>}
     <div className="combo">
       <div className="suggest">
-        <input placeholder={readOnly ? '搜索项目文件' : '搜索文件，或输入新文件路径后按回车'} value={value} id={'files-' + n + readOnly}
+        <input placeholder={readOnly ? '搜索已有文件' : '搜索文件，或输入完整路径新建'} value={value} id={'files-' + n + readOnly}
           autoComplete="off" aria-label={title + ' ' + (n + 1)} onChange={e => { type(e.target.value); focus(true); }}
           onFocus={() => focus(true)} onBlur={() => focus(false)} onKeyDown={e => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Escape') focus(false);
-            if (e.key === 'Enter') { e.preventDefault(); add(term || suggestions[0] || ''); }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (term && candidate) add(candidate);
+            }
           }}/>
         {show && (suggestions.length > 0 || term) && <div className="suggestions">
-          {suggestions.map(p => <button type="button" key={p} onMouseDown={e => e.preventDefault()} onClick={() => add(p)}>
+          {suggestions.map(p => <button type="button" key={p} className={term && p === candidate ? 'matched' : ''}
+            onMouseDown={e => e.preventDefault()} onClick={() => add(p)}>
             <Icon name="file" size={15}/>{p}</button>)}
-          {term && !paths.includes(term) && <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => add(term)}>
+          {canAdd && !exact && <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => add(term)}>
             <Icon name="plus" size={15}/>{readOnly ? '添加' : '新建'} {term}</button>}
+          {readOnly && !limited && !suggestions.length && <p className="hint">请选择已有文件</p>}
         </div>}
       </div>
-      <Btn type="button" icon="plus" aria-label="添加文件" disabled={!term} onClick={() => add(term)}/>
+      <Btn type="button" icon="plus" aria-label={exact || readOnly ? '添加文件' : '新建文件'}
+        disabled={!canAdd} onClick={() => add(term)}>{canAdd && !exact && !readOnly ? '新建' : null}</Btn>
     </div>
   </div>;
 }
@@ -75,6 +84,27 @@ function Plan() {
   const manual = items.every(t => t.worker === 'manual');
   const label = manual ? '创建工作目录' : items.length === 1 ? '开始开发' : '开始并行开发';
   const paths = files.value?.paths ?? [];
+  const catalog = files.value;
+  if (ticket.previous && !ticket.base && !catalog && !files.error) return <Loading text="正在核对上次交付"/>;
+  if (ticket.previous && catalog?.continuation && catalog.continuation !== 'included') {
+    const missing = catalog.continuation === 'unavailable';
+    const target = ticket.previous.target;
+    return <div className="vertical">
+      <div><h2>从哪个版本继续？</h2>
+        <p>{missing ? '暂时无法核对上次交付。请检查本机工作副本，或从原项目继续。' :
+          '项目最新提交与上次交付的文件不同。如果刚刚应用了改动，还没提交，可以直接从上次交付继续。'}</p>
+      </div>
+      {!missing && <div className="row spread">
+        <div><h3>上次交付 · {target.slice(0, 9)}</h3><p>先在独立目录开发，写回前请合入上次交付。</p></div>
+        <Btn kind="primary" disabled={locked} onClick={() => act('chooseStart', { from: 'delivery', base: target })}>从上次交付继续</Btn>
+      </div>}
+      <div className="row spread">
+        <div><h3>原项目 · {catalog.base.slice(0, 9)}</h3><p>只使用已提交的内容，未提交的修改留在原处。</p></div>
+        <Btn disabled={locked} onClick={() => act('chooseStart', { from: 'project', base: catalog.base })}>从原项目开始</Btn>
+      </div>
+      <div><Btn kind="link" small disabled={locked} onClick={files.retry}>已在项目中提交，重新检查</Btn></div>
+    </div>;
+  }
   return <div className="vertical plan">
     <div><div className="row spread">
       <h2>{round.reason ? '安排下一轮开发' : '分配开发任务'}</h2>
@@ -86,7 +116,7 @@ function Plan() {
         <p>将需求、返修意见和最多 600 个项目文件名发给所选 Agent。生成的建议会替换下方分工，等你确认后才开始开发。</p>
         <WorkerSelect name="负责分工的 Agent" manual={false} value={planner} set={agent}/>
         <div className="buttons"><Btn onClick={() => ask(false)}>取消</Btn><Btn kind="primary" disabled={locked}
-          onClick={async () => { if (await act('plan', { worker: planner, includePaths: true })) { draft.reset(); ask(false); } }}>生成分工</Btn></div>
+          onClick={async () => { if (await act('plan', { worker: planner, includePaths: true, base: files.value?.base })) { draft.reset(); ask(false); } }}>生成分工</Btn></div>
       </div>
     </Dialog>}
     {draft.conflict && <Callout tone="warn">另一处已更新分工。请复制需要保留的内容，再加载最新记录。
@@ -94,7 +124,8 @@ function Plan() {
     {draft.ephemeral && <Callout tone="warn">浏览器无法保留临时输入，请在刷新前保存分工。</Callout>}
     {files.error && <Callout tone="warn">{files.error} <Btn small onClick={files.retry}>重试</Btn></Callout>}
     {files.value?.dirty && !ticket.base && <Callout tone="warn">项目有未提交的改动。本次只使用最近一次提交，未提交的内容会留在原处。</Callout>}
-    <fieldset className="vertical" disabled={locked}>
+    {files.value?.limited && <Callout>只列出前 10,000 个文件。也可以输入完整的仓库相对路径。</Callout>}
+    <fieldset className="vertical" disabled={locked || !files.value}>
     {items.map((task, i) => <section className="task-editor" key={i}>
       <div className="row spread">
         <h3><span className="task-index">{i + 1}</span>开发任务</h3>
@@ -104,12 +135,12 @@ function Plan() {
         </div>
       </div>
       <input placeholder="任务名称，例如实现运费计算" aria-label={'任务名称 ' + (i + 1)} value={task.title} maxLength={160} onChange={e => edit(i, { title: e.target.value })}/>
-      <FileField files={task.files} set={files => edit(i, { files })} paths={paths} n={i}/>
+      <FileField files={task.files} set={files => edit(i, { files })} paths={paths} n={i} limited={files.value?.limited}/>
       <details>
         <summary>任务说明与参考文件</summary>
         <textarea rows={2} placeholder="补充实现约定、接口或要注意的地方" aria-label={'任务说明 ' + (i + 1)}
           value={task.instructions} onChange={e => edit(i, { instructions: e.target.value })}/>
-        <FileField files={task.context ?? []} set={context => edit(i, { context })} paths={paths} n={i} readOnly/>
+        <FileField files={task.context ?? []} set={context => edit(i, { context })} paths={paths} n={i} readOnly limited={files.value?.limited}/>
       </details>
     </section>)}
     {items.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...items, blank(items.length)])}>添加并行任务</Btn>}
@@ -175,7 +206,7 @@ export function Development() {
   return <div className="vertical">
     {round.reason && <Callout tone="warn"><b>第 {round.number} 轮需要处理</b><p>{round.reason}</p></Callout>}
     {previous && <details><summary>查看上一轮的评审和讨论</summary><ReviewResult review={previous}/></details>}
-    {!round.tasks.length ? <Plan key={ticket.events.filter(e => e.title === '提出开发分工').length}/> : <>
+    {!round.tasks.length ? <Plan key={round.number + ':' + ticket.base + ':' + ticket.events.filter(e => e.title === '提出开发分工').length}/> : <>
       <div className="row spread">
         <h2>开发任务 <span className="title-count">{count}/{round.tasks.length}</span></h2>
         {count === round.tasks.length && <Btn kind="primary" icon="branch" disabled={busy || !!ticket.job} onClick={() => act('integrate')}>合并改动</Btn>}

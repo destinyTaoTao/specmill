@@ -101,9 +101,17 @@
 .suggestions { position: absolute; z-index: 9; left: 0; right: 0; top: calc(100% + 5px); box-shadow: var(--float-shadow);
   border: 1px solid var(--line); padding: 5px; background: #fff; border-radius: 10px; max-height: 242px; overflow: auto; }
 .suggestions button { font-family: Consolas, monospace; overflow-wrap: anywhere; font-size: 12.5px; }
+.suggestions button.matched { background: var(--light); color: var(--accent); }
+.suggestions button.matched::after { content: '↵'; margin-left: auto; padding-left: 4px; }
 .assigned p { font-size: 13px; white-space: pre-line; }
 .trust { padding: 14px; background: var(--light); border-radius: 8px; }
 .test-log { border-radius: 9px; border: 1px solid var(--line); padding: 13px 16px; }
+.failed-checks { border-left: 3px solid var(--warn); padding-left: 14px; }
+.failed-checks > p { margin: 4px 0 12px; }
+.resolution { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.resolution > div { flex: 1 1 13rem; min-width: 0; }
+.resolution > div .test-log { padding: 2px 0; border: none; }
+.resolution > div .test-log p { margin: 3px 0; }
 .test-log summary { color: var(--text); font-size: 13px; }
 .test-log summary span { font-weight: 600; padding-right: 8px; }
 .test-log pre { background: #202530; color: #e7eef7; padding: 14px; border-radius: 7px; max-height: 355px; font-size: 12px; }

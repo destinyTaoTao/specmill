@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { version } from '../../../package.json';
 import { type Board, type Project, type TicketView, ticketKey } from '../../shared/studio';
 import { ApiError, describe, getBoard, getTicket, request, type Fields } from './api';
 import { Btn, Context, Loading, Menu, pages, useStudio, type Popup, type Route, type Studio, type Tab, type View } from './ui';
@@ -199,7 +200,7 @@ function SideBar() {
     </nav>
     <div className="foot">
       <button className="nav" onClick={() => modal('help')}><Icon name="help" size={18}/>使用指南</button>
-      <div className="local"><span className="dot"/>本机运行<span className="version">v0.2.0</span></div>
+      <div className="local"><span className="dot"/>本机运行<span className="version">v{version}</span></div>
     </div>
   </aside>;
 }

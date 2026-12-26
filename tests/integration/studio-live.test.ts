@@ -126,7 +126,7 @@ it.skipIf(!real)('real Codex + Pi use parallel Git worktrees, a Node test and a 
         await step('plan', { worker: 'codex', includePaths: true });
         expect(issue.suggestions?.length).toBeGreaterThan(0);
       }
-      await step('develop', { tasks: [
+      await step('develop', { base: issue.rounds.at(-1)!.parent || base, tasks: [
         { title: '实现加法', worker: 'codex', files: ['sum.cjs'], instructions: '仅实现加法函数，测试由另一任务完成。' },
         { title: '验证加法', worker: 'pi', files: ['sum.test.cjs'], instructions: "使用 const test = require('node:test') 和 const assert = require('node:assert/strict')。const sum = require('./sum.cjs')。对 0、-100、100 和正负数分别直接调用 assert.strictEqual，覆盖第二个参数是负数。不用循环、数组或外部模块。" },
       ] });

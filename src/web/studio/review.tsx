@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { findings, needsResponse, workerNames, type Review, type Reviewer, type Worker } from '../../shared/studio';
+import { findings, needsResponse, sharedVotes, workerNames, type Review, type Reviewer, type Worker } from '../../shared/studio';
 import { Avatar, Btn, Callout, Loading, WorkerSelect, useStudio } from './ui';
-import { TestLog } from './workflow';
+import { FailureHistory, TestLog } from './test-results';
 import { useDraft } from './drafts';
 
 export function ReviewResult({ review }: {review: Review}) {
@@ -13,7 +13,7 @@ export function ReviewResult({ review }: {review: Review}) {
         const item = review.opinions[i];
         return <section className="opinion" key={i}>
           <div className="row"><Avatar worker={item?.worker ?? worker} size={28}/><div><b>{role}</b><div className="muted">{workerNames[item?.worker ?? worker]}</div></div></div>
-          {item ? <>
+          {item && !review.opinions.every(Boolean) ? <p className="hint">已提交，收齐后公布。</p> : item ? <>
             <p>{item.summary}</p>
             {!item.findings.length ? <span className="state-tag">未发现阻塞问题</span> :
               all.filter(f => f.role === role).map(f => <p className="finding" key={f.id}><b>{f.id}</b> {f.text}</p>)}
@@ -21,7 +21,7 @@ export function ReviewResult({ review }: {review: Review}) {
         </section>;
       })}
     </div>
-    {review.votes.map((votes, round) => <section key={round} className="discussion">
+    {sharedVotes(review).map((votes, round) => <section key={round} className="discussion">
       <h3>相互核对 · 第 {round + 1} 次</h3>
       {review.guidance[round] && <div className="guidance">{review.guidance[round]}</div>}
       {votes.map((vote, i) => <div key={i} className="vote">
@@ -32,6 +32,11 @@ export function ReviewResult({ review }: {review: Review}) {
         {vote && <p>{vote.reasoning}</p>}
       </div>)}
     </section>)}
+    {review.state === 'discussing' && <section className="discussion">
+      <h3>第 {review.votes.length} 次核对 · {review.votes.at(-1)?.filter(Boolean).length} / {review.panel.length} 已提交</h3>
+      {review.guidance.at(-1) && <p>{review.guidance.at(-1)}</p>}
+      <p className="hint">收齐后一起显示本轮结论。</p>
+    </section>}
   </div>;
 }
 function ManualInput({ review, index, voting }: {review: Review; index: number; voting: boolean}) {
@@ -108,6 +113,7 @@ export function ReviewGroup({ back }: {back: () => void}) {
     .filter(m => needsResponse(review, m.index)) ?? [];
   const automatic = pending.filter(m => m.worker !== 'manual');
   return <div className="vertical">
+    <FailureHistory/>
     <TestLog result={round.tests.at(-1)!}/>
     {!review ? <Panel/> : <>
       {review.state === 'disputed' && <Callout tone="warn"><b>评审存在分歧</b><p>需要修复的问题还没有达成一致。可以补充依据再讨论，也可以退回开发。</p></Callout>}

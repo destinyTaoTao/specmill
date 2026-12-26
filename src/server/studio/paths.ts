@@ -10,11 +10,20 @@ export function inside(root: string, child: string) {
 }
 
 export function directory(root: string, ...parts: string[]) {
+  return checkedDirectory(root, true, parts);
+}
+export function existingDirectory(root: string, ...parts: string[]) {
+  return checkedDirectory(root, false, parts);
+}
+function checkedDirectory(root: string, create: boolean, parts: string[]) {
   let at = root;
   for (const part of parts) {
     at = join(at, part);
     requireThat(inside(root, at), 'UNSAFE_DIR', '工作目录越界，请检查路径。');
-    if (!lstatSync(at, { throwIfNoEntry: false })) mkdirSync(at, { mode: 0o700 });
+    if (!lstatSync(at, { throwIfNoEntry: false })) {
+      requireThat(create, 'MISSING_DIR', '缺少工作目录，请检查本机工作副本。');
+      mkdirSync(at, { mode: 0o700 });
+    }
     const stats = lstatSync(at);
     requireThat(stats.isDirectory() && !stats.isSymbolicLink() && pathKey(realpathSync.native(at)) === pathKey(at),
       'UNSAFE_DIR', '工作目录包含链接或别名，请使用普通文件夹。');

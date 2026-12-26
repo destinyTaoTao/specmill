@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { jobNames, workerNames, type Engine, type TestResult } from '../../shared/studio';
-import { stamp } from './api';
+import { jobNames, workerNames, type Engine } from '../../shared/studio';
+import { FailedChecks, FailureHistory, TestLog } from './test-results';
 import { CodeDiff } from './detail';
 import { Development } from './development';
 import { ReviewGroup, ReviewResult } from './review';
@@ -100,13 +100,6 @@ function Clarify() {
     </div>
   </div>;
 }
-export function TestLog({ result, open = false }: {result: TestResult; open?: boolean}) {
-  return <details className="test-log" open={open}>
-    <summary><span className={result.passed ? 'green' : 'red'}>{result.passed ? '通过' : '失败'}</span>
-      {result.source === 'manual' ? '手动记录' : result.command} · {stamp(result.at)}</summary>
-    {result.source === 'manual' && <p>{result.command}</p>}<pre>{result.output}</pre>
-  </details>;
-}
 function TestStep({ back }: {back: () => void}) {
   const { ticket, act, busy, route, go } = useStudio();
   const round = ticket.rounds.at(-1)!;
@@ -121,10 +114,7 @@ function TestStep({ back }: {back: () => void}) {
       <p>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。
         <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn></p>
     </div>
-    {!!round.tests.length && <>
-      <Callout tone="warn">上一次测试未通过。可退回修正，或解决环境问题后重试。</Callout>
-      <TestLog result={round.tests.at(-1)!} open/>
-    </>}
+    <FailedChecks/>
     <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>
     <label className="field">测试方式
       <select value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(false); }}>
@@ -169,6 +159,7 @@ function Delivery({ back }: {back: () => void}) {
       <div className="row"><Icon name="branch"/><code>{round.target!.slice(0, 9)}</code><span>· {round.files?.length} 个文件</span></div>
       <Btn kind="link" small end="next" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn>
     </div>
+    <FailureHistory/>
     {!done ? <>
       <section><h3>验收标准</h3><ul className="criteria-list">{ticket.criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul></section>
       <TestLog result={round.tests.at(-1)!}/>

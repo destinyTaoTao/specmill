@@ -1,3 +1,5 @@
+import { pendingFailures } from './studio-checks.js';
+
 export const steps = {
   clarify: '需求澄清', develop: '开发', test: '测试', review: '评审', accept: '待交付', done: '已完成',
 } as const;
@@ -20,6 +22,9 @@ export type DevelopmentTask = TaskPlan & {
   directory?: string; commit?: string; summary?: string; error?: string;
 };
 export type TestResult = { target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual' };
+export type FailureResolution = {
+  failure: string; decision: 'retest' | 'irrelevant' | 'risk'; reason: string; at: string; target: string; retest?: number;
+};
 export type Reviewer = { worker: Worker; role: string };
 export type Opinion = Reviewer & { summary: string; findings: string[] };
 export type Vote = Reviewer & { reasoning: string; fix: string[] };
@@ -30,16 +35,17 @@ export type Review = {
 export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
   revision?: number; deliveredAt?: string; appliedAt?: string;
-  target?: string; directory?: string; files?: string[]; tests: TestResult[]; review?: Review;
+  target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
 };
 export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {
   inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; estimatedUsd?: number;
 } };
-export type Activity = { run?: AgentRun; version: number; stage: Stage; at: string; title: string; detail: string; actor: string };
+export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
 export type TicketLink = { id: string; number: number; title: string };
-export type JobKind = 'refine' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
+export type JobKind = 'refine' | 'chooseStart' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number }; followUps?: TicketLink[];
+  fromDelivery?: boolean;
   suggestions?: TaskPlan[];
   revisions: Revision[]; originalTitle: string; changeReason?: string;
   id: string; projectId: string; number: number; title: string; brief: string; priority: Priority;
@@ -58,6 +64,7 @@ export type AgentStatus = { codex: boolean; pi: boolean; model?: string };
 export type Board = { projects: Project[]; issues: TicketSummary[]; agents: AgentStatus };
 export const ticketKey = (n: number) => 'S-' + String(n).padStart(3, '0');
 export const jobNames: Record<JobKind, string> = {
+  chooseStart: '正在准备开发起点',
   refine: '正在梳理需求', plan: '正在拆分任务', develop: '正在开发', collect: '正在收集改动', integrate: '正在合并改动', test: '正在运行测试',
   review: '正在独立评审', discuss: '正在核对彼此意见', refresh: '正在新建验证目录', apply: '正在应用改动',
 };
@@ -76,7 +83,7 @@ export function nextStep(ticket: Ticket) {
       if (round?.tasks.some(t => t.status === 'error')) return '处理任务失败';
       if (round?.tasks.length && round.tasks.every(t => t.status === 'done')) return '合并改动';
       return ticket.suggestions?.length ? '核对开发分工' : round?.reason ? '处理返修' : '分配开发任务';
-    case 'test': return round?.tests.at(-1)?.passed === false ? '处理测试失败' : '运行测试';
+    case 'test': return pendingFailures(ticket).length ? '处理测试失败' : '运行测试';
     case 'review': return round?.review?.state === 'disputed' ? '解决评审分歧' :
       round?.review?.state === 'discussing' ? '核对评审意见' : round?.review ? '收集评审意见' : '发起并行评审';
     case 'accept': return '确认交付';
@@ -93,4 +100,8 @@ export function needsResponse(review: Review, index: number) {
   if (review.state === 'collecting') return !review.opinions[index];
   if (review.state === 'discussing') return !review.votes.at(-1)?.[index];
   return false;
+}
+/** Every participant receives completed ballots only, even after a retry or a manual takeover. */
+export function sharedVotes(review: Review) {
+  return review.state === 'discussing' ? review.votes.slice(0, -1) : review.votes;
 }

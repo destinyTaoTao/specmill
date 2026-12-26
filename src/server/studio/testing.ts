@@ -19,9 +19,11 @@ function npmEntry() {
 function passedTests(runner: string, output: string) {
   const text = stripVTControlCharacters(output);
   if (runner === 'python') {
-    const total = Number(/^Ran (\d+) tests? in/m.exec(text)?.[1] ?? 0);
-    const skipped = Number(/\bskipped=(\d+)/.exec(text)?.[1] ?? 0);
-    return total > skipped && /^OK\b/m.test(text);
+    const summary = /^Ran (\d+) tests? in [^\r\n]+\s+OK(?: \(([^)]*)\))?\s*$/m.exec(text);
+    if (!summary) return false;
+    const skipped = Number(/\bskipped=(\d+)/.exec(summary[2])?.[1] ?? 0);
+    const expected = Number(/\bexpected failures=(\d+)/.exec(summary[2])?.[1] ?? 0);
+    return Number(summary[1]) > skipped + expected;
   }
   if (/^(?:#|ℹ) pass [1-9]\d*\s*$/m.test(text)) return true;
   if (runner === 'node' || /\bno tests? (?:found|specified)\b/i.test(text)) return false;

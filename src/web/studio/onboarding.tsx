@@ -104,7 +104,7 @@ export function Popups({ name }: {name: NonNullable<Popup>}) {
         go('board', ticket.id); notice('需求已创建');
       });
     }}>
-      {follow && <p>关联到 {ticketKey(source.number)}「{source.title}」。沿用原范围和验收标准作为草案，重新测试和评审。开发从原项目最新提交开始，请先确认上次交付已合入。</p>}
+      {follow && <p>沿用 {ticketKey(source.number)}「{source.title}」的范围和标准作为草案。开发前会核对上次交付，测试和评审重新进行。</p>}
       <label className="field">需求标题
         <input value={text} data-focus required maxLength={160} placeholder="一句话描述要做的事" onChange={e => set(e.target.value)}/>
       </label>

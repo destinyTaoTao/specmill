@@ -73,7 +73,7 @@ async function integrateExample(db: StudioStore, repo: string, ticket: Ticket) {
   const signal = new AbortController().signal;
   try {
     const checkout = new Repository(db.dataDir, ticket);
-    const base = await checkout.prepare(repo, '', signal);
+    const base = await checkout.prepare(repo, ticket, signal);
     const dir = await checkout.worktree(base, 'example', signal);
     await writeFile(join(dir, 'total.cjs'), 'module.exports = items => items.reduce((sum, item) => sum + item.price * item.qty, 0);\n');
     const commit = await checkout.collect(dir, base, ['total.cjs'], 'Implement totals');

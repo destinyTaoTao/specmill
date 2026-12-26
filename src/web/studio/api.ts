@@ -31,7 +31,10 @@ export const getBoard = () => request<Board>('');
 export const getTicket = (id: string) => request<TicketView>('/issues/' + encodeURIComponent(id));
 export const describe = (e: unknown) => e instanceof Error ? e.message : '操作没有完成，请重试。';
 export type Diff = { diff: string; target: string; base: string; files: string[] };
-export type Catalog = { base: string; paths: string[]; dirty: boolean; limited: boolean };
+export type Catalog = {
+  base: string; paths: string[]; dirty: boolean; limited: boolean;
+  continuation?: 'included' | 'different' | 'unavailable';
+};
 export function download(name: string, text: string) {
   const href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
   const a = document.createElement('a');

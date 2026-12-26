@@ -7,7 +7,8 @@ import { Jobs } from './jobs.js';
 import { createExample } from './example.js';
 import { pickDirectory } from './picker.js';
 import type { StudioOptions } from './agents.js';
-import { catalog, Repository } from './git.js';
+import { catalog, head, matchesDelivery, Repository } from './git.js';
+import type { Ticket } from '../../shared/studio.js';
 import { inside } from './paths.js';
 import { StudioStore } from './store.js';
 import { checkVersion, field, object, requireThat, StudioError } from './validation.js';
@@ -35,6 +36,20 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
   const db = () => active ??= new StudioStore(dir, port);
   let running: Jobs | undefined;
   const jobs = () => running ??= new Jobs(db(), options);
+  async function continuation(issue: Ticket, source: string, commit: string) {
+    const previous = issue.previous;
+    if (!previous || issue.base) return;
+    const prior = db().read(previous.id);
+    const delivered = prior.rounds.find(r => r.target === previous.target && r.deliveredAt);
+    if (!delivered || prior.projectId !== issue.projectId) return 'unavailable';
+    try {
+      const repo = new Repository(dir, prior);
+      return await matchesDelivery(source, commit, repo.repo, delivered) ? 'included' : 'different';
+    } catch (error) {
+      if (error instanceof StudioError) return 'unavailable';
+      throw error;
+    }
+  }
   let creating: ReturnType<typeof createExample> | undefined;
   let choosing = false;
   app.post(api + '/example', async request => {
@@ -60,7 +75,9 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
     const project = db().project(issue.projectId);
     requireThat(project.repo, 'NEED_REPO', '请先关联本机仓库。');
     const parent = issue.rounds.at(-1)?.parent;
-    return parent ? new Repository(dir, issue).files(parent) : catalog(project.repo);
+    if (parent) return new Repository(dir, issue).files(parent);
+    const files = await catalog(project.repo);
+    return { ...files, continuation: await continuation(issue, project.repo, files.base) };
   });
   app.get<{Params: { id: string }; Querystring: { round?: string }}>(api + '/issues/:id/diff', async request => {
     const issue = db().read(request.params.id);
@@ -112,19 +129,34 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
         if (!result.replay) jobs().cancel(id, input.jobId);
         return db().view(id);
       }
-      if (!suffix && ['accept', 'opinion', 'vote'].includes(String(input.kind))) {
+      if (!suffix && ['accept', 'opinion', 'vote', 'resolveFailure'].includes(String(input.kind))) {
         // Perform filesystem work before entering the synchronous transaction.
         // The mutation below rechecks the version. An exact replay uses its receipt.
         const current = db().read(id);
         const round = current.rounds.at(-1);
+        const stage = input.kind === 'accept' ? 'accept' : input.kind === 'resolveFailure' ? 'test' : 'review';
         if (round?.target && current.version === input.expectedVersion && !current.job &&
-            !current.archived && current.stage === (input.kind === 'accept' ? 'accept' : 'review')) {
+            !current.archived && current.stage === stage) {
           await new Repository(dir, current).checkTarget(round);
+        }
+      }
+      let verifiedStart: string | undefined;
+      if (!suffix && (input.kind === 'develop' || input.kind === 'plan')) {
+        const current = db().read(id);
+        if (current.previous && !current.base && current.version === input.expectedVersion) {
+          const source = db().project(current.projectId).repo;
+          const commit = await head(source);
+          if (await continuation(current, source, commit) === 'included') verifiedStart = commit;
         }
       }
       let launch = false;
       db().change('issue/' + id + suffix, input, () => {
         const issue = db().read(id);
+        if (!suffix && (input.kind === 'develop' || input.kind === 'plan') &&
+            issue.previous && !issue.base && issue.version === input.expectedVersion) {
+          requireThat(verifiedStart && verifiedStart === input.base, 'CHOOSE_START',
+            '请先核对上次交付与项目提交，然后选择开发起点。');
+        }
         launch = !suffix && jobs().prepare(issue, input);
         if (!launch) update(issue, input, !!suffix);
         return db().save(issue);

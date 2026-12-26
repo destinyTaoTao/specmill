@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { findings, jobNames, needsResponse, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
+import { failures, testsReady } from '../../shared/studio-checks.js';
+import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
@@ -19,6 +20,14 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   requireThat(!issue.job, 'JOB_ACTIVE', '任务正在运行中。');
   const round = issue.rounds.at(-1);
   switch (kind) {
+    case 'chooseStart':
+      atStage(issue, 'develop');
+      requireThat(issue.previous && round && !issue.base && !round.tasks.length,
+        'START_LOCKED', '当前不能更换开发起点。');
+      requireThat((data.from === 'delivery' && data.base === issue.previous.target) ||
+        (data.from === 'project' && typeof data.base === 'string' && !!data.base),
+      'WRONG_START', '请核对要继续的版本。');
+      break;
     case 'refine':
       atStage(issue, 'clarify');
       agents.check(engine(data.worker));
@@ -76,9 +85,7 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
       break;
     case 'review': {
       atStage(issue, 'review');
-      const test = round?.tests.at(-1);
-      requireThat(round?.target && test?.passed && test.target === round.target,
-        'NEED_TEST', '请先通过当前版本的测试。');
+      requireThat(round?.target && testsReady(issue), 'NEED_TEST', '请先通过当前版本的测试并处理失败记录。');
       if (!round.review) round.review = openReview(round.target, data.panel);
       else requireThat(round.review.state === 'collecting' && !data.panel,
         'REVIEW_STARTED', '本轮评审已经开始，请继续核对意见。');
@@ -176,6 +183,17 @@ class Work {
     if (kind === 'refine') return this.refine(engine(this.input.worker));
     this.repo = new Repository(this.db.dataDir, this.initial);
     const round = this.initial.rounds.at(-1)!;
+    if (kind === 'chooseStart') {
+      const fromDelivery = this.input.from === 'delivery';
+      const base = await this.repo.prepare(this.source, { ...this.initial, fromDelivery }, this.signal, this.input.base);
+      this.save(issue => {
+        issue.fromDelivery = fromDelivery;
+        issue.base = base;
+        issue.rounds.at(-1)!.parent = base;
+        event(issue, issue.fromDelivery ? '从上次交付继续' : '从原项目提交开始', base, 'Git');
+      }, true);
+      return;
+    }
     if (kind === 'plan') return this.plan(engine(this.input.worker));
     if (kind === 'develop' || kind === 'collect') return this.develop(kind === 'collect');
     if (kind === 'integrate') {
@@ -205,7 +223,7 @@ class Work {
       await this.repo.checkTarget(round);
       this.save(issue => {
         issue.rounds.at(-1)!.tests.push(result);
-        if (result.passed) issue.stage = 'review';
+        if (testsReady(issue)) issue.stage = 'review';
         event(issue, result.passed ? '测试通过' : '测试失败', result.command, result.source === 'manual' ? '手动录入' : '本机测试');
       }, true);
     } else await this.review();
@@ -254,7 +272,7 @@ class Work {
   }
   private async develop(collect: boolean) {
     const round = this.initial.rounds.at(-1)!;
-    const base = await this.repo.prepare(this.source, this.initial.base, this.signal, this.input.base);
+    const base = await this.repo.prepare(this.source, this.initial, this.signal, this.input.base);
     if (!this.initial.base) {
       this.save(issue => {
         issue.base = base;
@@ -267,7 +285,7 @@ class Work {
       if (task.status !== 'running') return;
       const label = workerNames[task.worker];
       try {
-        await this.repo.assertFiles(parent, [...task.files, ...task.context ?? []]);
+        await this.repo.assertFiles(parent, task.files, task.context);
         const external = task.worker === 'manual';
         const dir = (collect || external) && task.directory ? task.directory :
           await this.repo.worktree(parent, 'r' + round.number + 't' + (i + 1), this.signal);
@@ -322,6 +340,10 @@ class Work {
     const diff = await this.repo.diff(this.initial, review.target);
     // Never upload arbitrary terminal output or a manually entered command.
     const data = { spec: spec(this.initial), target: review.target, diff, requiredFixes: round.reason,
+      failures: failures(this.initial).map(({ key, test, resolution }) => ({
+        key, source: test.source, target: test.target, command: test.source === 'runner' ? test.command : undefined,
+        disposition: resolution?.decision, retestedAtTarget: resolution?.retest ? resolution.target : undefined,
+      })),
       test: { source: test.source, command: test.source === 'runner' ? test.command : undefined, passed: test.passed,
         target: test.target, at: test.at } };
     if (review.state === 'collecting') {
@@ -332,7 +354,7 @@ class Work {
         const report = opinion(member, result);
         this.save(issue => {
           issue.rounds.at(-1)!.review!.opinions[i] = report;
-          event(issue, member.role + ' 完成独立评审', report.summary, workerNames[member.worker], result.evidence);
+          event(issue, member.role + ' 完成独立评审', '', workerNames[member.worker], result.evidence);
         });
       });
       if (!this.read().rounds.at(-1)!.review!.opinions.every(Boolean)) {
@@ -348,7 +370,7 @@ class Work {
     const shared = this.read().rounds.at(-1)!.review!;
     // A barrier separates the two waves. No one sees a partial set of peer
     // opinions, or another participant's vote from the same discussion.
-    const packet = { ...data, opinions: shared.opinions, findings: findings(shared), previousVotes: shared.votes.slice(0, -1),
+    const packet = { ...data, opinions: shared.opinions, findings: findings(shared), previousVotes: sharedVotes(shared),
       guidance: shared.guidance };
     await this.parallel(shared.panel, async (member, i) => {
       if (member.worker === 'manual' || shared.votes.at(-1)![i]) return;
@@ -357,7 +379,7 @@ class Work {
       const decision = vote(member, shared, response);
       this.save(issue => {
         issue.rounds.at(-1)!.review!.votes.at(-1)![i] = decision;
-        event(issue, member.role + ' 完成意见核对', decision.reasoning, workerNames[member.worker], response.evidence);
+        event(issue, member.role + ' 完成意见核对', '', workerNames[member.worker], response.evidence);
       });
     });
     await this.repo.checkTarget(round);

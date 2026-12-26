@@ -63,12 +63,12 @@ export function manualReview(issue: Ticket, data: Input) {
   if (data.kind === 'opinion') {
     requireThat(review.state === 'collecting' && !review.opinions[index], 'REVIEW_CLOSED', '这份评审意见已经提交。');
     review.opinions[index] = opinion(person, data);
-    event(issue, person.role + ' 完成独立评审', review.opinions[index].summary, '手动录入');
+    event(issue, person.role + ' 完成独立评审', '', '手动录入');
   } else {
     const votes = review.votes.at(-1);
     requireThat(review.state === 'discussing' && votes && !votes[index], 'REVIEW_CLOSED', '当前不能提交这份结论。');
     votes[index] = vote(person, review, data);
-    if (!votes.every(Boolean)) event(issue, person.role + ' 完成核对', votes[index].reasoning, '手动录入');
+    if (!votes.every(Boolean)) event(issue, person.role + ' 完成核对', '', '手动录入');
     resolveReview(issue);
   }
 }

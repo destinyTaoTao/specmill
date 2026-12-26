@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import type { Round, Ticket } from '../../shared/studio.js';
 import { pathKey } from '../workspace/git.js';
 import { checkedPath, safePath } from './files.js';
-import { directory, inside, regular } from './paths.js';
+import { directory, existingDirectory, inside, regular } from './paths.js';
 import { requireThat, StudioError } from './validation.js';
 
 const nul = process.platform === 'win32' ? 'NUL' : '/dev/null';
@@ -62,6 +62,24 @@ export async function git(cwd: string, args: string[], input?: string, signal?: 
   });
 }
 export async function head(cwd: string) { return oid(await git(cwd, ['rev-parse', '--verify', 'HEAD'])); }
+async function tree(cwd: string, commit: string) {
+  return oid(await git(cwd, ['rev-parse', '--verify', oid(commit) + '^{tree}']));
+}
+export async function matchesDelivery(repo: string, commit: string, previousRepo: string, delivered: Round) {
+  if (!delivered.target || !delivered.files?.length) return false;
+  existingDirectory(dirname(previousRepo), basename(previousRepo), '.git');
+  const paths = new Set(delivered.files);
+  const parents = (p: string) => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
+  const folders = new Set(delivered.files.flatMap(parents));
+  const entries = async (cwd: string, target: string) =>
+    split(await git(cwd, ['ls-tree', '-r', '-z', oid(target)]))
+      .filter(line => {
+        const path = line.slice(line.indexOf('\t') + 1);
+        return paths.has(path) || folders.has(path) || parents(path).some(p => paths.has(p));
+      });
+  const [current, expected] = await Promise.all([entries(repo, commit), entries(previousRepo, delivered.target)]);
+  return current.length === expected.length && current.every((line, i) => line === expected[i]);
+}
 async function cleanAt(cwd: string, expected: string, eol: EolPolicy = 'false') {
   requireThat(await head(cwd) === expected && !await git(cwd, ['status', '--porcelain=v1', '--untracked-files=all'], undefined, undefined, eol),
     'DIRTY', '代码版本或工作区内容发生了变化。请先保存本地工作，再使用对应版本。');
@@ -99,22 +117,34 @@ export async function catalog(repo: string, pinned?: string) {
 export class Repository {
   readonly dir: string;
   readonly repo: string;
-  constructor(private dataDir: string, issue: Ticket) {
+  constructor(private dataDir: string, issue: Pick<Ticket, 'number'>) {
     this.dir = directory(dataDir, 'studio', 'work', String(issue.number));
     this.repo = join(this.dir, 'repo');
   }
-  async prepare(source: string, base: string, signal: AbortSignal, expected?: unknown) {
+  async prepare(source: string, issue: Ticket, signal: AbortSignal, expected?: unknown) {
     requireThat(pathKey(await realpath(source)) === pathKey(source) &&
       !inside(source, this.dataDir) && this.validSource(source), 'INVALID_REPO', '项目目录已变更，请检查路径。');
-    const pinned = base || await head(source);
-    requireThat(!expected || pinned === expected, 'BASE_MOVED', '项目已有新提交。请刷新并核对文件后再开始。');
+    const delivery = issue.fromDelivery && issue.previous;
+    const pinned = issue.base || (delivery ? delivery.target : await head(source));
+    // The clone stays at the original commit. A repair starts at the last integration.
+    const start = issue.rounds.at(-1)?.parent || pinned;
+    requireThat(expected === undefined || start === expected, 'BASE_MOVED', '开发起点已变化。请刷新并核对文件后再开始。');
     if (!await lstat(this.repo).catch(() => null)) {
       const temp = join(this.dir, 'new-' + randomUUID().slice(0, 8));
-      await git(this.dir, ['clone', '--no-checkout', '--no-local', '--no-tags', '--depth=1', '--single-branch', '--template=', '--', source, temp], undefined, signal);
+      if (delivery) {
+        const prior = new Repository(this.dataDir, delivery);
+        existingDirectory(prior.dir, 'repo', '.git');
+        await git(this.dir, ['init', '-q', '--template=', temp], undefined, signal);
+        await git(temp, ['fetch', '--no-tags', '--depth=1', '--', prior.repo, oid(pinned)], undefined, signal);
+        await git(temp, ['update-ref', 'HEAD', pinned], undefined, signal);
+      } else {
+        await git(this.dir, ['clone', '--no-checkout', '--no-local', '--no-tags', '--depth=1', '--single-branch', '--template=', '--', source, temp], undefined, signal);
+      }
+      requireThat(await head(temp) === pinned, 'BASE_MOVED', '项目已有新提交。请刷新并核对文件后再开始。');
       signal.throwIfAborted();
       await rename(temp, this.repo);
     }
-    directory(this.dir, 'repo', '.git');
+    existingDirectory(this.dir, 'repo', '.git');
     requireThat(await head(this.repo) === pinned, 'BASE_MOVED', '仓库起点已变化，请重新创建需求，以免混入其他版本。');
     return pinned;
   }
@@ -126,7 +156,7 @@ export class Repository {
   }
   async verify(dir: string) {
     requireThat(pathKey(dirname(dir)) === pathKey(this.dir) && inside(this.dir, dir), 'INVALID_WORKTREE', '工作目录不匹配。');
-    directory(this.dir, basename(dir));
+    existingDirectory(this.dir, basename(dir));
     requireThat(regular(join(dir, '.git')), 'INVALID_WORKTREE', '工作目录缺少 Git 信息。');
     const actual = (await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
     requireThat(pathKey(await realpath(actual)) === pathKey(join(this.repo, '.git')), 'INVALID_WORKTREE', '工作目录不属于当前需求。');
@@ -137,10 +167,13 @@ export class Repository {
     await this.verify(dir);
     await cleanAt(dir, round.target!);
   }
-  async assertFiles(base: string, paths: string[]) {
+  async assertFiles(base: string, files: string[], references: string[] = []) {
+    const paths = [...files, ...references];
     const entries = split(await git(this.repo, ['ls-tree', '-z', oid(base), '--', ...paths]));
     requireThat(entries.every(entry => entry.startsWith('100') && paths.includes(entry.slice(entry.indexOf('\t') + 1))),
       'UNSAFE_PATH', '只能选择普通文件，请检查是否有目录、链接或子模块。');
+    const missing = references.find(path => !entries.some(entry => entry.endsWith('\t' + path)));
+    requireThat(!missing, 'MISSING_REFERENCE', '找不到参考文件 ' + missing + '，请重新分工并核对路径。');
   }
   async collect(dir: string, parent: string, files: string[], title: string) {
     await this.verify(dir);
@@ -195,11 +228,16 @@ export class Repository {
     requireThat(pathKey(await realpath(source)) === pathKey(source) && this.validSource(source) &&
       !inside(source, this.dataDir), 'INVALID_REPO', '项目目录已变更。');
     const eol = await sourceEol(source);
-    await cleanAt(source, issue.base, eol);
+    const start = issue.fromDelivery ? await head(source) : issue.base;
+    if (issue.fromDelivery) {
+      requireThat(await tree(source, start) === await tree(this.repo, issue.base), 'NEED_PREVIOUS',
+        '请先将上次交付完整合入项目并提交，或下载本次补丁自行合并。');
+    }
+    await cleanAt(source, start, eol);
     for (const name of await changedFiles(this.repo, issue.base, round.target!)) checkedPath(source, name);
     const diff = await this.diff(issue, round.target!);
     await git(source, ['apply', '--check', '--whitespace=nowarn', '-'], diff, undefined, eol);
-    await cleanAt(source, issue.base, eol);
+    await cleanAt(source, start, eol);
     await git(source, ['apply', '--whitespace=nowarn', '-'], diff, undefined, eol);
   }
 }
