@@ -178,6 +178,7 @@ test('Petclinic: adopt the 0.6 delivery, reuse its cases and verify three succes
     }
     expect(item.rounds.at(-1)!.review).toMatchObject({ target, state: 'approved' });
     if (retained) {
+      await expect(page.getByText('本轮回归 ' + retained + '/' + retained, { exact: true })).toBeVisible();
       await expect(button('确认交付')).toBeDisabled();
       await page.getByLabel(/我已核对.*替代/).check();
     }
@@ -186,7 +187,7 @@ test('Petclinic: adopt the 0.6 delivery, reuse its cases and verify three succes
     const accepted = await run('确认交付', 'accept');
     const r = accepted.rounds.at(-1)!;
     expect(accepted.stage).toBe('done');
-    expect(r.publication).toMatchObject({ mode: retained ? 'replace' : 'add', root: 'S-001-R1', order: id });
+    expect(r.publication).toMatchObject({ mode: retained ? 'replace' : 'add', root: 'S-001-R2', order: id });
     expect(accepted.documents['07-交付.md']).toContain('已关联 ' + (retained + added) + '/' + (retained + added));
     const agents = accepted.events.flatMap(e => e.run ? [e.run.executor] : []);
     expect(agents.filter(a => a === 'pi').length).toBeGreaterThanOrEqual(id === 1 ? 2 : 3);
@@ -272,8 +273,18 @@ test('Petclinic: adopt the 0.6 delivery, reuse its cases and verify three succes
     await page.getByLabel('要实现什么').fill('核验 Owner.getPet 的两个字符串重载及原有 JUnit 测试。');
     await page.getByText('范围与限制', { exact: true }).click();
     await page.getByLabel('范围与限制').fill('核验当前提交中的既有行为。空白按 Java String.strip 定义，不含不换行空格。');
-    await page.getByLabel('验收标准').fill(criteria.join('\n'));
+    await page.getByLabel('验收标准').fill(criteria.slice(0, 2).join('\n'));
     await run('确认需求，进入开发', 'confirm');
+    // The local source already uses S-001 V1 markers. Add the missing
+    // null-handling rule before importing, then explicitly map the old names.
+    await button('需求操作').click();
+    await button('变更需求').click();
+    await page.getByLabel('变更原因').fill('接入前还要核验空名字和找不到宠物时的行为。');
+    await run('变更需求', 'revise');
+    await page.getByLabel('验收标准').fill(criteria.join('\n'));
+    const revised = await run('确认需求，进入开发', 'confirm');
+    expect(revised.revisions.map(r => r.criteria)).toEqual([criteria.slice(0, 2), criteria]);
+    await page.reload();
     await button('核验已有功能').click();
     for (const path of [main, tests]) await add('核验文件', path);
     await capture('1-import');
@@ -282,15 +293,19 @@ test('Petclinic: adopt the 0.6 delivery, reuse its cases and verify three succes
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
     await page.setViewportSize({ width: 1440, height: 960 });
     const start = await run('准备测试', 'baseline');
-    expect(start.rounds[0]).toMatchObject({ baseline: true, target: first, files: [main, tests], tasks: [] });
+    expect(start.rounds[0].target).toBeUndefined();
+    expect(start.rounds[1]).toMatchObject({ baseline: true, revision: 2, target: first, files: [main, tests], tasks: [] });
     const baseline = await verify(83);
-    const cases = baseline.rounds[0].tests[0].report!.cases!;
+    const cases = baseline.rounds[1].tests[0].report!.cases!;
+    expect(baseline.rounds[1].evidence ?? []).toEqual([]);
     await button('核对已有测试').click();
     await page.getByLabel('筛选回归用例').fill('OwnerTests');
     for (const n of [1, 2, 3]) {
       const index = cases.findIndex(c => c.suite?.endsWith('.OwnerTests') && c.name.startsWith('s001v1c' + n + '_'));
       expect(index).toBeGreaterThanOrEqual(0);
-      await page.getByLabel('标准 ' + n + ' 的回归用例').selectOption(String(index + 1));
+      const picker = page.getByLabel('标准 ' + n + ' 的回归用例');
+      await picker.selectOption(String(index + 1));
+      await expect(picker.locator('option:checked')).toHaveText(cases[index].name);
     }
     await capture('1-cases');
     await run('保存依据', 'linkEvidence');
