@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const runFile = promisify(execFile);
-const fixtureFiles = ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli',
+const fixtureFiles = ['package.json', 'README.md', 'dist', 'dist-server', 'dist-cli', 'java/Surefire.java',
   'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py',
   'python/suggest_sources.py', 'python/suggest_mutations.py', 'scripts/verify-package.mjs'];
 
