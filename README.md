@@ -85,7 +85,9 @@ npm start -- --data-dir "$env:LOCALAPPDATA\SpecMill-Studio" --port 43147 --open
 
 开发验证使用 `npm run lint`、`npm test`、`npm run test:e2e` 和 `python -B -m unittest discover -s tests/python`。安装包验证使用 `npm run verify:package -- --browser --out-dir <新目录>`。Windows 构建使用 `npm run package:windows -- <已验证的tgz> <SHA-256> <新目录>`，需要本机已缓存生产依赖和原生模块。用 `npm run verify:windows -- <ZIP路径>` 解压校验并在隔离目录检查浏览器、CLI 和测试执行器。需先腾出本机 43147 端口。
 
-在配置好 Codex、Pi 和模型后，设置 `SPECMILL_REAL_REPAIR=1` 并运行 `npm test -- tests/integration/studio-live.test.ts`，可对临时算术项目执行真实的发现缺陷、返修、复测和复审。该检查会调用模型并可能计费。设计边界见 [ADR-0007](docs/adr/0007-project-console-and-parallel-review.md)。
+在配置好 Codex、Pi 和模型后，设置 `SPECMILL_REAL_REPAIR=1` 并运行 `npm test -- tests/integration/studio-live.test.ts`，可对临时算术项目执行真实的发现缺陷、返修、复测和复审。这条流程会核对两轮评审，验证算术结果，在临时仓库写回和提交，再检查后续变更的起点。
+
+要验证真实 Web 流程，先运行 `npm run build`，然后仅在本次测试的终端设置 `SPECMILL_REAL_STUDIO_WEB=1`，运行 `npm run test:e2e -- tests/e2e/studio-live.spec.ts`。通过 `SPECMILL_TEST_PACKAGE_DIR` 可以指定已安装的 specmill 模块目录。操作和确认使用临时项目中的预设决定，两个检查都会调用模型并可能计费。常规测试默认跳过。设计边界见 [ADR-0007](docs/adr/0007-project-console-and-parallel-review.md)。
 
 <details>
 <summary>旧版 0.1 工作台、规格验收与团队试点（兼容入口 /?classic）</summary>

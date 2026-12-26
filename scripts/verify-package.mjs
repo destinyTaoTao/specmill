@@ -66,7 +66,7 @@ async function verifyBrowser(packageDir) {
   await mkdir(join(root, 'scripts'));
   await cp(join(projectRoot, 'tests/e2e'), join(root, 'tests/e2e'), { recursive: true });
   for (const file of ['playwright.config.ts', 'tests/fixtures/pilot-worker.mjs', 'tests/fixtures/team-worker.mjs',
-    'scripts/verify-review-restore.mjs']) await copyFile(join(projectRoot, file), join(root, file));
+    'tests/fixtures/studio-arithmetic.ts', 'scripts/verify-review-restore.mjs']) await copyFile(join(projectRoot, file), join(root, file));
   await copyFile(join(packageDir, 'package.json'), join(root, 'package.json'));
   // The repository UI test uses a Vite server with mocked HTTP responses.
   await copyFile(join(packageDir, 'dist/index.html'), join(root, 'index.html'));
