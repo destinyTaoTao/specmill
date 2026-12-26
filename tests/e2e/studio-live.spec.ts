@@ -97,15 +97,15 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     await expect(page.getByLabel('任务名称 1')).toBeEnabled();
     await screenshot('plan');
     while (await editors.count() > 1) await button('删除任务 2').click();
-    await button('添加并行任务').click();
+    await button('添加任务').click();
     const assignments = [
       ['codex', '实现加法', 'sum.cjs', '只实现需求中的加法函数，测试由另一任务完成。'],
       ['pi', '验证加法', 'sum.test.cjs', "使用 const test = require('node:test')、const assert = require('node:assert/strict') 和 const sum = require('./sum.cjs')。按两条标准分别写带标记的测试，直接用 assert.strictEqual 检查正数、负数、零、-100、100 和第二个参数为负数。不用循环、数组和外部模块。"],
     ];
     for (const [i, [worker, task, file, instructions]] of assignments.entries()) {
       const edit = editors.nth(i);
-      await edit.locator('summary').click();
-      const remove = edit.getByRole('button', { name: /^移除 / });
+      await edit.locator('summary').filter({ hasText: '任务说明与参考文件' }).click();
+      const remove = edit.getByRole('button', { name: /^(移除|取消参考) / });
       while (await remove.count()) await remove.first().click();
       await edit.getByLabel('执行者 ' + (i + 1)).selectOption(worker);
       await edit.getByLabel('任务名称 ' + (i + 1)).fill(task);
@@ -114,10 +114,21 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
       await expect(button('移除 ' + file)).toBeVisible();
       await edit.getByLabel('任务说明 ' + (i + 1)).fill(instructions);
     }
-    const delivery = await run('开始并行开发', 'develop');
+    await editors.nth(1).getByText('参考本轮结果', { exact: true }).click();
+    await page.getByRole('checkbox', { name: '参考任务 1 的 sum.cjs' }).check();
+    await screenshot('selected-result');
+    const delivery = await run('按分工开发', 'develop');
     const tasks = delivery.rounds[0].tasks;
     expect(tasks.map(t => t.status)).toEqual(['done', 'done']);
     expect(tasks[0].directory).not.toBe(tasks[1].directory);
+    expect(tasks[1].inputs).toEqual(['sum.cjs']);
+    expect(tasks[1].start).not.toBe(initial);
+    const blob = (id: string) => git('-C', tasks[1].directory!, 'rev-parse', id + ':sum.cjs');
+    expect(blob(tasks[1].start!)).toBe(blob(tasks[0].commit!));
+    expect(blob(tasks[1].start!)).not.toBe(blob(initial));
+    expect(git('-C', tasks[1].directory!, 'diff', '--name-only', tasks[1].start!, tasks[1].commit!)).toBe('sum.test.cjs');
+    expect(git('status', '--porcelain')).toBe('');
+    await screenshot('delivered-input');
     const merged = await run('合并改动', 'integrate');
     const round = merged.rounds[0];
     await checkFixture(round.directory!);

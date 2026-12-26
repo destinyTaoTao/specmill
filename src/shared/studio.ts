@@ -1,4 +1,5 @@
 import { coverage, pendingFailures } from './studio-checks.js';
+import { developmentBatch } from './studio-inputs.js';
 import type { ImpactRef, Publication, RuleImpact } from './studio-specs.js';
 
 export const steps = {
@@ -17,10 +18,14 @@ export type Project = {
 export type Question = { prompt: string; answer: string };
 export type Requirement = { goal: string; scope: string; criteria: string[]; questions: Question[] };
 export type Revision = Requirement & { revision: number; title: string; reason: string; at: string };
-export type TaskPlan = { title: string; worker: Worker; files: string[]; context?: string[]; instructions: string };
+export type TaskPlan = {
+  title: string; worker: Worker; files: string[]; instructions: string;
+  /** Read-only files at the start of the round, or from a peer's completed task, respectively. */
+  context?: string[]; inputs?: string[];
+};
 export type DevelopmentTask = TaskPlan & {
   status: 'waiting' | 'running' | 'manual' | 'done' | 'error';
-  directory?: string; commit?: string; summary?: string; error?: string;
+  directory?: string; start?: string; commit?: string; summary?: string; error?: string;
 };
 export type CaseStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'expected';
 export type TestCase = { name: string; status: CaseStatus };
@@ -69,7 +74,7 @@ export type Ticket = Requirement & {
   id: string; projectId: string; number: number; title: string; brief: string; priority: Priority;
   stage: Stage; version: number; createdAt: string; updatedAt: string;
   revision: number; base: string; rounds: Round[]; events: Activity[];
-  job?: { id: string; kind: JobKind; startedAt: string };
+  job?: { id: string; kind: JobKind; startedAt: string; taskIndexes?: number[] };
   error?: string; errorCode?: string; applied?: boolean; archived?: boolean;
 };
 export type DocumentMap = Record<string, string>;
@@ -102,6 +107,7 @@ export function nextStep(ticket: Ticket) {
     case 'develop':
       if (round?.tasks.some(t => t.status === 'manual')) return '接手开发';
       if (round?.tasks.some(t => t.status === 'error')) return '处理任务失败';
+      if (round && developmentBatch(round.tasks).length) return '继续开发';
       if (round?.tasks.length && round.tasks.every(t => t.status === 'done')) return '合并改动';
       return ticket.suggestions?.length ? '核对开发分工' : round?.reason ? '处理返修' : '分配开发任务';
     case 'test': return pendingFailures(ticket).length ? '处理测试失败' : '运行测试';
@@ -144,6 +150,7 @@ export function attentionFor(ticket: Ticket): Attention | undefined {
     case 'develop':
       if (round?.tasks.some(t => t.status === 'error') || (round?.reason && !round.tasks.length)) return 'blocked';
       if (round?.tasks.some(t => t.status === 'manual')) return 'takeover';
+      if (round && developmentBatch(round.tasks).length) return 'decision';
       break;
     case 'test': return pendingFailures(ticket).length ? 'blocked' : undefined;
     case 'review': {

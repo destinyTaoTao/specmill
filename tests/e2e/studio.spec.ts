@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../src/server/app.js';
+import type { TicketView } from '../../src/shared/studio.js';
 import { rm } from './cleanup.js';
 
 async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'approve') {
@@ -60,6 +61,85 @@ async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'app
   };
   return { finish, repo, root, git, screenshot, origin: 'http://127.0.0.1:43418/' };
 }
+
+test('selects a peer file, prevents cycles and pauses for owner confirmation after a manual handoff', async ({ page }) => {
+  test.setTimeout(90000);
+  const { repo, git, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目名称').fill('青羽记账');
+    await page.getByLabel('项目目录').fill(repo);
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('计算订单总价');
+    await button('创建需求').click();
+    await button('帮我梳理').click();
+    await page.getByLabel('需要小数吗？').fill('只需要整数');
+    await button('确认需求，进入开发').click();
+    await expect(button('开始并行开发')).toBeEnabled();
+    const editors = page.locator('.task-editor');
+    const choices = (index: number) => editors.nth(index).getByText('参考本轮结果', { exact: true });
+    const include = page.getByRole('checkbox', { name: '参考任务 1 的 sum.cjs' });
+    await choices(1).click();
+    await include.check();
+    await choices(1).click();
+    await expect(button('取消参考 sum.cjs')).toBeVisible();
+    await expect(page.getByText(/最多调用 Agent 2 次/).first()).toBeVisible();
+    await screenshot('peer-plan');
+    await choices(0).click();
+    const reverse = page.getByRole('checkbox', { name: '参考任务 2 的 sum.test.cjs' });
+    await reverse.check();
+    await expect(page.getByText(/互相等待/)).toBeVisible();
+    await expect(button('按分工开发')).toBeDisabled();
+    await expect(button('保存分工')).toBeDisabled();
+    await reverse.uncheck();
+    await choices(0).click();
+    await button('移除 sum.cjs').click();
+    await expect(page.getByText(/无人修改/)).toBeVisible();
+    await expect(button('按分工开发')).toBeDisabled();
+    const output = page.getByLabel('要修改的文件 1');
+    await output.fill('sum.cjs');
+    await output.press('Enter');
+    await page.getByLabel('执行者 1').selectOption('manual');
+    await expect(page.getByText(/只准备目录，不调用 Agent/).first()).toBeVisible();
+    await button('保存分工').click();
+    await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
+    await page.reload();
+    await expect(button('取消参考 sum.cjs')).toBeVisible();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await screenshot('peer-mobile');
+    await button('创建工作目录').click();
+    await expect(button('收集改动')).toBeVisible({ timeout: 20000 });
+    await expect(editors.nth(1)).toContainText('等待任务 1');
+    await expect(button('继续开发')).toHaveCount(0);
+    const id = new URL(page.url()).hash.split('/')[2];
+    const read = async (): Promise<TicketView> => (await page.request.get(origin + 'api/v1/studio/issues/' + id)).json();
+    const first = (await read()).rounds[0].tasks[0];
+    const code = 'module.exports = (price, fee) => price + fee;\n';
+    await writeFile(join(first.directory!, 'sum.cjs'), code);
+    await button('收集改动').click();
+    await expect(button('继续开发')).toBeEnabled({ timeout: 20000 });
+    await page.reload();
+    await expect(button('继续开发')).toBeEnabled();
+    expect((await read()).rounds[0].tasks[1].status).toBe('waiting');
+    await expect(page.getByText(/任务 2 · 最多调用 Agent 1 次/).first()).toBeVisible();
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await screenshot('peer-resume-mobile');
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await screenshot('peer-resume');
+    await button('继续开发').click();
+    await expect(button('合并改动')).toBeEnabled({ timeout: 25000 });
+    const second = (await read()).rounds[0].tasks[1];
+    expect(await readFile(join(second.directory!, 'sum.cjs'), 'utf8')).toBe(code);
+    await button('合并改动').click();
+    await page.getByLabel(/我信任/).check({ timeout: 20000 });
+    await button('运行测试').click();
+    await expect(button('发起并行评审')).toBeEnabled({ timeout: 20000 });
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
 
 test('new console creates a real project, hands off, develops twice in parallel, tests and reviews one diff', async ({ page }) => {
   const { repo, git, screenshot, origin, finish } = await start(page);

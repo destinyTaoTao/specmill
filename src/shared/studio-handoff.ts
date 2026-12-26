@@ -1,5 +1,6 @@
 import { countLabel, coverage, decisions, failures, outcome, proofLabels } from './studio-checks.js';
-import { findings, sharedVotes, type DevelopmentTask, type Review, type Ticket, type TicketView } from './studio.js';
+import { findings, sharedVotes, type DevelopmentTask, type Review, type TaskPlan, type Ticket, type TicketView } from './studio.js';
+import { taskInputs } from './studio-inputs.js';
 import { regressionNotes } from './studio-specs.js';
 
 // Use the same bounded test context in CLI model prompts and copied reviews.
@@ -43,11 +44,17 @@ export function testHandoff(ticket: TicketView, runner: string) {
   return join('请接手测试，只在验证目录核对，不修改代码。运行项目前请确认负责人授权。', verifyBrief(ticket),
     '建议入口 ' + method, '按标准返回测试步骤、实际结果和缺口。需要修改时先交回负责人。');
 }
+export function referenceNotes(tasks: (TaskPlan & { commit?: string })[], task: TaskPlan) {
+  const results = taskInputs(tasks, task).map(({ path, from }) =>
+    '- ' + path + '（任务 ' + (from + 1) + ' · ' + (tasks[from].commit ?? '等待完成') + '）');
+  return join(!!task.context?.length && '起点只读参考\n- ' + task.context.join('\n- '),
+    !!results.length && '本轮只读参考\n' + results.join('\n'));
+}
 export function developmentHandoff(ticket: TicketView, task: DevelopmentTask) {
   const round = ticket.rounds.at(-1)!;
   return join('请接手任务 ' + task.title, ticket.documents['02-澄清.md'], round.reason && '本轮要求\n' + round.reason,
-    '仅在此目录开发 ' + task.directory + '\n起点 ' + round.parent, '只可修改\n' + task.files.join('\n'),
-    !!task.context?.length && '只读参考\n' + task.context.join('\n'), task.instructions,
+    '仅在此目录开发 ' + task.directory + '\n起点 ' + (task.start ?? round.parent), '只可修改\n' + task.files.join('\n'),
+    referenceNotes(round.tasks, task), task.instructions,
     regressionNotes(ticket.impacts?.filter(s => s.files.some(file => task.files.includes(file)))),
     '保留已有修改，不操作其他工作目录。完成后汇报改动和验证结果，由负责人收集。');
 }

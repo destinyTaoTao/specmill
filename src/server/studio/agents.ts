@@ -76,15 +76,16 @@ export const refinePrompt = [
   'Format: {"goal":"...","scope":"...","criteria":["..."],"questions":["..."],"tasks":[{"title":"...","instructions":"...","files":["..."],"worker":"codex"}]}. worker must be "codex" or "pi". If repository context is insufficient use tasks: [].',
 ].join('\n');
 export const developPrompt = [
-  'Implement just the assigned task, including the requested fixes, against the given file contents. Do not change readonly context files or other parallel tasks. Use exact relative paths and preserve existing public APIs unless required.',
+  'Implement just the assigned task, including the requested fixes, against the given file contents. Files named in inputs are the actual read-only results of completed peer tasks. Only edit files with writable=true. Use exact relative paths and preserve existing public APIs unless required.',
   'If assigned tests, prefix Node test titles or Python unittest method docstrings with the corresponding spec.testMarkers entry and one space. Use the exact marker only for an acceptance criterion the case directly checks. Use distinct titles and meaningful assertions. Never claim coverage through a title alone.',
   'For new or small files return complete contents. For a large file return a sequence of precise literal edits using {path,find,replace} where find is unique, not a regex. Never mix both forms for one path. Use valid JSON escapes, no ellipses. Keep the response under 30000 UTF-8 bytes.',
   'Format: {"summary":"what changed","edits":[{"path":"name.ext","content":"complete contents with newlines"}]}',
 ].join('\n');
 export const planPrompt = [
-  'Plan 1-4 small independently executable tasks for the confirmed spec and required fixes. Use actual repository paths. If the work can be split safely, assign implementation and automatic tests to two different tasks and agree on the function/API boundary explicitly in both instructions.',
-  'A file can only have one writer. Choose the minimal editable files. Use context only for existing read-only files. Include concrete instructions for every task. If codex and pi are available use both in parallel. Do not execute anything.',
-  'Format: {"tasks":[{"title":"...","instructions":"...","files":["path/to/source.ext"],"context":[],"worker":"codex"}]}. Workers may be codex, pi or manual.',
+  'Plan 1-4 small tasks for the confirmed spec and required fixes. Use actual repository paths. If the work can be split safely, assign implementation and automatic tests to two different tasks and agree on the function/API boundary explicitly in both instructions.',
+  'A file can only have one writer. Choose the minimal editable files. Use context for existing read-only files at the start of the round. Only if a task needs a peer’s new result, put the exact path from that peer’s files in inputs instead. It will wait for that file and read it. No cycles. Prefer independent tasks when possible.',
+  'Include concrete instructions for every task. If codex and pi are available use both when splitting tasks. Do not execute anything.',
+  'Format: {"tasks":[{"title":"...","instructions":"...","files":["path/to/source.ext"],"context":[],"inputs":[],"worker":"codex"}]}. Workers may be codex, pi or manual.',
 ].join('\n');
 export const reviewPrompt = [
   'Review the exact integrated diff independently in your assigned role. Check the goal, scope, criteria, tests and correctness. Report concrete actionable bugs only, with file/location, trigger, impact and fix. Do not claim you ran commands. Give [] if no blocking issues.',

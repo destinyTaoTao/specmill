@@ -1,6 +1,8 @@
 import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNames,
   type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
 import { countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
+import { referenceNotes } from '../../shared/studio-handoff.js';
+import { developmentBatch, inputsReady } from '../../shared/studio-inputs.js';
 import { testMarkers } from './evidence.js';
 import { rulesIndex } from './specifications.js';
 import { regressionNotes, specActions, type ProjectComparison, type RuleImpact, type SpecBook } from '../../shared/studio-specs.js';
@@ -15,9 +17,11 @@ function development(round: Round, active: boolean) {
   return join(heading(round), !active && '开发记录仅供查阅，请通过 NEXT.md 确认当前可操作的目录。',
     round.reason && '返修原因或需求变更\n\n' + round.reason,
     round.parent && '起点 ' + round.parent, ...round.tasks.map((task, i) => join(
-      '### ' + (i + 1) + '. ' + task.title + ' · ' + workerNames[task.worker] + ' · ' + status[task.status],
+      '### ' + (i + 1) + '. ' + task.title + ' · ' + workerNames[task.worker] + ' · ' +
+        (task.status === 'waiting' && !inputsReady(round.tasks, task) ? '等待本轮参考文件' : status[task.status]),
       task.instructions, (active && task.status === 'manual' ? '仅可修改\n' : '分配文件\n') + bullets(task.files),
-      !!task.context?.length && '只读参考\n' + bullets(task.context),
+      referenceNotes(round.tasks, task),
+      task.start && task.start !== round.parent && '任务起点 ' + task.start,
       task.directory && '工作目录 ' + task.directory,
       task.summary, task.commit && '提交 ' + task.commit, task.error && '需处理 ' + task.error)),
     round.target && '集成版本 ' + round.target, round.directory && '集成目录 ' + round.directory);
@@ -89,8 +93,8 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     ticket.stage !== 'clarify' && '用例标题可按上面顺序加前缀 ' + testMarkers(ticket).join('、') + '。只标注实际验证的标准。');
   const dev = ticket.rounds.map(r => development(r, r === current && ticket.stage === 'develop' && !ticket.archived));
   const plan = ticket.suggestions?.length ? join('## 待确认的开发分工',
-    ...ticket.suggestions.map(t => join('### ' + t.title + ' · ' + workerNames[t.worker], t.instructions,
-      '可修改\n' + bullets(t.files), !!t.context?.length && '只读参考\n' + bullets(t.context)))) : '';
+    ...ticket.suggestions.map((t, i, tasks) => join('### ' + (i + 1) + '. ' + t.title + ' · ' + workerNames[t.worker], t.instructions,
+      '可修改\n' + bullets(t.files), referenceNotes(tasks, t)))) : '';
   const checks = ticket.rounds.filter(r => r.tests.length || r.resolutions?.length).map(r => join(tests(r), evidence(ticket, r)));
   const reports = ticket.rounds.flatMap(r => [
     ...(r.priorReviews ?? []).map(old => join('## 补测前 · 截至测试 ' + r.number + '/' + old.tests + ' · 仅供查阅',
@@ -121,6 +125,8 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     ticket.job && '已有任务执行中。等待它结束后重新读取此文档，避免重复写入。',
     !ticket.job && ticket.stage === 'develop' && active?.tasks.some(t => t.status === 'manual') &&
       '进入对应的独立工作目录，只修改分配的文件。完成后回到工作台收集改动。',
+    !ticket.job && ticket.stage === 'develop' && active && developmentBatch(active.tasks).length > 0 &&
+      '已有后续任务可开始。请由负责人在工作台确认继续开发，已完成的任务会保留。',
     ticket.changeReason && '变更原因\n\n' + ticket.changeReason,
     active?.reason && ticket.stage === 'develop' && '本轮必须处理\n\n' + active.reason,
     '开始前核对版本。不要改写这些生成文档。遇到分歧、需求变化或最终交付，请交给项目负责人确认。');

@@ -1,8 +1,9 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TaskPlan } from '../../shared/studio.js';
+import { inputProblem, overlappingFile } from '../../shared/studio-inputs.js';
 import { directory, regular } from './paths.js';
-import { field, list, object, requireThat, worker } from './validation.js';
+import { field, list, object, requireThat, StudioError, worker } from './validation.js';
 
 const devices = /^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const secret = /^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.ssh|\.aws|\.gnupg|\.kube|\.config|\.git.*|\.specmill|\.codex|\.pi|\.claude|id_(?:rsa|dsa|ecdsa|ed25519).*|credentials(?:\..*)?|secrets?(?:\..*)?|.*\.(?:key|p12|pfx|pem|jks|keystore))$/i;
@@ -19,19 +20,18 @@ function paths(items: unknown, min: number) {
   });
 }
 export function plans(value: unknown): TaskPlan[] {
-  const outputs: string[] = [];
-  return list(value, '并行任务', 4, 1).map(item => {
+  const tasks = list(value, '开发任务', 4, 1).map(item => {
     const data = object(item);
     const files = paths(data.files, 1);
-    for (const path of files) {
-      const name = path.normalize('NFC').toLowerCase();
-      requireThat(!outputs.some(p => p === name || name.startsWith(p + '/') || p.startsWith(name + '/')),
-        'FILE_OVERLAP', '并行任务不能修改同一文件或重叠路径，请把它们分给同一个任务。', 400);
-      outputs.push(name);
-    }
+    const context = paths(data.context ?? [], 0);
+    const inputs = paths(data.inputs ?? [], 0);
     return { title: field(data.title, '任务名', 160), instructions: field(data.instructions, '任务说明', 4000, false),
-      worker: worker(data.worker), files, context: paths(data.context ?? [], 0) };
+      worker: worker(data.worker), files, context, ...(inputs.length ? { inputs } : {}) };
   });
+  requireThat(!overlappingFile(tasks), 'FILE_OVERLAP', '同一轮不能重复分配文件或重叠路径，请把它们分给同一个任务。', 400);
+  const problem = inputProblem(tasks);
+  if (problem) throw new StudioError('INVALID_DEPENDENCY', problem, 400);
+  return tasks;
 }
 export function checkedPath(root: string, name: string, create = false) {
   requireThat(safePath(name), 'UNSAFE_PATH', '文件路径不安全。');
@@ -57,7 +57,7 @@ export function readSource(root: string, name: string) {
 }
 export type Source = { path: string; content: string | null; writable: boolean };
 export function readSources(root: string, plan: TaskPlan) {
-  const sources = [...new Set([...plan.files, ...plan.context ?? []])].map(path =>
+  const sources = [...new Set([...plan.files, ...plan.context ?? [], ...plan.inputs ?? []])].map(path =>
     ({ path, content: readSource(root, path), writable: plan.files.includes(path) }));
   requireThat(Buffer.byteLength(JSON.stringify(sources)) <= 128 * 1024, 'FILE_SIZE', '单个任务文件总量超过 128 KiB，请拆分或使用手动接手。');
   return sources;

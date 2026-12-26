@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { outcome, testsReady } from '../../shared/studio-checks.js';
+import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../shared/studio-inputs.js';
 import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, recordTest } from './evidence.js';
 import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
@@ -12,15 +13,18 @@ import { testCode, testConfig } from './testing.js';
 import { atStage, checkVersion, engine, field, list, messageOf, requirement, requireThat, StudioError, worker, type Input } from './validation.js';
 
 function selectedTask(issue: Ticket, input: Input) {
-  const task = typeof input.index === 'number' ? issue.rounds.at(-1)?.tasks[input.index] : undefined;
+  const index = input.index;
+  requireThat(typeof index === 'number', 'INVALID_INPUT', '请选择任务。', 400);
+  const task = issue.rounds.at(-1)?.tasks[index];
   requireThat(task, 'INVALID_INPUT', '未找到分配的任务。', 400);
-  return task;
+  return { task, index };
 }
 function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, source: string) {
   checkVersion(issue, data);
   requireThat(!issue.archived, 'ARCHIVED', '请先恢复需求。');
   requireThat(!issue.job, 'JOB_ACTIVE', '任务正在运行中。');
   const round = issue.rounds.at(-1);
+  let taskIndexes: number[] | undefined;
   switch (kind) {
     case 'chooseStart':
       atStage(issue, 'develop');
@@ -46,33 +50,48 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
     case 'develop': {
       atStage(issue, 'develop');
       requireThat(round && source, 'NEED_REPO', '请先关联一个本机 Git 仓库。');
+      requireThat(data.resume === undefined || (data.resume === true && data.index === undefined),
+        'INVALID_INPUT', '请选择继续开发或只执行一项任务。', 400);
       if (!round.tasks.length) {
+        requireThat(data.index === undefined && !data.resume, 'NO_TASKS', '请先确认开发分工。');
         round.tasks = plans(data.tasks).map(plan => ({ ...plan, status: 'waiting' }));
         delete issue.suggestions;
       } else {
         requireThat(!data.tasks, 'PLAN_LOCKED', '本轮任务已经分配，请重试失败项或变更需求。');
         if (data.index !== undefined) {
-          const task = selectedTask(issue, data);
-          requireThat(task.status === 'error' || task.status === 'manual', 'TASK_LOCKED', '此任务已完成。');
+          const { task, index } = selectedTask(issue, data);
+          requireThat((task.status === 'error' || task.status === 'manual' || task.status === 'waiting') &&
+            inputsReady(round.tasks, task), 'TASK_LOCKED', '此任务已完成或仍在等待参考文件。');
           if (data.worker !== undefined) task.worker = worker(data.worker);
           if (data.instructions !== undefined) task.instructions = field(data.instructions, '任务说明', 4000, false);
-          task.status = 'waiting';
-        }
-      }
-      let count = 0;
-      for (const task of round.tasks) {
-        if (task.status === 'waiting' || (task.status === 'error' && data.index === undefined)) {
           agents.check(task.worker);
-          task.status = 'running'; delete task.error; count++;
+          task.status = 'running';
+          taskIndexes = [index];
+          delete task.error;
+          break;
+        }
+        if (data.resume !== true) {
+          requireThat(!round.tasks.some(t => t.inputs?.length), 'NEED_RESUME', '请明确选择继续本轮任务或重试一项。');
+          for (const task of round.tasks) if (task.status === 'error') task.status = 'waiting';
         }
       }
-      requireThat(count, 'NO_TASKS', '没有可以执行的任务。');
+      taskIndexes = developmentBatch(round.tasks);
+      requireThat(taskIndexes.length, 'NO_TASKS', '没有就绪的任务，请先完成或收集前面的改动。');
+      for (const index of taskIndexes) {
+        const task = round.tasks[index];
+        agents.check(task.worker);
+        if (inputsReady(round.tasks, task)) {
+          task.status = 'running';
+          delete task.error;
+        }
+      }
       break;
     }
     case 'collect': {
       atStage(issue, 'develop');
-      const task = selectedTask(issue, data);
+      const { task, index } = selectedTask(issue, data);
       requireThat(task.directory && ['error', 'manual'].includes(task.status), 'TASK_LOCKED', '没有待收集的工作目录。');
+      taskIndexes = [index];
       task.status = 'running'; delete task.error;
       break;
     }
@@ -113,8 +132,8 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   }
   delete issue.error;
   delete issue.errorCode;
-  issue.job = { id: randomUUID(), kind, startedAt: new Date().toISOString() };
-  event(issue, jobNames[kind]);
+  issue.job = { id: randomUUID(), kind, startedAt: new Date().toISOString(), taskIndexes };
+  event(issue, jobNames[kind], taskIndexes && kind === 'develop' ? batchSummary(round!.tasks, taskIndexes) : '');
 }
 type Running = { id: string; abort: AbortController; done: Promise<void>; kind: JobKind };
 export class Jobs {
@@ -271,8 +290,8 @@ class Work {
       event(issue, '提出开发分工', tasks.map(t => t.title).join('、'), workerNames[worker], data.evidence);
     }, true);
   }
-  private async parallel<T>(items: T[], run: (item: T, index: number) => Promise<void>) {
-    const results = await Promise.allSettled(items.map(run));
+  private async settle(work: Iterable<Promise<void>>) {
+    const results = await Promise.allSettled(work);
     const error = results.find(r => r.status === 'rejected');
     if (error?.status === 'rejected') throw error.reason;
   }
@@ -286,56 +305,74 @@ class Work {
         event(issue, '创建独立代码副本', base, 'Git');
       });
     }
-    const parent = round.parent || base;
-    await this.parallel(round.tasks, async (task, i) => {
-      if (task.status !== 'running') return;
-      const label = workerNames[task.worker];
-      try {
-        await this.repo.assertFiles(parent, task.files, task.context);
-        const external = task.worker === 'manual';
-        const dir = (collect || external) && task.directory ? task.directory :
-          await this.repo.worktree(parent, 'r' + round.number + 't' + (i + 1), this.signal);
-        await this.repo.verify(dir);
-        if (!collect) {
-          this.save(issue => {
-            const row = issue.rounds.at(-1)!.tasks[i];
-            row.directory = dir;
-            if (external) row.status = 'manual';
-            event(issue, task.title + (external ? ' 等待接手' : ' 开始开发'), dir, label);
-          });
-          if (task.worker === 'manual') return;
-        }
-        let summary = '已从独立工作目录收集改动';
-        let run: AgentRun | undefined;
-        if (!collect && task.worker !== 'manual') {
-          const files = readSources(dir, task);
-          const response = await this.agents.run('develop', task.worker, dir, developPrompt, {
-            spec: spec(this.initial), title: task.title, instructions: task.instructions, requiredFixes: round.reason, files,
-            parallelTasks: round.tasks.filter((_, index) => i !== index).map(t => ({ title: t.title, files: t.files })),
-          }, this.signal);
-          summary = field(response.summary, '开发说明', 3000);
-          run = response.evidence;
-          this.read();
-          applyEdits(dir, files, response.edits);
-        }
-        this.read();
-        const commit = await this.repo.collect(dir, parent, task.files, task.title);
-        this.save(issue => {
-          Object.assign(issue.rounds.at(-1)!.tasks[i], { status: 'done', summary, commit });
-          event(issue, task.title + ' 已完成', summary, collect ? '手动收集' : label, run);
-        });
-      } catch (error) {
-        this.save(issue => {
-          Object.assign(issue.rounds.at(-1)!.tasks[i], { status: 'error', error: messageOf(error) });
-          event(issue, task.title + ' 未完成', messageOf(error), label);
-        });
-        throw error;
-      }
-    });
+    // Collecting and retrying authorize exactly one task. A fresh batch can
+    // start a consumer as soon as its own producers have saved their commits.
+    const batch = this.initial.job!.taskIndexes!;
+    const running = new Map<number, Promise<void>>();
+    for (const index of batch) {
+      const upstream = taskInputs(round.tasks, round.tasks[index]).map(ref => running.get(ref.from));
+      running.set(index, Promise.all(upstream).then(() => this.developTask(index, collect)));
+    }
+    await this.settle(running.values());
     this.save(issue => {
-      const pending = issue.rounds.at(-1)!.tasks.some(t => t.status === 'manual');
-      event(issue, pending ? '独立目录已就绪，等待接手' : '开发任务均已完成', '', '系统');
+      const tasks = issue.rounds.at(-1)!.tasks;
+      const next = tasks.every(t => t.status === 'done') ? '开发任务均已完成' :
+        developmentBatch(tasks).length ? '后续任务已就绪，等待确认继续' :
+        tasks.some(t => t.status === 'error') ? '仍有任务需要处理' : '独立目录已就绪，等待接手';
+      event(issue, next, '', '系统');
     }, true);
+  }
+
+  private async developTask(index: number, collect: boolean) {
+    const round = this.read().rounds.at(-1)!;
+    const task = round.tasks[index];
+    const label = workerNames[task.worker];
+    try {
+      if (task.status === 'waiting') this.save(issue => {
+        issue.rounds.at(-1)!.tasks[index].status = 'running';
+        event(issue, task.title + ' 的参考文件已就绪', '', '系统');
+      });
+      const external = task.worker === 'manual';
+      const existing = (collect || external) && task.directory;
+      const { directory, start } = existing ? { directory: existing, start: task.start ?? round.parent } :
+        await this.repo.taskDirectory(round, index, this.signal);
+      if (existing) await this.repo.verify(directory);
+      if (!collect) {
+        this.save(issue => {
+          const row = issue.rounds.at(-1)!.tasks[index];
+          Object.assign(row, { directory, start });
+          if (external) row.status = 'manual';
+          event(issue, task.title + (external ? ' 等待接手' : ' 开始开发'), directory, label);
+        });
+        if (task.worker === 'manual') return;
+      }
+      let summary = '已从独立工作目录收集改动';
+      let run: AgentRun | undefined;
+      if (!collect && task.worker !== 'manual') {
+        const files = readSources(directory, task);
+        const response = await this.agents.run('develop', task.worker, directory, developPrompt, {
+          spec: spec(this.initial), title: task.title, instructions: task.instructions, requiredFixes: round.reason, files,
+          inputs: task.inputs,
+          parallelTasks: round.tasks.filter((_, i) => i !== index).map(t => ({ title: t.title, files: t.files })),
+        }, this.signal);
+        summary = field(response.summary, '开发说明', 3000);
+        run = response.evidence;
+        this.read();
+        applyEdits(directory, files, response.edits);
+      }
+      this.read();
+      const commit = await this.repo.collect(directory, start, task.files, task.title);
+      this.save(issue => {
+        Object.assign(issue.rounds.at(-1)!.tasks[index], { status: 'done', summary, commit });
+        event(issue, task.title + ' 已完成', summary, collect ? '手动收集' : label, run);
+      });
+    } catch (error) {
+      this.save(issue => {
+        Object.assign(issue.rounds.at(-1)!.tasks[index], { status: 'error', error: messageOf(error) });
+        event(issue, task.title + ' 未完成', messageOf(error), label);
+      });
+      throw error;
+    }
   }
 
   private async review() {
@@ -346,7 +383,7 @@ class Work {
     const data = { spec: spec(this.initial), target: review.target, diff, requiredFixes: round.reason,
       ...reviewEvidence(this.initial) };
     if (review.state === 'collecting') {
-      await this.parallel(review.panel, async (member, i) => {
+      await this.settle(review.panel.map(async (member, i) => {
         if (member.worker === 'manual' || review.opinions[i]) return;
         const result = await this.agents.run('review', member.worker, round.directory!, reviewPrompt,
           { ...data, role: member.role }, this.signal);
@@ -355,7 +392,7 @@ class Work {
           issue.rounds.at(-1)!.review!.opinions[i] = report;
           event(issue, member.role + ' 完成独立评审', '', workerNames[member.worker], result.evidence);
         });
-      });
+      }));
       if (!this.read().rounds.at(-1)!.review!.opinions.every(Boolean)) {
         this.save(issue => event(issue, '等待手动提交独立评审', '', '评审组'), true);
         return;
@@ -371,7 +408,7 @@ class Work {
     // opinions, or another participant's vote from the same discussion.
     const packet = { ...data, opinions: shared.opinions, findings: findings(shared), previousVotes: sharedVotes(shared),
       guidance: shared.guidance };
-    await this.parallel(shared.panel, async (member, i) => {
+    await this.settle(shared.panel.map(async (member, i) => {
       if (member.worker === 'manual' || shared.votes.at(-1)![i]) return;
       const response = await this.agents.run('discuss', member.worker, round.directory!, discussPrompt,
         { ...packet, role: member.role }, this.signal);
@@ -380,7 +417,7 @@ class Work {
         issue.rounds.at(-1)!.review!.votes.at(-1)![i] = decision;
         event(issue, member.role + ' 完成意见核对', '', workerNames[member.worker], response.evidence);
       });
-    });
+    }));
     await this.repo.checkTarget(round);
     this.save(issue => {
       if (issue.rounds.at(-1)!.review!.votes.at(-1)!.every(Boolean)) resolveReview(issue);

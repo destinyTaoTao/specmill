@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { Round, Ticket } from '../../shared/studio.js';
+import { taskInputs } from '../../shared/studio-inputs.js';
 import { currentSpecs, deliveryFiles, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { pathKey } from '../workspace/git.js';
 import { checkedPath, safePath } from './files.js';
@@ -213,6 +214,33 @@ export class Repository {
     const missing = references.find(path => !entries.some(entry => entry.endsWith('\t' + path)));
     requireThat(!missing, 'MISSING_REFERENCE', '找不到参考文件 ' + missing + '，请重新分工并核对路径。');
   }
+  async taskDirectory(round: Round, index: number, signal: AbortSignal) {
+    const task = round.tasks[index];
+    await this.assertFiles(round.parent, [...task.files, ...task.inputs ?? []], task.context);
+    const groups = new Map<string, string[]>();
+    for (const { from, path } of taskInputs(round.tasks, task)) {
+      const source = round.tasks[from];
+      requireThat(source?.status === 'done' && source.commit, 'INPUT_PENDING', '请先完成提供参考文件的任务。');
+      const paths = groups.get(source.commit) ?? [];
+      paths.push(path);
+      groups.set(source.commit, paths);
+    }
+    for (const [commit, paths] of groups) await this.assertFiles(commit, [], paths);
+    const directory = await this.worktree(round.parent, 'r' + round.number + 't' + (index + 1), signal);
+    if (!groups.size) return { directory, start: round.parent };
+    // Materialize just the selected blobs from immutable commits in a fresh
+    // worktree. A peer's other edits and its uncommitted files stay private.
+    for (const [commit, paths] of groups) {
+      for (const path of paths) checkedPath(directory, path);
+      await git(directory, ['restore', '--source=' + oid(commit), '--staged', '--worktree', '--', ...paths], undefined, signal);
+    }
+    const staged = split(await git(directory, ['diff', '--cached', '--no-renames', '--name-only', '-z', '--']));
+    requireThat(staged.every(path => task.inputs?.includes(path)), 'OUT_OF_SCOPE', '参考文件范围有变化，请核对分工。');
+    if (staged.length) await git(directory, ['commit', '-qm', 'SpecMill task inputs'], undefined, signal);
+    const start = await head(directory);
+    await cleanAt(directory, start);
+    return { directory, start };
+  }
   async collect(dir: string, parent: string, files: string[], title: string) {
     await this.verify(dir);
     await git(dir, ['merge-base', '--is-ancestor', oid(parent), 'HEAD']);
@@ -243,7 +271,7 @@ export class Repository {
     const dir = await this.worktree(round.parent, 'merge' + round.number, signal);
     for (const task of round.tasks) {
       signal.throwIfAborted();
-      const changes = await patch(this.repo, round.parent, task.commit!);
+      const changes = await patch(this.repo, task.start ?? round.parent, task.commit!);
       await git(dir, ['apply', '--index', '--whitespace=nowarn', '-'], changes, signal);
     }
     await git(dir, ['commit', '-qm', 'S-' + issue.number + ' ' + issue.title + ' (' + round.number + ')']);

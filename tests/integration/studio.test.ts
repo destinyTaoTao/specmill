@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Ask } from '../../src/server/studio/agents.js';
 import type { TicketView } from '../../src/shared/studio.js';
+import { developmentHandoff } from '../../src/shared/studio-handoff.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../src/server/app.js';
@@ -121,6 +122,222 @@ async function practice() {
   const { directory, target } = issue.rounds[0];
   return { ...ops, directory: directory!, target: target! };
 }
+
+it('uses only the selected result of a peer task and merges each change exactly once', async () => {
+  const { base, repo, run } = await repoTicket();
+  const sequence: string[] = [];
+  let request = '';
+  ask = async ({ worker, prompt }) => {
+    sequence.push(worker);
+    if (worker === 'codex') return JSON.stringify({ summary: '已实现', edits: [
+      { path: 'sum.cjs', content: 'module.exports = (x,y) => x+y;\n' },
+      { path: 'README.md', content: 'private implementation note\n' },
+    ] });
+    request = prompt;
+    return JSON.stringify({ summary: '补测试', edits: [{ path: 'sum.test.cjs', content: testCode }] });
+  };
+  // Display order is independent of execution order. The consumer is listed first.
+  const developed = await run('develop', { base, tasks: [
+    { ...plans[1], inputs: ['sum.cjs'] },
+    { ...plans[0], files: ['sum.cjs', 'README.md'] },
+  ] });
+  expect(sequence).toEqual(['codex', 'pi']);
+  const [tests, implementation] = developed.rounds[0].tasks;
+  const packet = JSON.parse(request.split('\nDATA\n').at(-1)!);
+  expect(packet.files).toContainEqual({ path: 'sum.cjs', writable: false, content: 'module.exports = (x,y) => x+y;\n' });
+  expect(request).not.toContain('private implementation note');
+  expect(tests.directory).not.toBe(implementation.directory);
+  expect(await readFile(join(tests.directory!, 'README.md'), 'utf8')).toBe('test\n');
+  expect(git(tests.directory!, 'rev-parse', 'HEAD^')).toBe(tests.start);
+  expect(git(tests.directory!, 'diff', '--name-only', tests.start!, 'HEAD')).toBe('sum.test.cjs');
+  const merged = (await run('integrate')).rounds[0];
+  expect(merged.files?.sort()).toEqual(['README.md', 'sum.cjs', 'sum.test.cjs']);
+  expect(await readFile(join(merged.directory!, 'README.md'), 'utf8')).toBe('private implementation note\n');
+  expect((await run('test', { runner: 'node', trusted: true })).stage).toBe('review');
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(base);
+}, 60000);
+
+it('rejects ambiguous or cyclical dependencies before saving or starting any work', async () => {
+  const { path, act } = await repoTicket();
+  const current = await call(path);
+  let calls = 0;
+  ask = async () => { calls++; throw Error('unexpected call'); };
+  const consumer = { ...plans[1], inputs: ['sum.cjs'] };
+  for (const tasks of [
+    [consumer], [{ ...plans[0], inputs: ['sum.cjs'] }],
+    [plans[0], { ...consumer, inputs: ['sum.cjs', 'sum.cjs'] }],
+    [plans[0], { ...consumer, context: ['SUM.cjs'] }],
+    [{ ...plans[0], inputs: ['sum.test.cjs'] }, consumer],
+    [{ ...plans[0], inputs: ['README.md'] }, consumer, { ...plans[1], files: ['README.md'], inputs: ['sum.test.cjs'] }],
+  ]) {
+    for (const kind of ['savePlan', 'develop']) {
+      expect(await act(kind, { tasks }, 400)).toMatchObject({ code: 'INVALID_DEPENDENCY' });
+    }
+  }
+  expect(await act('develop', { tasks: [plans[0], { ...consumer, inputs: ['.env'] }] }, 400)).toMatchObject({ code: 'UNSAFE_PATH' });
+  expect(await act('develop', { tasks: [plans[0], { ...consumer, files: ['SUM.cjs'] }] }, 400)).toMatchObject({ code: 'FILE_OVERLAP' });
+  expect(await act('develop', { tasks: plans, index: 0 }, 409)).toMatchObject({ code: 'NO_TASKS' });
+  expect((await call(path)).version).toBe(current.version);
+  expect(calls).toBe(0);
+});
+
+it('waits for confirmation after manual collection and uses the saved commit across restart', async () => {
+  const { act, path, run } = await repoTicket();
+  const prompts: string[] = [];
+  ask = async ({ prompt }) => {
+    prompts.push(prompt);
+    return JSON.stringify({ summary: '测试', edits: [{ path: 'sum.test.cjs', content: testCode }] });
+  };
+  const inputs = ['sum.cjs', 'spec/api.md'];
+  const tasks = [{ ...plans[0], worker: 'manual', files: inputs }, { ...plans[1], inputs }];
+  const saved = await act('savePlan', { tasks });
+  expect(saved.documents['03-开发.md']).toContain('本轮只读');
+  const start = await run('develop', { tasks: saved.suggestions });
+  expect(start.events.find(e => e.title === '正在开发')?.detail).toBe('任务 1 · 只准备目录，不调用 Agent');
+  const [producer, consumer] = start.rounds[0].tasks;
+  expect(producer.status).toBe('manual');
+  expect(consumer).toMatchObject({ status: 'waiting', inputs });
+  expect(consumer.directory).toBeUndefined();
+  await act('develop', { index: 1, worker: 'manual' }, 409);
+  await act('collect', { index: 1 }, 409);
+  await act('develop', { resume: true }, 409);
+  const dir = producer.directory!;
+  await mkdir(join(dir, 'spec'));
+  await writeFile(join(dir, 'spec/api.md'), 'approved interface\n');
+  await writeFile(join(dir, 'sum.cjs'), 'module.exports = (x, y) => x + y;\n');
+  const ready = await run('collect', { index: 0 });
+  const commit = ready.rounds[0].tasks[0].commit!;
+  await writeFile(join(dir, 'spec/api.md'), 'uncommitted note');
+  await server.close(); await boot();
+  expect((await call('')).issues[0]).toMatchObject({ next: '继续开发', attention: 'decision', progress: '1/2' });
+  const state: TicketView = await call(path);
+  expect(state.documents['NEXT.md']).toContain('继续开发');
+  expect(state.documents['NEXT.md']).toContain('任务 1 · ' + commit);
+  await act('develop', {}, 409);
+  expect(prompts).toEqual([]);
+  const done = await run('develop', { resume: true });
+  expect(done.events.filter(e => e.title === '正在开发').at(-1)?.detail).toBe('任务 2 · 最多调用 Agent 1 次');
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('approved interface');
+  expect(prompts[0]).not.toContain('uncommitted note');
+  expect(done.rounds[0].tasks[0].commit).toBe(commit);
+  expect(done.rounds[0].tasks[1].status).toBe('done');
+  await act('develop', { resume: true }, 409);
+  expect(prompts).toHaveLength(1);
+}, 60000);
+
+it('retains independent results on failure and limits recovery to the chosen task until resumed', async () => {
+  const { act, run } = await repoTicket();
+  const calls: string[] = [];
+  let fail = true;
+  ask = async ({ prompt }) => {
+    const { title } = JSON.parse(prompt.split('\nDATA\n').at(-1)!);
+    calls.push(title);
+    if (title === '说明') return JSON.stringify({ summary: '文档', edits: [{ path: 'README.md', content: 'new docs' }] });
+    if (fail) throw Error('failed provider');
+    return JSON.stringify({ summary: '实现', edits: [{ path: 'sum.cjs', content: 'module.exports = (x, y) => x + y;\n' }] });
+  };
+  const failed = await run('develop', { tasks: [
+    plans[0], { ...plans[1], inputs: ['sum.cjs', 'README.md'] },
+    { ...plans[0], title: '说明', files: ['README.md'] },
+  ] }, true);
+  const rows = failed.rounds[0].tasks;
+  expect(rows.map(t => t.status)).toEqual(['error', 'waiting', 'done']);
+  expect(calls.sort()).toEqual(['求和实现', '说明']);
+  await act('develop', { resume: true }, 409);
+  await act('develop', {}, 409);
+  fail = false;
+  const retry = await run('develop', { index: 0 });
+  expect(retry.rounds[0].tasks.map(t => t.status)).toEqual(['done', 'waiting', 'done']);
+  expect(retry.rounds[0].tasks[2].commit).toBe(rows[2].commit);
+  expect(calls).toHaveLength(3);
+  const bad = await run('develop', { resume: true }, true);
+  expect(bad.errorCode).toBe('OUT_OF_SCOPE');
+  expect(calls.at(-1)).toBe('自动化测试');
+  const manual = await run('develop', { index: 1, worker: 'manual' });
+  const task = manual.rounds[0].tasks[1];
+  const handoff = developmentHandoff(manual, task);
+  expect(handoff).toContain('起点 ' + task.start);
+  expect(handoff).toContain('任务 3 · ' + rows[2].commit);
+  expect(handoff).not.toContain(rows[2].directory);
+  const dir = task.directory!;
+  expect(await readFile(join(dir, 'README.md'), 'utf8')).toBe('new docs');
+  await writeFile(join(dir, 'sum.test.cjs'), testCode);
+  await writeFile(join(dir, 'README.md'), 'changed');
+  expect((await run('collect', { index: 1 }, true)).errorCode).toBe('OUT_OF_SCOPE');
+  await writeFile(join(dir, 'README.md'), 'new docs');
+  await run('collect', { index: 1 });
+  expect((await run('integrate')).stage).toBe('test');
+  expect(calls).toHaveLength(4);
+}, 90000);
+
+it('stops a chain mid-flight, ignores a late reply and keeps unrelated inputs at the original round version', async () => {
+  const { act, path, run } = await repoTicket();
+  const calls: string[] = [];
+  let paused = true;
+  let reached!: () => void;
+  const ready = new Promise<void>(resolve => { reached = resolve; });
+  ask = async ({ prompt }, signal) => {
+    const { title } = JSON.parse(prompt.split('\nDATA\n').at(-1)!);
+    calls.push(title);
+    if (title === '求和实现') return JSON.stringify({ summary: '实现', edits: [
+      { path: 'sum.cjs', content: 'module.exports = (x,y) => x+y;\n' },
+    ] });
+    if (title === '自动化测试') {
+      if (paused) {
+        reached();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      return JSON.stringify({ summary: '完成测试', edits: [{ path: 'sum.test.cjs', content: testCode }] });
+    }
+    expect(prompt).toContain('module.exports = () => 0;');
+    expect(prompt).not.toContain('=> x+y;');
+    expect(prompt).toContain("require('node:test')");
+    return JSON.stringify({ summary: '已说明', edits: [{ path: 'README.md', content: 'docs' }] });
+  };
+  const tasks = [plans[0], { ...plans[1], inputs: ['sum.cjs'] },
+    { ...plans[0], title: '说明', files: ['README.md'], inputs: ['sum.test.cjs'], context: ['sum.cjs'] }];
+  const start = await act('develop', { tasks });
+  await ready;
+  const original = (await call(path)).rounds[0].tasks[0].commit;
+  await act('cancel', { jobId: start.job!.id });
+  await server.close(); await boot();
+  const stopped: TicketView = await call(path);
+  const [done, interrupted, waiting] = stopped.rounds[0].tasks;
+  expect(done.commit).toBe(original);
+  expect(interrupted.status).toBe('error');
+  expect(interrupted.commit).toBeUndefined();
+  expect(git(interrupted.directory!, 'status', '--porcelain')).toBe('');
+  expect(waiting.status).toBe('waiting');
+  expect(waiting.directory).toBeUndefined();
+  expect(calls).toEqual(['求和实现', '自动化测试']);
+  paused = false;
+  const retry = await run('develop', { index: 1 });
+  expect(retry.rounds[0].tasks[1].directory).not.toBe(interrupted.directory);
+  expect(retry.rounds[0].tasks[2].status).toBe('waiting');
+  const resumed = await run('develop', { resume: true });
+  expect(resumed.rounds[0].tasks[0].commit).toBe(original);
+  expect(calls).toEqual(['求和实现', '自动化测试', '自动化测试', '说明']);
+  const replanned = await act('replan', { reason: '另行安排' });
+  expect(replanned.suggestions?.[2]).toMatchObject({ inputs: ['sum.test.cjs'], context: ['sum.cjs'] });
+  expect(replanned.suggestions?.[2]).not.toHaveProperty('start');
+}, 90000);
+
+it('does not send a consumer prompt when the promised new file is absent', async () => {
+  const { run } = await repoTicket();
+  const calls: string[] = [];
+  ask = async ({ worker }) => {
+    calls.push(worker);
+    return JSON.stringify({ summary: '实现', edits: [{ path: 'sum.cjs', content: 'module.exports = (x,y) => x+y;' }] });
+  };
+  const bad = await run('develop', { tasks: [{ ...plans[0], files: ['sum.cjs', 'missing.md'] },
+    { ...plans[1], inputs: ['missing.md'] }] }, true);
+  expect(bad.errorCode).toBe('MISSING_REFERENCE');
+  expect(bad.error).toContain('missing.md');
+  expect(bad.rounds[0].tasks.map(t => t.status)).toEqual(['done', 'error']);
+  expect(calls).toEqual(['codex']);
+}, 30000);
 
 it('publishes only owner-confirmed rules, atomically replaces a version and keeps earlier deliveries readable', async () => {
   const { target, act, run, path } = await practice();
