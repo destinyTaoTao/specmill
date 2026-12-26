@@ -23,6 +23,12 @@ async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'app
         criteria: ['10 加 20 等于 30'], questions: ['需要小数吗？'], tasks: [
           { title: '实现加法', files: ['sum.cjs'], worker: 'codex' }, { title: '补上自动化用例', files: ['sum.test.cjs'], worker: 'pi' },
         ] });
+      if (purpose === 'develop' && worker === 'pi' && prompt.includes('增加零元订单')) {
+        const files = JSON.parse(prompt.split('\nDATA\n').at(-1)!).files;
+        const existing = files.find((f: { path: string }) => f.path === 'sum.test.cjs');
+        return JSON.stringify({ summary: '补充零元订单', edits: [{ path: 'sum.test.cjs', content: existing.content +
+          "require('node:test')('zero',()=>require('node:assert').equal(require('./sum.cjs')(0,0),0));\n" }] });
+      }
       if (purpose === 'develop') return JSON.stringify({ summary: '已完成', edits: [worker === 'codex' ?
         { path: 'sum.cjs', content: 'module.exports = (a,b) => a+b;\n' } :
         { path: 'sum.test.cjs', content: "require('node:test')('sum',()=>require('node:assert').equal(require('./sum.cjs')(10,20),30));\n" }] });
@@ -62,22 +68,50 @@ async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'app
   return { finish, repo, root, git, screenshot, origin: 'http://127.0.0.1:43418/' };
 }
 
+async function openPlan(page: Page, origin: string, repo: string) {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.goto(origin + '#start=temporary-login');
+  await page.getByLabel('项目名称').fill('青羽记账');
+  await page.getByLabel('项目目录').fill(repo);
+  await button('创建项目').click();
+  await page.getByLabel('需求标题').fill('计算订单总价');
+  await button('创建需求').click();
+  await button('帮我梳理').click();
+  await page.getByLabel('需要小数吗？').fill('只需要整数');
+  await button('确认需求，进入开发').click();
+  await expect(button('开始并行开发')).toBeEnabled();
+}
+
+test('an unavailable worker never redirects saved files to another provider', async ({ page }) => {
+  const { repo, origin, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await openPlan(page, origin, repo);
+    await button('保存分工').click();
+    await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
+    await page.route(origin + 'api/v1/studio', async route => {
+      const response = await route.fetch();
+      const current = await response.json();
+      current.agents.pi = false;
+      await route.fulfill({ response, json: current });
+    });
+    await page.reload();
+    await expect(page.getByLabel('执行者 2')).toHaveValue('pi', { timeout: 2500 });
+    await expect(button('开始并行开发')).toBeDisabled();
+    await expect(page.getByText(/任务 2 的 Pi 未配置/)).toBeVisible();
+    await page.getByLabel('执行者 2').selectOption('manual');
+    await expect(button('开始并行开发')).toBeEnabled();
+    await expect(page.getByText(/最多调用 Agent 1 次/)).toBeVisible();
+  } finally { await finish(); }
+});
+
 test('selects a peer file, prevents cycles and pauses for owner confirmation after a manual handoff', async ({ page }) => {
   test.setTimeout(90000);
   const { repo, git, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   try {
     await page.setViewportSize({ width: 1440, height: 960 });
-    await page.goto(origin + '#start=temporary-login');
-    await page.getByLabel('项目名称').fill('青羽记账');
-    await page.getByLabel('项目目录').fill(repo);
-    await button('创建项目').click();
-    await page.getByLabel('需求标题').fill('计算订单总价');
-    await button('创建需求').click();
-    await button('帮我梳理').click();
-    await page.getByLabel('需要小数吗？').fill('只需要整数');
-    await button('确认需求，进入开发').click();
-    await expect(button('开始并行开发')).toBeEnabled();
+    await openPlan(page, origin, repo);
     const editors = page.locator('.task-editor');
     const choices = (index: number) => editors.nth(index).getByText('参考本轮结果', { exact: true });
     const include = page.getByRole('checkbox', { name: '参考任务 1 的 sum.cjs' });
@@ -137,6 +171,40 @@ test('selects a peer file, prevents cycles and pauses for owner confirmation aft
     await page.getByLabel(/我信任/).check({ timeout: 20000 });
     await button('运行测试').click();
     await expect(button('发起并行评审')).toBeEnabled({ timeout: 20000 });
+    // A repair can keep just the test task without asking for a new plan,
+    // silently dropping its input, or charging for another implementation.
+    const prior = (await read()).rounds[0];
+    await button('退回开发').click();
+    await page.getByLabel('需要修正什么').fill('增加零元订单的回归测试');
+    await page.getByRole('dialog').getByRole('button', { name: '退回开发' }).click();
+    await button('沿用上轮分工').click();
+    await expect(button('取消参考 sum.cjs')).toBeVisible();
+    await expect(page.getByLabel('执行者 1')).toHaveValue('manual');
+    await expect(page.getByLabel('执行者 2')).toHaveValue('pi');
+    await expect(button('沿用上轮分工')).toHaveCount(0);
+    expect((await read()).rounds[1].tasks).toEqual([]);
+    await button('删除任务 1').click();
+    await expect(button('保存分工')).toBeDisabled();
+    await button('改用起点的 sum.cjs').click();
+    await expect(button('取消参考 sum.cjs')).toHaveCount(0);
+    await expect(page.getByText(/起点 sum.cjs/)).toBeVisible();
+    await expect(page.getByText(/任务 1 · 最多调用 Agent 1 次/).first()).toBeVisible();
+    await screenshot('repair-one');
+    await button('开始开发').click();
+    await expect(button('合并改动')).toBeEnabled({ timeout: 20000 });
+    const repair = (await read()).rounds[1];
+    expect(repair.tasks).toHaveLength(1);
+    expect(repair.tasks[0]).toMatchObject({ start: prior.target, worker: 'pi', context: ['sum.cjs'], files: ['sum.test.cjs'] });
+    expect(repair.tasks[0].directory).not.toBe(second.directory);
+    expect(repair.tasks[0].inputs).toBeUndefined();
+    await button('合并改动').click();
+    await page.getByLabel(/我信任/).check({ timeout: 20000 });
+    await button('运行测试').click();
+    await expect(button('发起并行评审')).toBeEnabled({ timeout: 20000 });
+    const verified = (await read()).rounds[1];
+    expect(verified.tests).toHaveLength(1);
+    expect(verified.tests[0].report?.passed).toBe(2);
+    expect(verified.tests[0].target).not.toBe(prior.target);
     expect(git('status', '--porcelain')).toBe('');
   } finally { await finish(); }
 });

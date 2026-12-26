@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputProblem, inputsReady, overlappingFile, taskInputs } from '../../shared/studio-inputs';
-import { agreedItems, workerNames, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
+import { agreedItems, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
 import { Icon } from './icons';
@@ -73,6 +73,13 @@ function PeerFiles({ tasks, index, set }: { tasks: TaskPlan[]; index: number; se
   </details>;
 }
 
+function missingAgent(tasks: TaskPlan[], indexes: number[], agents: AgentStatus) {
+  for (const index of indexes) {
+    const worker = tasks[index].worker;
+    if (worker !== 'manual' && !agents[worker]) return '任务 ' + (index + 1) + ' 的 ' + workerNames[worker] + ' 未配置。';
+  }
+}
+
 function Plan() {
   const { ticket, board, act, busy } = useStudio();
   const { agents } = board;
@@ -82,15 +89,20 @@ function Plan() {
     return (index % 2 === 0 && agents.codex) || (agents.codex && !agents.pi) ? 'codex' : agents.pi ? 'pi' : 'manual';
   }
   const blank = (i: number): TaskPlan => ({ title: i ? '' : ticket.title, instructions: '', files: [], context: [], worker: available(i) });
-  function initial(): TaskPlan[] {
-    if (ticket.suggestions?.length) return ticket.suggestions.map((item, i) => ({
-      ...item, worker: item.worker === 'manual' || agents[item.worker] ? item.worker : available(i),
-    }));
-    return [blank(0)];
-  }
-  const draft = useDraft(ticket.id + ':plan:' + round.number, { tasks: initial() });
+  const draft = useDraft(ticket.id + ':plan:' + round.number, {
+    tasks: ticket.suggestions?.length ? ticket.suggestions : [blank(0)],
+  });
   const items = draft.value.tasks;
   const set = (tasks: TaskPlan[]) => draft.edit({ tasks });
+  const previous = ticket.rounds.at(-2);
+  const repair = previous?.target && previous.target === round.parent && previous.revision === round.revision;
+  const reuse = repair && !draft.dirty && !ticket.suggestions?.length && previous.tasks.length ? () => {
+    // Copy only the editable assignment. Never reuse directories, job state
+    // or a prior authorization, even if the same files are involved.
+    set(previous.tasks.map(({ title, files, context, inputs, instructions, worker }) => ({
+      title, files, context, inputs, instructions, worker,
+    })));
+  } : undefined;
   const submit = async (kind: 'savePlan' | 'develop') => {
     if (await act(kind, { tasks: items, base: round.parent || files.value?.base },
       kind === 'savePlan' ? '分工已保存到开发文档' : undefined)) draft.reset();
@@ -103,6 +115,7 @@ function Plan() {
   const problem = overlap ? overlap + ' 与其他文件的修改范围重叠，请只交给一个任务。' : inputProblem(items);
   const ok = !problem && items.every(t => t.files.length && t.title.trim());
   const batch = developmentBatch(items.map(t => ({ ...t, status: 'waiting' })));
+  const unavailable = missingAgent(items, batch, agents);
   const manual = batch.length > 0 && batch.every(i => items[i].worker === 'manual');
   const label = manual ? '创建工作目录' : items.some(t => t.inputs?.length) ? '按分工开发' :
     items.length === 1 ? '开始开发' : '开始并行开发';
@@ -133,7 +146,9 @@ function Plan() {
       <h2>{round.reason ? '安排下一轮开发' : '分配开发任务'}</h2>
       {(agents.codex || agents.pi) && <Btn icon="spark" small kind="soft" disabled={locked || !files.value} onClick={() => ask(true)}>帮我分工</Btn>}
     </div>
-      <p>每个任务使用独立的工作目录。同一文件只交给一个任务修改。</p></div>
+      <p>{repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
+        {reuse && <Btn small kind="link" disabled={locked || !files.value} onClick={reuse}>沿用上轮分工</Btn>}
+      </p></div>
     {planning && <Dialog title="拆分开发任务" onClose={() => ask(false)}>
       <div className="vertical">
         <p>将需求、返修意见和最多 600 个项目文件名发给所选 Agent。生成的建议会替换下方分工，等你确认后才开始开发。</p>
@@ -171,6 +186,9 @@ function Plan() {
       {!!task.inputs?.length && <div className="chips">
         {taskInputs(items, task).map(({ from, path }) => <span key={path} className="file-tag peer-tag">
           {from < 0 ? '缺少来源' : '等任务 ' + (from + 1)} · {path}
+          {from < 0 && paths.includes(path) && <Btn kind="link" small aria-label={'改用起点的 ' + path} onClick={() => edit(i, {
+            inputs: task.inputs!.filter(p => p !== path), context: [...new Set([...task.context ?? [], path])],
+          })}>改用起点文件</Btn>}
           <button type="button" aria-label={'取消参考 ' + path} onClick={() => edit(i, { inputs: task.inputs!.filter(p => p !== path) })}>
             <Icon name="close" size={14}/>
           </button>
@@ -181,14 +199,14 @@ function Plan() {
     </fieldset>
     <PlanImpact files={items.flatMap(item => item.files)}/>
     <div className="action-end">
-      {problem ? <p role="alert" className="field-error">{problem}</p> : <p className="hint">
+      {problem || unavailable ? <p role="alert" className="field-error">{problem || unavailable + '请更换执行者或手动接手。'}</p> : <p className="hint">
         {batchSummary(items, batch)}{(round.parent || files.value?.base) && <> · 起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}
         <br/>{manual ? batch.length < items.length ? '收集改动后，由你确认是否继续。' : '供你或其他 Agent 接手。' :
           '会发送需求、分工和所选文件，可能产生费用。'}
       </p>}
       <div className="buttons">
       <Btn kind="quiet" disabled={locked || !ok} onClick={() => submit('savePlan')}>保存分工</Btn>
-      <Btn kind="primary" icon="play" disabled={locked || !ok || !files.value} onClick={() => submit('develop')}>{label}</Btn>
+      <Btn kind="primary" icon="play" disabled={locked || !ok || !!unavailable || !files.value} onClick={() => submit('develop')}>{label}</Btn>
       </div>
     </div>
   </div>;
@@ -263,10 +281,7 @@ export function Development() {
   const round = ticket.rounds.at(-1)!;
   const count = round.tasks.filter(t => t.status === 'done').length;
   const batch = ticket.job ? [] : developmentBatch(round.tasks);
-  const unavailable = batch.some(i => {
-    const worker = round.tasks[i].worker;
-    return worker !== 'manual' && !board.agents[worker];
-  });
+  const unavailable = missingAgent(round.tasks, batch, board.agents);
   const previous: Review | undefined = ticket.rounds.at(-2)?.review;
   if (!project.repo) return <div className="vertical">
     <h2>选择代码所在的项目</h2>
@@ -278,11 +293,11 @@ export function Development() {
     {!round.tasks.length ? <Plan key={round.number + ':' + ticket.base + ':' + ticket.events.filter(e => e.title === '提出开发分工').length}/> : <>
       <div className="row spread">
         <h2>开发任务 <span className="title-count">{count}/{round.tasks.length}</span></h2>
-        {batch.length > 0 && <Btn kind="primary" icon="play" disabled={busy || unavailable} onClick={() => act('develop', { resume: true })}>继续开发</Btn>}
+        {batch.length > 0 && <Btn kind="primary" icon="play" disabled={busy || !!unavailable} onClick={() => act('develop', { resume: true })}>继续开发</Btn>}
         {count === round.tasks.length && <Btn kind="primary" icon="branch" disabled={busy || !!ticket.job} onClick={() => act('integrate')}>合并改动</Btn>}
       </div>
       {batch.length > 0 && (unavailable ?
-        <Callout tone="warn">有执行者尚未配置。请在已就绪的任务中更换执行者，或先单独执行一项。</Callout> :
+        <Callout tone="warn">{unavailable}请在已就绪的任务中更换执行者，或先单独执行一项。</Callout> :
         <p className="hint">{batchSummary(round.tasks, batch)}{batch.some(i => round.tasks[i].worker !== 'manual') &&
           '。会发送需求、分工和已选文件，可能产生费用。'}</p>)}
       {count === round.tasks.length && !ticket.job && <p>合并到独立目录，准备运行测试。原项目不会被修改。</p>}
