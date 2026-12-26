@@ -1,5 +1,5 @@
-import { findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNames,
-  type DocumentMap, type Project, type Review, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
+import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNames,
+  type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
 import { countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
 import { testMarkers } from './evidence.js';
 import { rulesIndex } from './specifications.js';
@@ -10,11 +10,6 @@ const status = { running: '执行中', manual: '待接手', done: '已完成', w
 const states = { collecting: '独立评审中', discussing: '相互核对中', disputed: '存在分歧', changes: '一致要求返修', approved: '一致通过' };
 const join = (...lines: (string | false | undefined)[]) => lines.filter(Boolean).join('\n\n');
 const heading = (round: Round) => '## 第 ' + round.number + ' 轮' + (round.revision ? ' · 需求第 ' + round.revision + ' 版' : '');
-export function agreedItems(review: Review) {
-  if (review.state !== 'changes') return [];
-  const ids = review.votes.at(-1)?.[0]?.fix ?? [];
-  return findings(review).filter(f => ids.includes(f.id)).map(f => f.id + ' ' + f.text);
-}
 
 function development(round: Round, active: boolean) {
   return join(heading(round), !active && '开发记录仅供查阅，请通过 NEXT.md 确认当前可操作的目录。',

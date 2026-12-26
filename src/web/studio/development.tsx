@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { developmentHandoff } from '../../shared/studio-handoff';
-import { workerNames, type DevelopmentTask, type TaskPlan, type Worker, type Review } from '../../shared/studio';
+import { agreedItems, workerNames, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
 import { Icon } from './icons';
@@ -194,6 +194,25 @@ function Assigned({ task, index }: {task: DevelopmentTask; index: number}) {
     </details>}
   </div>;
 }
+function RoundReason({ round, rounds }: { round: Round; rounds: Round[] }) {
+  const { number, reason, parent, revision } = round;
+  if (!reason) return null;
+  // Replanning can leave several rounds between the review and today's tasks.
+  // Match the original decision, never count lines inside a multiline finding.
+  const review = rounds.find(r => r.target === parent && r.revision === revision && r.review?.state === 'changes')?.review;
+  const agreed = review ? agreedItems(review) : [];
+  const items = agreed.join('\n') === reason ? agreed : [];
+  if (items.length < 2 && reason.length <= 140 && !reason.includes('\n')) {
+    return <Callout tone="warn"><b>第 {number} 轮需要处理</b><p>{reason}</p></Callout>;
+  }
+  return <Callout tone="warn">
+    <details className="repair-notes">
+      <summary>第 {number} 轮 · {items.length ? items.length + ' 条返修意见' : '查看完整说明'}</summary>
+      {items.length ? items.map(item => <p key={item}>{item}</p>) : <p>{reason}</p>}
+    </details>
+    <p>{items[0] ?? reason}</p>
+  </Callout>;
+}
 export function Development() {
   const { project, ticket, busy, act } = useStudio();
   const [replan, show] = useState(false);
@@ -206,7 +225,7 @@ export function Development() {
     <p>需求已确认。先关联本机目录，再分配开发任务。</p><BindRepo/>
   </div>;
   return <div className="vertical">
-    {round.reason && <Callout tone="warn"><b>第 {round.number} 轮需要处理</b><p>{round.reason}</p></Callout>}
+    <RoundReason key={round.number} round={round} rounds={ticket.rounds}/>
     {previous && <details><summary>查看上一轮的评审和讨论</summary><ReviewResult review={previous}/></details>}
     {!round.tasks.length ? <Plan key={round.number + ':' + ticket.base + ':' + ticket.events.filter(e => e.title === '提出开发分工').length}/> : <>
       <div className="row spread">

@@ -119,6 +119,11 @@ export function findings(panel: Review) {
     id: String.fromCharCode(65 + index) + (i + 1), text, role: opinion.role,
   })) ?? []);
 }
+export function agreedItems(review: Review) {
+  if (review.state !== 'changes') return [];
+  const ids = review.votes.at(-1)?.[0]?.fix ?? [];
+  return findings(review).filter(f => ids.includes(f.id)).map(f => f.id + ' ' + f.text);
+}
 export function needsResponse(review: Review, index: number) {
   if (!review.panel[index]) return false;
   if (review.state === 'collecting') return !review.opinions[index];

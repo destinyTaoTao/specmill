@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { buildApp } from '../../src/server/app.js';
 import { rm } from './cleanup.js';
 
-async function start(page: Page, dispute = false) {
+async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'approve') {
+  const dispute = review === 'dispute';
   page.setDefaultTimeout(9000);
   const root = await mkdtemp(join(tmpdir(), 'specmill-console-'));
   const repo = join(root, 'checkout'); await mkdir(repo);
@@ -24,6 +25,12 @@ async function start(page: Page, dispute = false) {
       if (purpose === 'develop') return JSON.stringify({ summary: '已完成', edits: [worker === 'codex' ?
         { path: 'sum.cjs', content: 'module.exports = (a,b) => a+b;\n' } :
         { path: 'sum.test.cjs', content: "require('node:test')('sum',()=>require('node:assert').equal(require('./sum.cjs')(10,20),30));\n" }] });
+      if (review === 'repair' && purpose === 'review') return JSON.stringify({
+        summary: '需要补齐边界测试', findings: ['检查优惠后的实付金额\n保留多行重现步骤。', '检查门槛含等号', '补充零元订单', '验证满减后差一分'],
+      });
+      if (review === 'repair' && purpose === 'discuss') return JSON.stringify({
+        reasoning: '双方意见都要处理', fix: ['A1', 'A2', 'A3', 'A4', 'B1', 'B2', 'B3', 'B4'],
+      });
       if (dispute && purpose === 'review') return JSON.stringify({ summary: worker === 'codex' ? '基础实现正确' : '缺少零价覆盖',
         findings: worker === 'pi' ? ['补充零价商品用例'] : [] });
       if (purpose === 'review') return JSON.stringify({ summary: worker === 'codex' ? '实现符合预期' : '已检查边界', findings: [] });
@@ -412,8 +419,43 @@ test('an unfinished requirement survives a doc lookup and reload but cannot over
   } finally { await finish(); }
 });
 
+test('long repair lists keep the first finding and assignment visible, with every agreed item one click away', async ({ page }) => {
+  const { origin, finish, screenshot } = await start(page, 'repair');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.setViewportSize({ width: 1280, height: 768 });
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await button('去测试').click({ timeout: 25000 });
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await button('发起并行评审').click({ timeout: 20000 });
+    await expect(page.getByLabel('任务名称 1')).toBeVisible({ timeout: 20000 });
+    const summary = page.getByText('第 2 轮 · 8 条返修意见', { exact: true });
+    await expect(summary).toBeVisible();
+    await expect(page.getByLabel('任务名称 1')).toBeInViewport({ ratio: 0.95 });
+    await expect(page.getByText(/A1 检查优惠后的实付金额/).filter({ visible: true })).toHaveCount(1);
+    const notice = page.locator('details').filter({ has: summary });
+    const last = notice.getByText('B4 验证满减后差一分', { exact: true });
+    await expect(last).toBeHidden();
+    await screenshot('repair-compact');
+    await summary.click();
+    await expect(last).toBeVisible();
+    await expect(page.getByText('A1 检查优惠后的实付金额 保留多行重现步骤。', { exact: true }).filter({ visible: true })).toHaveCount(1);
+    await summary.press('Enter');
+    await expect(last).toBeHidden();
+    await page.setViewportSize({ width: 375, height: 820 });
+    await expect(summary).toBeVisible();
+    await expect(page.getByLabel('任务名称 1')).toBeInViewport();
+    await screenshot('repair-mobile');
+    await summary.click();
+    await expect(last).toBeVisible();
+    expect(await page.locator('.main-scroll').evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+  } finally { await finish(); }
+});
+
 test('a disputed review stays open until a shared fix list, with editable assignments and preserved directories', async ({ page }) => {
-  const { origin, screenshot, finish } = await start(page, true);
+  const { origin, screenshot, finish } = await start(page, 'dispute');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   try {
     await page.setViewportSize({ width: 1420, height: 940 });

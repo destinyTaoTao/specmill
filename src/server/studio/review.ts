@@ -1,6 +1,5 @@
-import { findings, type Opinion, type Review, type Reviewer, type Ticket, type Vote } from '../../shared/studio.js';
+import { agreedItems, findings, type Opinion, type Review, type Reviewer, type Ticket, type Vote } from '../../shared/studio.js';
 import { newRound } from './rounds.js';
-import { agreedItems } from './documents.js';
 import { event } from './store.js';
 import { field, list, object, requireThat, worker, type Input } from './validation.js';
 
