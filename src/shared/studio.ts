@@ -35,8 +35,8 @@ export type Evidence = {
   criterion: number; run: number; at: string; via: 'case' | 'manual' | 'owner'; names?: string[]; reason?: string;
 };
 export type Reviewer = { worker: Worker; role: string };
-export type Opinion = Reviewer & { summary: string; findings: string[] };
-export type Vote = Reviewer & { reasoning: string; fix: string[] };
+export type Opinion = Reviewer & { summary: string; findings: string[]; withheld?: true };
+export type Vote = Reviewer & { reasoning: string; fix: string[]; withheld?: true };
 export type Review = {
   target: string; panel: Reviewer[]; opinions: (Opinion | null)[]; votes: (Vote | null)[][];
   state: 'collecting' | 'discussing' | 'disputed' | 'changes' | 'approved'; guidance: string[];
@@ -67,9 +67,11 @@ export type Ticket = Requirement & {
 };
 export type DocumentMap = Record<string, string>;
 export type TicketView = Ticket & { folder: string; documents: DocumentMap; documentError?: string };
+export const attentionLabels = { blocked: '需要处理', decision: '需要确认', takeover: '等你接手', delivery: '可以交付' };
+export type Attention = keyof typeof attentionLabels;
 export type TicketSummary = Pick<Ticket, 'id' | 'projectId' | 'number' | 'title' | 'priority' | 'stage' | 'version' |
   'updatedAt' | 'job' | 'error' | 'archived'> & {
-    next: string; workers: Worker[]; progress: string; last: string; planned?: boolean; criteriaCount: number;
+    next: string; workers: Worker[]; progress: string; last: string; planned?: boolean; criteriaCount: number; attention?: Attention;
   };
 export type AgentStatus = { codex: boolean; pi: boolean; model?: string };
 export type Board = { projects: Project[]; issues: TicketSummary[]; agents: AgentStatus };
@@ -118,4 +120,27 @@ export function needsResponse(review: Review, index: number) {
 /** Every participant receives completed ballots only, even after a retry or a manual takeover. */
 export function sharedVotes(review: Review) {
   return review.state === 'discussing' ? review.votes.slice(0, -1) : review.votes;
+}
+
+export function attentionFor(ticket: Ticket): Attention | undefined {
+  if (ticket.archived || ticket.job) return;
+  const round = ticket.rounds.at(-1);
+  if (ticket.error) return 'blocked';
+  switch (ticket.stage) {
+    case 'clarify': return ticket.questions.some(q => !q.answer) || ticket.criteria.length ? 'decision' : undefined;
+    case 'develop':
+      if (round?.tasks.some(t => t.status === 'error') || (round?.reason && !round.tasks.length)) return 'blocked';
+      if (round?.tasks.some(t => t.status === 'manual')) return 'takeover';
+      break;
+    case 'test': return pendingFailures(ticket).length ? 'blocked' : undefined;
+    case 'review': {
+      const panel = round?.review;
+      if (!panel) return;
+      if (panel.state === 'disputed') return 'blocked';
+      if (panel.panel.some((p, i) => p.worker === 'manual' && needsResponse(panel, i))) return 'takeover';
+      if (panel.state === 'collecting' && panel.opinions.every(Boolean)) return 'decision';
+      break;
+    }
+    case 'accept': return coverage(ticket).every(row => row.proof) ? 'delivery' : 'blocked';
+  }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { coverage, failures, outcome, testsReady } from '../../shared/studio-checks.js';
+import { outcome, testsReady } from '../../shared/studio-checks.js';
+import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, recordTest } from './evidence.js';
 import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
@@ -338,22 +339,9 @@ class Work {
     const round = this.initial.rounds.at(-1)!;
     const review = round.review!;
     await this.repo.checkTarget(round);
-    const test = round.tests.at(-1)!;
     const diff = await this.repo.diff(this.initial, review.target);
-    // Never upload arbitrary terminal output or a manually entered command.
     const data = { spec: spec(this.initial), target: review.target, diff, requiredFixes: round.reason,
-      criteriaEvidence: coverage(this.initial).map(({ criterion, proof }) => ({
-        criterion, via: proof?.via ?? 'unlinked', run: proof?.run,
-      })),
-      tests: round.tests.map(t => ({ source: t.source, passed: t.passed, target: t.target,
-        command: t.source === 'runner' ? t.command : undefined,
-        counts: t.report && { ...t.report, cases: undefined } })),
-      failures: failures(this.initial).map(({ key, test, resolution }) => ({
-        key, source: test.source, target: test.target, command: test.source === 'runner' ? test.command : undefined,
-        disposition: resolution?.decision, retestedAtTarget: resolution?.retest ? resolution.target : undefined,
-      })),
-      test: { source: test.source, command: test.source === 'runner' ? test.command : undefined, passed: test.passed,
-        target: test.target, at: test.at } };
+      ...reviewEvidence(this.initial) };
     if (review.state === 'collecting') {
       await this.parallel(review.panel, async (member, i) => {
         if (member.worker === 'manual' || review.opinions[i]) return;

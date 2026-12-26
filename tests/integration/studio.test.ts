@@ -304,18 +304,23 @@ it('creates the local example only once and exercises authentic manual votes wit
   const people = [{ worker: 'manual', role: '产品' }, { worker: 'manual', role: '开发' }];
   await step('review', { panel: people });
   const note = { index: 0, target: sha, summary: '验证了样本金额', findings: [] };
-  await step('opinion', note);
+  const firstOpinion = await step('opinion', note);
+  expect(JSON.stringify(firstOpinion)).not.toContain('验证了样本金额');
+  expect(JSON.stringify(await call(path, undefined, 200, true))).not.toContain('验证了样本金额');
   await step('opinion', note, 409);
   await step('discuss', {}, 409);
   await step('opinion', { ...note, index: 1 });
   await step('discuss');
   await step('vote', { ...note, fix: ['A2'], reasoning: '无此项' }, 400);
   const waiting = await step('vote', { ...note, fix: [], reasoning: 'A 的本轮依据' });
+  expect(JSON.stringify(await call(path, undefined, 200, true))).not.toContain('A 的本轮依据');
+  expect(JSON.stringify(waiting)).not.toContain('A 的本轮依据');
   for (const name of ['05-评审.md', 'NEXT.md', '06-变更记录.md']) {
     expect(waiting.documents[name]).not.toContain('A 的本轮依据');
   }
   await step('accept', { target: sha }, 409);
   const closed = await step('vote', { ...note, index: 1, fix: [], reasoning: '同意交付' });
+  expect((await call('')).issues.find((i: TicketView) => i.id === closed.id)).toMatchObject({ attention: 'delivery' });
   expect(closed.documents['05-评审.md']).toContain('A 的本轮依据');
   await step('accept', { target: 'stale' }, 409);
   expect((await step('accept', { target: sha })).stage).toBe('done');

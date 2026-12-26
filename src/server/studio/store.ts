@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { nextStep, ticketKey, type AgentRun, type Project, type Ticket, type TicketSummary, type TicketView } from '../../shared/studio.js';
+import { attentionFor, nextStep, ticketKey, type AgentRun, type Project, type Review, type Ticket, type TicketSummary, type TicketView } from '../../shared/studio.js';
 import { documents, projectNotes } from './documents.js';
 import { directory, regular, writeDocument } from './paths.js';
 import { field, requireThat, type Input } from './validation.js';
@@ -32,8 +32,19 @@ function summary(ticket: Ticket): TicketSummary {
     id, projectId, number, title, priority, stage, version, updatedAt, job, error, archived, next: nextStep(ticket),
     workers: members.map(member => member.worker), planned, criteriaCount: ticket.criteria.length,
     progress: tasks.length ? tasks.filter(task => task.status === 'done').length + '/' + tasks.length : '',
-    last: ticket.events.at(-1)?.title ?? '',
+    last: ticket.events.at(-1)?.title ?? '', attention: attentionFor(ticket),
   };
+}
+// A view is a fresh JSON copy. Keep the server's durable answers private until
+// the whole group has submitted, including for CLI clients requesting JSON.
+function withholdPartialReview(panel: Review) {
+  if (!panel.opinions.every(Boolean)) {
+    panel.opinions = panel.opinions.map(item => item && { ...item, summary: '', findings: [], withheld: true });
+  }
+  const votes = panel.votes.at(-1);
+  if (votes && panel.state === 'discussing') {
+    panel.votes[panel.votes.length - 1] = votes.map(item => item && { ...item, reasoning: '', fix: [], withheld: true });
+  }
 }
 type Raw = { body: string };
 const parse = <T>(row: unknown) => JSON.parse((row as Raw).body) as T;
@@ -143,6 +154,10 @@ export class StudioStore {
     const names = ['studio', 'documents', project.id, ticketKey(ticket.number)];
     const folder = join(this.dataDir, ...names);
     const md = documents(ticket, project, this.cli);
+    for (const round of ticket.rounds) {
+      if (round.review) withholdPartialReview(round.review);
+      round.priorReviews?.forEach(old => withholdPartialReview(old.review));
+    }
     const result = { ...ticket, folder, documents: md };
     try {
       const history = directory(this.dataDir, ...names, 'history');

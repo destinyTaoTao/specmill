@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
 import { coverage } from '../../shared/studio-checks';
+import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { FailedChecks, FailureHistory, TestLog } from './test-results';
 import { CodeDiff } from './detail';
@@ -103,7 +104,7 @@ function Clarify() {
   </div>;
 }
 function TestStep({ back }: {back: () => void}) {
-  const { ticket, act, busy, route, go } = useStudio();
+  const { ticket, act, busy, route, go, copy } = useStudio();
   const round = ticket.rounds.at(-1)!;
   const draft = useDraft(ticket.id + ':test:' + round.target + ':' + round.tests.length,
     { runner: 'node', command: '', output: '', passed: '', checks: [] as number[] });
@@ -113,7 +114,8 @@ function TestStep({ back }: {back: () => void}) {
   const manual = runner === 'manual';
   return <div className="vertical">
     <div>
-      <h2>验证合并后的代码</h2>
+      <div className="row spread"><h2>验证合并后的代码</h2>
+        <Btn small kind="link" icon="copy" disabled={disabled} onClick={() => copy(testHandoff(ticket, runner))}>复制测试任务</Btn></div>
       <p>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。
         <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn></p>
     </div>

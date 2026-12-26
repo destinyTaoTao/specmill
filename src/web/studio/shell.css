@@ -104,6 +104,18 @@
 .meta .people { margin-left: auto; }
 .empty-lane { font-size: 12.5px; color: #8b93a6; border: 1px dashed #dce0e8; border-radius: 9px; display: grid; place-items: center; min-height: 73px; }
 .issue-list, .settings-box { border: 1px solid var(--line); overflow: hidden; border-radius: 11px; }
+.inbox-groups { display: grid; gap: 32px; max-width: 960px; }
+.inbox-groups h2 { font-size: 15px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.inbox-groups h2 span { font-weight: 500; margin-left: 5px; }
+.inbox-groups button { display: grid; grid-template-columns: 54px minmax(0,1fr) auto; text-align: left; width: 100%;
+  align-items: center; gap: 14px; padding: 17px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.inbox-groups button:hover { background: var(--light); }
+.inbox-groups button b { font-weight: 500; font-size: 14px; }
+.inbox-delivery .next-line { color: var(--good); }
+@media (max-width: 620px) {
+  .inbox-groups button { grid-template-columns: 48px minmax(0,1fr); padding: 13px 0; gap: 7px; }
+  .inbox-groups .next-line { grid-column: 2; justify-content: space-between; }
+}
 .list-row { display: grid; width: 100%; align-items: center; grid-template-columns: minmax(200px, 2.5fr) 130px minmax(140px, 1fr) 115px 90px; text-align: left; gap: 16px; min-height: 59px; padding: 9px 17px; border-top: 1px solid var(--line); font-size: 13px; }
 button.list-row:hover, button.setting-row:hover { background: #f9f9ff; }
 .list-row.labels { font-size: 12px; font-weight: 500; color: var(--sub); background: var(--light); min-height: 40px; border: 0; }

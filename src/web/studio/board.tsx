@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { priorities, stages, ticketKey, workerNames, type Priority, type Project, type Stage, type TicketSummary } from '../../shared/studio';
+import { attentionLabels, priorities, stages, ticketKey, workerNames, type Priority, type Project, type Stage, type TicketSummary } from '../../shared/studio';
 import { ago, stamp } from './api';
 import { Icon } from './icons';
 import { ExampleButton } from './onboarding';
@@ -12,7 +12,7 @@ const names: Record<Stage, string> = {
 };
 function details(item: TicketSummary) {
   if (item.job) return 'working';
-  if (item.error || item.next.includes('失败') || item.next.includes('分歧')) return 'problem';
+  if (item.attention === 'blocked' || item.error) return 'problem';
   if (item.stage === 'done') return 'success';
   if (item.stage === 'accept') return 'ready';
   return '';
@@ -78,6 +78,21 @@ function BoardView({ items }: {items: TicketSummary[]}) {
     })}
   </div>;
 }
+function Inbox({ items }: {items: TicketSummary[]}) {
+  const { go } = useStudio();
+  return <div className="inbox-groups">
+    {Object.entries(attentionLabels).map(([key, label]) => {
+      const group = items.filter(t => t.attention === key);
+      return group.length > 0 && <section key={key} className={'inbox-' + key}>
+        <h2>{label} <span className="muted">{group.length}</span></h2>
+        {group.map(item => <button key={item.id} onClick={() => go('todo', item.id)}>
+          <span className="mono number">{ticketKey(item.number)}</span><b>{item.title}</b>
+          <span className={'next-line ' + details(item)}>{item.next}<Icon name="next" size={15}/></span>
+        </button>)}
+      </section>;
+    })}
+  </div>;
+}
 function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
   const { route, modal, go, project, copy } = useStudio();
   const [layout, setLayout] = useState<'board' | 'list'>(() => matchMedia('(max-width: 720px)').matches ||
@@ -91,8 +106,8 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
   const [showGuide, guide] = useState(() => !preference('guide:' + project.id));
   const active = tasks.filter(t => !t.archived);
   const visible = route.view === 'archive' ? tasks.filter(t => t.archived) :
-    mine ? active.filter(t => !t.job && t.stage !== 'done') : active;
-  const results = visible.filter(t => (!filter || t.priority === filter) && (!hideDone || t.stage !== 'done'));
+    mine ? active.filter(t => t.attention) : active;
+  const results = isBoard ? visible.filter(t => (!filter || t.priority === filter) && (!hideDone || t.stage !== 'done')) : visible;
   const order = Object.keys(priorities);
   results.sort((a, b) => (docs ? 0 : order.indexOf(a.priority) - order.indexOf(b.priority)) || b.updatedAt.localeCompare(a.updatedAt));
   const title = isBoard ? '需求看板' : docs ? '项目文档' : mine ? '待我处理' : '已归档';
@@ -106,7 +121,7 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
         {isBoard ? <div className="overall"><span className="meter" aria-label="已完成比例"><i style={{ width: (count ? done * 100 / count : 0) + '%' }}/></span>
           <span>{count - done} 条进行中</span><i/> <span>{done} 条已完成</span></div> :
           <p>{docs ? '每条需求的 Markdown 随进度自动更新。打开文档即可复制或下载。' :
-            mine ? '这些需求正在等待你确认、补充信息或启动下一步。' : '已收起的需求可以随时恢复。'}</p>}
+            mine ? '这里列出阻塞、确认和交接事项。其他进度请查看需求看板。' : '已收起的需求可以随时恢复。'}</p>}
       </div>
       {isBoard && <div className="row controls">
         <Menu name="筛选需求" trigger={<span className={'filter-button' + (filter || hideDone ? ' on' : '')}>
@@ -140,7 +155,7 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
       {visible.length ? <Btn onClick={() => { setFilter(''); hide(false); }}>清除筛选</Btn> :
         mine || route.view === 'archive' ? <Btn onClick={() => go('board')}>返回看板</Btn> :
           <><p>先描述想做的事，再和 Agent 一起拆成能执行的任务。</p><Btn icon="plus" kind="primary" onClick={() => modal('issue')}>添加第一条需求</Btn></>}
-    </Blank> : isBoard && layout === 'board' ? <BoardView items={results}/> : <List items={results} docs={docs}/>}
+    </Blank> : mine ? <Inbox items={results}/> : isBoard && layout === 'board' ? <BoardView items={results}/> : <List items={results} docs={docs}/>}
   </div>;
 }
 function AgentsPage({ tasks }: { tasks: TicketSummary[] }) {

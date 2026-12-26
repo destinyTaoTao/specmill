@@ -155,6 +155,13 @@ test('new board has an actionable example, search, revision history and a usable
     await expect(replay.getByLabel('本次登录口令')).toBeVisible();
     await expect(replay.getByText('订单满 99 元免运费')).toHaveCount(0);
     await screenshot('board');
+    await page.locator('nav').getByRole('button', { name: /待我处理/ }).click();
+    await expect(page.getByRole('heading', { name: /需要确认/ })).toBeVisible();
+    await expect(page.getByText('按价格区间筛选商品')).toBeVisible();
+    await expect(page.getByText('汇总购物车商品金额')).toHaveCount(0);
+    await expect(page.getByText('订单满 99 元免运费')).toHaveCount(0);
+    await screenshot('todo');
+    await page.locator('nav').getByRole('button', { name: '需求看板' }).click();
     await button('列表').click();
     await expect(page.locator('.list-row:not(.labels)')).toHaveCount(5);
     await screenshot('list');
@@ -242,6 +249,9 @@ test('lists the matching cases and requires a new review when the owner adds a c
     await expect(button('核对已有测试')).toHaveCount(0);
     await button('发起并行评审').click();
     await expect(button('确认交付')).toBeEnabled({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: '交付概览' })).toBeVisible();
+    await expect(page.locator('.overview').getByText('2 通过', { exact: true })).toBeVisible();
+    await expect(page.locator('.overview').getByText('2 人一致通过', { exact: true })).toBeVisible();
     await screenshot('evidence-automatic');
     await button('补充测试').click();
     await button('返回测试').click();
@@ -355,6 +365,16 @@ test('switching to the diff preserves notes and reviewer drafts, and a requireme
     await button('打开示例项目').click();
     await button('去测试').click({ timeout: 25000 });
     const note = page.getByLabel('进展说明');
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: async (text: string) => { sessionStorage.setItem('test-clipboard', text); },
+      } });
+    });
+    await button('复制测试任务').click();
+    const task = await page.evaluate(() => sessionStorage.getItem('test-clipboard'));
+    expect(task).toContain('标准已关联 0/2');
+    expect(task).toContain('node --test');
+    expect(task).toContain('核对 HEAD');
     await note.fill('离开详情仍保留的记录');
     await page.getByLabel('测试方式').selectOption('manual');
     await page.getByLabel('测试步骤或命令').fill('在示例目录核对');
@@ -365,6 +385,8 @@ test('switching to the diff preserves notes and reviewer drafts, and a requireme
     await expect(page.getByLabel('实际结果')).toHaveValue('示例手动结论');
     await button('记录').click();
     await page.getByLabel('测试结论').selectOption('pass');
+    await page.getByRole('checkbox', { name: '空购物车金额为 0' }).check();
+    await page.getByRole('checkbox', { name: '两件 19 元商品和一件 1 元商品共 3900 分' }).check();
     await button('保存测试结果').click();
     await page.getByLabel('评审人 1').selectOption('manual');
     await page.getByLabel('评审人 2').selectOption('manual');
@@ -376,15 +398,14 @@ test('switching to the diff preserves notes and reviewer drafts, and a requireme
     await expect(opinion).toHaveValue('核对了订单金额计算');
     await button('提交意见').first().click();
     await expect(opinion).toHaveValue('');
+    await button('复制评审任务').click();
+    const independent = await page.evaluate(() => sessionStorage.getItem('test-clipboard'));
+    expect(independent).toContain('独立检查');
+    expect(independent).not.toContain('核对了订单金额计算');
     await opinion.fill('已验证边界');
     await button('提交意见').click();
     await button('共享意见并开始核对').click();
     await expect(page.getByLabel('最终结论的依据')).toHaveCount(2);
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, 'clipboard', { value: {
-        writeText: async (text: string) => { sessionStorage.setItem('test-clipboard', text); },
-      } });
-    });
     await page.getByLabel('最终结论的依据').first().fill('第一人的本轮依据');
     await button('同意通过').first().click();
     await expect(button('复制评审任务')).toHaveCount(1);
@@ -392,6 +413,10 @@ test('switching to the diff preserves notes and reviewer drafts, and a requireme
     const packet = await page.evaluate(() => sessionStorage.getItem('test-clipboard'));
     expect(packet).toContain('核对了订单金额计算');
     expect(packet).toContain('已验证边界');
+    expect(packet).toContain('已关联 2/2');
+    expect(packet).toContain('测试 1 · 手动验证 · 通过');
+    expect(packet).not.toContain('在示例目录核对');
+    expect(packet).not.toContain('示例手动结论');
     expect(packet).not.toContain('第一人的本轮依据');
     await expect(page.getByText('第一人的本轮依据')).toHaveCount(0);
     await button('需求操作').click();

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { reviewHandoff } from '../../shared/studio-handoff';
 import { findings, needsResponse, sharedVotes, workerNames, type Review, type Reviewer, type Worker } from '../../shared/studio';
 import { Avatar, Btn, Callout, Loading, WorkerSelect, useStudio } from './ui';
 import { FailureHistory, TestLog } from './test-results';
@@ -46,11 +47,7 @@ function ManualInput({ review, index, voting }: {review: Review; index: number; 
   const draft = useDraft([ticket.id, review.target, ticket.rounds.at(-1)?.tests.length, review.state, review.votes.length, index].join(':'),
     { text: '', issues: '', fix: [] as string[] });
   const { text, issues, fix } = draft.value;
-  const share = () => copy('请担任' + member.role + '评审，检查代码版本 ' + review.target + '。\n' +
-    (voting ? '请核对每一条意见并给出要修复的问题编号和最终依据。' : '请独立检查，给出总结和具体问题清单。') +
-    '\n' + ticket.documents['02-澄清.md'] + (voting ? '\n' + ticket.documents['05-评审.md'] : '') +
-    '\n代码目录\n' + ticket.rounds.at(-1)!.directory + '\n查看完整改动\n    git diff ' + ticket.base + ' ' + review.target +
-    '\n当前提交已通过' + (ticket.rounds.at(-1)!.tests.at(-1)!.source === 'manual' ? '手动验证' : '本机测试') + '。');
+  const share = () => copy(reviewHandoff(ticket, review, index));
   return <form className="manual-review vertical" onSubmit={async e => {
     e.preventDefault();
     const common = { index, target: review.target };

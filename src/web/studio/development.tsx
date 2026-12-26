@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { developmentHandoff } from '../../shared/studio-handoff';
 import { workerNames, type DevelopmentTask, type TaskPlan, type Worker, type Review } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
@@ -176,8 +177,7 @@ function Assigned({ task, index }: {task: DevelopmentTask; index: number}) {
     {task.directory && (external || task.status === 'error' ?
       <><p>在这个目录中完成修改，然后收集文件。</p><CopyPath value={task.directory}/>
         <div className="buttons">
-          <Btn small icon="copy" onClick={() => copy('请接手任务 ' + task.title + '。只在 ' + task.directory +
-            ' 修改 ' + task.files.join('、') + '。\n' + task.instructions + '\n\n' + ticket.documents['NEXT.md'], '已复制给接手 Agent 的任务和进度')}>复制任务</Btn>
+          <Btn small icon="copy" disabled={locked} onClick={() => copy(developmentHandoff(ticket, task), '已复制给接手 Agent 的任务和进度')}>复制任务</Btn>
           <Btn small kind="primary" disabled={locked} onClick={() => act('collect', { index })}>收集改动</Btn>
         </div></> : <details><summary>独立工作目录 {task.commit?.slice(0, 8)}</summary><CopyPath value={task.directory}/></details>)}
     {(external || task.status === 'error') && <details open={task.status === 'error'}>

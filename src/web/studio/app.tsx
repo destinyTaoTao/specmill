@@ -175,9 +175,9 @@ function Shell() {
 
 function SideBar() {
   const { board, route, project, go, modal } = useStudio();
-  const open = board.issues.filter(t => t.projectId === project.id && !t.archived && t.stage !== 'done');
-  const mine = open.filter(t => !t.job).length;
-  const running = open.length - mine;
+  const open = board.issues.filter(t => t.projectId === project.id && !t.archived);
+  const mine = open.filter(t => t.attention).length;
+  const running = open.filter(t => t.job).length;
   const nav = (view: View, count?: number) => <button className={'nav' + (route.view === view ? ' active' : '')} key={view}
     aria-current={route.view === view ? 'page' : undefined} onClick={() => go(view)}>
     <Icon name={pages[view][0]} size={18}/>{pages[view][1]}{!!count && <span className="count">{count}</span>}</button>;

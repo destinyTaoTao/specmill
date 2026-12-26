@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
+import { countLabel, coverage, outcome } from '../../shared/studio-checks';
 import { download, stamp, type Diff } from './api';
 import { Icon, type IconName } from './icons';
 import { Btn, Callout, Circle, CopyPath, Dialog, Loading, Menu, Rank, useData, useStudio, useTicket, type Tab } from './ui';
@@ -104,19 +105,33 @@ function Versions({ close }: { close: () => void }) {
 }
 function Overview() {
   const { ticket, project, go } = useStudio();
-  const round = ticket.rounds.at(-1);
+  const round = ticket.stage === 'clarify' ? undefined : ticket.rounds.at(-1);
+  const checks = coverage(ticket);
+  const last = round?.tests.at(-1);
+  const panel = round?.review;
+  const runs = ticket.events.flatMap(e => e.run ? [e.run] : []);
+  const seconds = Math.round(runs.reduce((ms, run) => ms + run.durationMs, 0) / 1000);
   const [versions, open] = useState(false);
   return <aside className="overview">
     <section>
-      <div className="row spread"><h2>需求信息</h2>
+      <div className="row spread"><h2>{round?.target ? '交付概览' : '需求信息'}</h2>
         {ticket.revisions.length > 0 && <Btn small kind="link" onClick={() => open(true)}>版本记录</Btn>}</div>
       {versions && <Versions close={() => open(false)}/>}
       <dl>
-        <dt>项目</dt><dd>{project.name}</dd>
-        <dt>当前状态</dt><dd><Circle stage={ticket.stage}/></dd>
+        {!round?.target && <><dt>项目</dt><dd>{project.name}</dd>
+          <dt>当前状态</dt><dd><Circle stage={ticket.stage}/></dd></>}
         <dt>需求版本</dt><dd>第 {ticket.revision} 版</dd>
         {round && <><dt>开发轮次</dt><dd>第 {round.number} 轮</dd></>}
         {round?.target && <><dt>代码版本</dt><dd><code title={round.target}>{round.target.slice(0, 9)}</code></dd></>}
+        {!!round?.tasks.length && <><dt>开发任务</dt><dd>{round.tasks.filter(t => t.status === 'done').length}/{round.tasks.length} 完成</dd></>}
+        {round?.target && <><dt>测试依据</dt><dd>{checks.filter(c => c.proof).length}/{checks.length} 条标准</dd></>}
+        {last && <><dt>最近测试</dt><dd title={last.command}>{last.report ? countLabel(last.report) :
+          (last.source === 'manual' ? '手动 · ' : '') + outcome(last)}</dd></>}
+        {panel && <><dt>评审结果</dt><dd>{panel.state === 'approved' ? panel.panel.length + ' 人一致通过' :
+          panel.state === 'disputed' ? '存在分歧' : panel.state === 'collecting' ?
+            panel.opinions.filter(Boolean).length + '/' + panel.panel.length + ' 已提交' : '核对中'}</dd></>}
+        {!!runs.length && <><dt>模型调用</dt>
+          <dd title="已记录的成功调用及累计用时，含并行任务">{runs.length} 次 · 累计 {seconds >= 60 && Math.floor(seconds / 60) + ' 分 '}{seconds % 60} 秒</dd></>}
         {ticket.previous && <><dt>上次交付</dt><dd><Btn kind="link" small title={ticket.previous.title}
           onClick={() => go('board', ticket.previous!.id)}>{ticketKey(ticket.previous.number)}</Btn></dd></>}
         {!!ticket.followUps?.length && <><dt>后续变更</dt><dd>{ticket.followUps.map(link => <Btn key={link.id} small
