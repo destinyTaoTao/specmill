@@ -124,11 +124,12 @@ function Plan() {
     items.length === 1 ? '开始开发' : '开始并行开发';
   const paths = files.value?.paths ?? [];
   const catalog = files.value;
-  const canVerify = !ticket.previous && !ticket.base && round.number === 1 && !ticket.suggestions?.length && !draft.dirty;
+  const canVerify = !ticket.previous && !ticket.base && round.number === 1;
   if (canVerify && baseline && catalog) return <div className="vertical plan">
     <div className="row spread"><h2>核验已有功能</h2>
       <Btn kind="link" small disabled={locked} onClick={() => select(undefined)}>返回开发分工</Btn></div>
     <p>选择实现和测试文件。工作台从提交 <code>{catalog.base.slice(0, 9)}</code> 准备独立副本，不改动原项目。</p>
+    {(!!ticket.suggestions?.length || draft.dirty) && <p className="hint">准备好测试后，将清除未执行的开发分工。现在返回仍可继续编辑。</p>}
     {catalog.dirty && <Callout tone="warn">本次不含未提交的改动。</Callout>}
     <fieldset disabled={locked}>
       <FileField readOnly files={baseline} set={select} paths={paths} limited={catalog.limited}/>

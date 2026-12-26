@@ -82,6 +82,32 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await expect(button('开始并行开发')).toBeEnabled();
 }
 
+test('can verify existing code after assisted planning without losing a draft when switching back', async ({ page }) => {
+  const { repo, git, origin, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await openPlan(page, origin, repo);
+    const title = page.getByLabel('任务名称 1');
+    await expect(button('核验已有功能')).toBeEnabled();
+    await title.fill('先确认已有金额计算');
+    await button('核验已有功能').click();
+    await expect(page.getByText(/将清除未执行的开发分工/)).toBeVisible();
+    await button('返回开发分工').click();
+    await expect(title).toHaveValue('先确认已有金额计算');
+    await page.reload();
+    await button('核验已有功能').click();
+    const field = page.getByLabel('核验文件', { exact: true });
+    await field.fill('sum.cjs'); await field.press('Enter');
+    await button('准备测试').click();
+    await expect(button('运行测试')).toBeDisabled({ timeout: 17000 });
+    const item: TicketView = await (await page.request.get(origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2])).json();
+    expect(item.suggestions).toBeUndefined();
+    expect(item.rounds[0]).toMatchObject({ tasks: [], files: ['sum.cjs'], baseline: true, tests: [] });
+    expect(await page.evaluate(id => sessionStorage.getItem('studio:draft:' + id + ':plan:1'), item.id)).toBeNull();
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('brings an existing repository into verification without editing, applying or downloading a patch', async ({ page }) => {
   const { repo, git, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true }).last();
@@ -668,17 +694,21 @@ test('keeps project rules current through a follow-up, previews removals and pre
     await button('收集改动').click();
     await button('合并改动').click({ timeout: 20000 });
     await expect(page.getByText('建议回归 1 组规则', { exact: true })).toBeVisible({ timeout: 20000 });
+    await expect(page.getByText(/测试后自动核对 1 条沿用标准/)).toBeVisible();
     await page.getByText('建议回归 1 组规则', { exact: true }).click();
     await expect(page.locator('.rule-impact')).toContainText('total.cjs');
     await screenshot('test-impact');
     await testAndReview();
     await expect(button('确认交付')).toBeDisabled();
+    await expect(page.getByText('本轮回归 1/1', { exact: true })).toBeVisible();
+    await expect(page.locator('.rule-impact')).toHaveCount(0);
     await expect(page.getByText(/移除.*两件 19 元/)).toBeVisible();
     await expect(page.getByText(/新增.*不传参数时/)).toBeVisible();
     await screenshot('replace');
     await button('调整规则').click();
     await page.getByLabel('更新方式').selectOption('extend');
     await expect(button('确认交付')).toBeDisabled();
+    await expect(page.getByText('核对关联规则 · 1 组', { exact: true })).toBeVisible();
     await page.getByLabel(/已核对.*关联规则/).check();
     await expect(button('确认交付')).toBeEnabled();
     await page.getByLabel('更新方式').selectOption('later');
@@ -693,6 +723,10 @@ test('keeps project rules current through a follow-up, previews removals and pre
     await button('确认交付').click();
     await button('查看项目规格').click();
     await expect(page.getByText('不传参数时返回 0', { exact: true }).first()).toBeVisible();
+    await page.getByText('交付依据', { exact: true }).click();
+    await expect(page.getByText(/标准 1 · 回归通过 · 测试 1\/1/)).toBeVisible();
+    await expect(page.getByText(/标准 2 · 匹配用例 · 测试 1\/1/)).toBeVisible();
+    await page.getByText('交付依据', { exact: true }).click();
     await expect(page.getByText('两件 19 元商品和一件 1 元商品共 3900 分', { exact: true })).not.toBeVisible();
     await page.getByLabel('搜索当前规格').fill('不存在的规则');
     await expect(page.getByText('没有匹配的规则')).toBeVisible();

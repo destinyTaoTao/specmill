@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
 import { coverage, nextTestAction, regressionGaps } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
@@ -11,7 +11,7 @@ import { Development } from './development';
 import { ReviewGroup, ReviewResult } from './review';
 import { Btn, Callout, CopyPath, Dialog, Loading, useStudio, WorkerSelect } from './ui';
 import { Icon } from './icons';
-import { useDraft } from './drafts';
+import { clearDraft, useDraft } from './drafts';
 
 function Clarify() {
   const { ticket, board, act, busy, project, go } = useStudio();
@@ -115,6 +115,10 @@ function Clarify() {
 function TestStep({ back }: {back: () => void}) {
   const { ticket, act, busy, route, go, copy } = useStudio();
   const round = ticket.rounds.at(-1)!;
+  useEffect(() => {
+    // The baseline job can fail after the POST succeeds. Keep the plan until the copy is ready.
+    if (round.baseline) clearDraft(ticket.id + ':plan:' + round.number);
+  }, [ticket.id, round.number, round.baseline]);
   const draft = useDraft(ticket.id + ':test:' + round.target + ':' + round.tests.length,
     { runner: round.suggestedRunner ?? 'node', command: '', output: '', passed: '', checks: [] as number[] });
   const { runner, command, output, passed, checks } = draft.value;
@@ -125,12 +129,14 @@ function TestStep({ back }: {back: () => void}) {
   const next = nextTestAction(ticket);
   const gaps = next === 'regression' ? regressionGaps(ticket) : [];
   const needsRun = gaps.some(gap => !gap.run);
-  const manualRows = manual ? coverage(ticket).filter(row => !row.regression) : [];
+  const rows = coverage(ticket);
+  const manualRows = rows.filter(row => !row.regression);
+  const retained = rows.length - manualRows.length;
   const repair = next === 'repair';
   const rechecked = next === 'confirm';
   const preferRepair = repair && !trusted && !manual;
   if (!more && gaps.length) return <div className="vertical">
-    <div><h2>补齐回归用例</h2><p>本次测试通过，但有 {gaps.length} 条沿用标准缺少原用例的通过记录。</p></div>
+    <div><h2>补齐回归用例</h2><p>本次测试通过，但有 {gaps.length} 条沿用标准的用例没有全部通过核对。</p></div>
     {gaps.map(gap => <div key={gap.criterion} className="regression-gap">
       <h3>{gap.text}</h3>
       <p className="hint">{gap.run ? '请核对 ' + gap.command + ' 的用例和报告。' : '请在本轮运行 ' + gap.command + '。'}</p>
@@ -161,6 +167,7 @@ function TestStep({ back }: {back: () => void}) {
       <p>{round.baseline ? <>在独立副本测试提交 <code>{round.target!.slice(0, 9)}</code>。</> :
         <>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。</>}
         <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>{round.baseline ? '查看核验文件' : '查看差异'}</Btn></p>
+      {!!retained && !manual && <p>测试后自动核对 {retained} 条沿用标准的原用例。</p>}
     </div>
     <FailedChecks/>
     <ImpactList items={ticket.impacts}/>

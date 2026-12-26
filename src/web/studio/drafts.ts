@@ -2,6 +2,11 @@ import { useState } from 'react';
 
 type Draft<T> = { basedOn: string; value: T };
 const memory = new Map<string, string>();
+export function clearDraft(key: string) {
+  const name = 'studio:draft:' + key;
+  memory.delete(name);
+  try { sessionStorage.removeItem(name); } catch { /* No persistent draft storage. */ }
+}
 // Draft text lives only in the current tab. It is not a progress record until
 // a version-checked command succeeds. Never cache credentials or model output here.
 export function useDraft<T extends object>(key: string, current: T) {

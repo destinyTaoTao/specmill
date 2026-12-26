@@ -30,6 +30,11 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
   const [picked, pick] = useState<Record<number, number>>({});
   const [query, search] = useState('');
   const cases = selectableCases(round.tests[run - 1]);
+  const names = new Set<string>(), repeated = new Set<string>();
+  for (const { item } of cases) {
+    if (names.has(item.name)) repeated.add(item.name);
+    names.add(item.name);
+  }
   const matched = cases.filter(c => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const options = matched.slice(0, 100);
   const choosing = pair && cases.length > 0;
@@ -55,8 +60,8 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
             <select aria-label={'标准 ' + criterion + ' 的回归用例'} value={picked[criterion] || ''}
               onChange={e => pick({ ...picked, [criterion]: Number(e.target.value) })}>
               <option value="">选择通过的用例</option>
-              {choices.map(({ number, item }) => <option key={number} value={number}>
-                {item.name}{item.suite && ' · ' + item.suite}</option>)}
+              {choices.map(({ number, item, label }) => <option key={number} value={number} title={label}>
+                {item.name}{item.suite && repeated.has(item.name) && ' · ' + item.suite}</option>)}
             </select>
             {selected?.item.suite && <span className="hint">{selected.item.suite}</span>}
           </label>;
@@ -84,12 +89,16 @@ export function EvidenceList() {
   const { ticket, busy } = useStudio();
   const [linking, show] = useState(false);
   const rows = coverage(ticket);
+  const retained = rows.filter(r => r.regression);
   const gaps = rows.filter(r => !r.proof);
   const round = ticket.rounds.at(-1)!;
   const editable = ticket.stage !== 'done' && (!round.review || round.review.state === 'approved');
   return <section className="evidence-list">
     <div className="row spread"><h3>验收标准</h3>
-      <span className={gaps.length ? 'needs-proof' : 'green'}>已关联 {rows.length - gaps.length}/{rows.length}</span>
+      <div className="row">
+        {!!retained.length && <span>本轮回归 {retained.filter(r => r.proof).length}/{retained.length}</span>}
+        <span className={gaps.length ? 'needs-proof' : 'green'}>已关联 {rows.length - gaps.length}/{rows.length}</span>
+      </div>
     </div>
     {rows.map(({ criterion, text, proof }) => proof ?
       <details key={criterion}>

@@ -25,9 +25,11 @@ export function PlanImpact({ files }: { files: string[] }) {
 }
 
 export function ImpactList({ items, planned }: { items?: RuleImpact[]; planned?: boolean }) {
+  const { ticket } = useStudio();
   if (!items?.length) return null;
   return <details className="rule-impact">
-    <summary>{planned ? '预计影响 ' : '建议回归 '}{items.length} 组规则</summary>
+    <summary>{planned ? '预计影响 ' + items.length + ' 组规则' :
+      ticket.stage === 'test' ? '建议回归 ' + items.length + ' 组规则' : '核对关联规则 · ' + items.length + ' 组'}</summary>
     <p className="hint">这些规则的交付记录涉及相同文件，请检查原有行为。</p>
     {items.map(s => <div key={s.key}>
       <b>{s.topic}</b> · {s.key}
@@ -157,7 +159,7 @@ function Rule({ spec, book, differences }: { spec: PublishedSpec; book: SpecBook
           {!!spec.inheritedFiles?.length && <p>沿用上次交付　{spec.inheritedFiles.join('、')}</p>}
           {!!differences?.length && <p>与原项目提交有差异　{differences.join('、')}</p>}
           {spec.questions.map((q, i) => <p key={i}><b>{q.prompt}</b>　{q.answer}</p>)}
-          {spec.checks.map((c, i) => <p key={i}>标准 {i + 1} · {proofLabels[c.via]} · 测试 {spec.round}/{c.run}</p>)}
+          {spec.checks.map((c, i) => <p key={i}>标准 {i + 1} · {c.regression ? '回归通过' : proofLabels[c.via]} · 测试 {spec.round}/{c.run}</p>)}
           <Btn kind="link" small onClick={() => open(spec)}>查看原始文档</Btn>
         </div>
       </details>

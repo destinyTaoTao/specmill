@@ -14,7 +14,7 @@ export function publications(ticket: Ticket): PublishedSpec[] {
     requireThat(frozen && round.deliveredAt && round.target, 'MISSING_SOURCE', '项目规格缺少原始交付记录。');
     const checks = coverage(ticket, round).map(({ text, proof }) => {
       requireThat(proof, 'MISSING_SOURCE', '项目规格缺少原始测试记录。');
-      return { text, via: proof.via, run: proof.run };
+      return { text, via: proof.via, run: proof.run, regression: proof.regression };
     });
     return [{
       ...publication, source: { id: ticket.id, number: ticket.number, title: frozen.title },
@@ -94,7 +94,7 @@ export function ruleDocument(book: SpecBook, current: PublishedSpec, comparison?
     comparison?.commit && '核对原项目提交 ' + comparison.commit + '（不含未提交的改动）',
     comparisonLabel(differences), differences && bullet(differences),
     '[测试记录](' + folder + '/04-测试.md) · [评审](' + folder + '/05-评审.md)',
-    bullet(current.checks.map((c, i) => '标准 ' + (i + 1) + ' · 测试 ' + current.round + '/' + c.run)),
+    bullet(current.checks.map((c, i) => '标准 ' + (i + 1) + (c.regression ? ' · 回归通过' : '') + ' · 测试 ' + current.round + '/' + c.run)),
     '## 版本记录', ...versions.map(decision),
   ].filter(Boolean).join('\n\n') + '\n';
 }

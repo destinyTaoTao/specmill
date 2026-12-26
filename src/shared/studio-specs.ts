@@ -10,7 +10,7 @@ export type PublishedSpec = Publication & {
   source: TicketLink; revision: number; round: number; target: string; files: string[];
   inheritedFiles?: string[]; fileStates?: string[];
   goal: string; scope: string; reason: string; questions: Question[];
-  checks: { text: string; via: Evidence['via']; run: number }[];
+  checks: ({ text: string } & Pick<Evidence, 'via' | 'run' | 'regression'>)[];
 };
 export type SpecBook = { edition: number; history: PublishedSpec[] };
 export type ImpactRef = Pick<PublishedSpec, 'key' | 'root' | 'topic' | 'files'>;
