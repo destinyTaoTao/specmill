@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TicketView, Worker } from '../../src/shared/studio.js';
-import { checkEdit, criteria, git, main, owner, pin, tests } from './petclinic-fixture.js';
+import { checkEdit, clonePetclinic, criteria, git, main, owner, pin, tests } from './petclinic-fixture.js';
 
 const validator = 'src/main/java/' + owner + 'PetValidator.java';
 const mvc = 'src/test/java/' + owner + 'PetControllerTests.java';
@@ -250,9 +250,7 @@ test('Petclinic: adopt the 0.6 delivery, reuse its cases and verify three succes
     ['SPECMILL_REAL_CODEX', 'SPECMILL_REAL_PI', 'SPECMILL_REAL_PI_MODEL'].forEach((key, i) => {
       if (process.env[key]) process.env[agents[i]] = process.env[key];
     });
-    git(root, 'clone', '-q', '--no-local', '--no-tags', '--template=', '--depth=2', '--', upstream, repo);
-    git(repo, 'remote', 'remove', 'origin');
-    git(repo, 'config', 'core.autocrlf', 'false');
+    clonePetclinic(root, upstream, repo, 2);
     const first = git(repo, 'rev-parse', 'HEAD');
     expect(git(repo, 'rev-parse', 'HEAD^')).toBe(pin);
     expect(git(repo, 'diff', '--name-only', '--no-renames', pin, first).split('\n')).toEqual([main, tests]);

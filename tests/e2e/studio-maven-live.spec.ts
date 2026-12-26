@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { checkEdit, criteria, git, main, pin, tests } from './petclinic-fixture.js';
+import { checkEdit, clonePetclinic, criteria, git, main, pin, tests } from './petclinic-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -104,8 +104,7 @@ test('Petclinic: Pi reproduces failed lookups, Codex repairs, both review the Ma
     ['SPECMILL_REAL_CODEX', 'SPECMILL_REAL_PI', 'SPECMILL_REAL_PI_MODEL'].forEach((key, i) => {
       if (process.env[key]) process.env[overrides[i]] = process.env[key];
     });
-    git(root, 'clone', '-q', '--no-local', '--no-tags', '--template=', '--depth=1', '--', upstream, repo);
-    git(repo, 'remote', 'remove', 'origin');
+    clonePetclinic(root, upstream, repo, 1);
     expect(git(repo, 'rev-parse', 'HEAD')).toBe(pin);
     const launchToken = randomUUID();
     app = await buildApp({ port, webDir: join(pkg, 'dist'), dataDir: join(root, 'data'),

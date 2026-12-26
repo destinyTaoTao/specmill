@@ -18,6 +18,14 @@ export function git(dir: string, ...args: string[]) {
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' } }).trim();
 }
 
+export function clonePetclinic(root: string, upstream: string, repo: string, depth: 1 | 2) {
+  git(root, 'clone', '-q', '--no-local', '--no-tags', '--template=', '--depth=' + depth, '--', upstream, repo);
+  // Git 2.45 can leave origin/HEAD pointing at a deleted tracking branch.
+  git(repo, 'remote', 'set-head', 'origin', '--delete');
+  git(repo, 'remote', 'remove', 'origin');
+  git(repo, 'config', 'core.autocrlf', 'false');
+}
+
 // Keep this opt-in trial narrowly scoped. Check the original source surrounding
 // the edit and the allowed vocabulary before trusting any model-written code.
 export function checkEdit(dir: string, file: string, fragment: string) {
