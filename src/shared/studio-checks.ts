@@ -1,4 +1,4 @@
-import type { FailureResolution, Round, TestReport, TestResult, Ticket } from './studio.js';
+import type { Evidence, FailureResolution, Round, TestReport, TestResult, Ticket } from './studio.js';
 
 export const decisions = { retest: '补测已解决', irrelevant: '不适用', risk: '接受风险' } as const;
 
@@ -16,6 +16,24 @@ export function latestTests(round: Round) {
     if (test.target === round.target) latest.set(testKey(test), index + 1);
   });
   return latest;
+}
+export function currentPasses(round: Round) {
+  return [...latestTests(round).values()].filter(n => round.tests[n - 1].passed).sort((a, b) => b - a);
+}
+export const proofLabels = { case: '匹配用例', owner: '人工关联', manual: '手动验证' } as const;
+
+// The criterion position belongs to a frozen requirement revision. Run numbers
+// are scoped to one integration, so earlier rounds can only be read as history.
+export function coverage(ticket: Ticket, round = ticket.rounds.at(-1)) {
+  const frozen = ticket.revisions.find(r => r.revision === round?.revision);
+  const proofs = new Map<number, Evidence>();
+  if (round?.target && frozen) {
+    const valid = new Set(currentPasses(round));
+    for (const entry of round.evidence ?? []) {
+      if (valid.has(entry.run)) proofs.set(entry.criterion, entry);
+    }
+  }
+  return (frozen?.criteria ?? ticket.criteria).map((text, i) => ({ criterion: i + 1, text, proof: proofs.get(i + 1) }));
 }
 function notRetested(before: TestResult, after: TestResult) {
   const known = before.report?.cases ?? [];

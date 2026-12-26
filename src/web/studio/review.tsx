@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { findings, needsResponse, sharedVotes, workerNames, type Review, type Reviewer, type Worker } from '../../shared/studio';
 import { Avatar, Btn, Callout, Loading, WorkerSelect, useStudio } from './ui';
 import { FailureHistory, TestLog } from './test-results';
+import { EvidenceList, Supplement } from './evidence';
 import { useDraft } from './drafts';
 
 export function ReviewResult({ review }: {review: Review}) {
@@ -42,7 +43,7 @@ export function ReviewResult({ review }: {review: Review}) {
 function ManualInput({ review, index, voting }: {review: Review; index: number; voting: boolean}) {
   const { act, busy, copy, ticket } = useStudio();
   const member = review.panel[index];
-  const draft = useDraft([ticket.id, review.target, review.state, review.votes.length, index].join(':'),
+  const draft = useDraft([ticket.id, review.target, ticket.rounds.at(-1)?.tests.length, review.state, review.votes.length, index].join(':'),
     { text: '', issues: '', fix: [] as string[] });
   const { text, issues, fix } = draft.value;
   const share = () => copy('请担任' + member.role + '评审，检查代码版本 ' + review.target + '。\n' +
@@ -105,7 +106,7 @@ export function ReviewGroup({ back }: {back: () => void}) {
   const { ticket, busy, act } = useStudio();
   const round = ticket.rounds.at(-1)!;
   const review = round.review;
-  const draft = useDraft(ticket.id + ':guidance:' + round.target, { guidance: '' });
+  const draft = useDraft(ticket.id + ':guidance:' + round.target + ':' + round.tests.length, { guidance: '' });
   const { guidance } = draft.value;
   const voting = review?.state === 'discussing';
   const collecting = review?.state === 'collecting';
@@ -115,7 +116,7 @@ export function ReviewGroup({ back }: {back: () => void}) {
   return <div className="vertical">
     <FailureHistory/>
     <TestLog result={round.tests.at(-1)!}/>
-    {!review ? <Panel/> : <>
+    {!review ? <><EvidenceList/><Panel/></> : <>
       {review.state === 'disputed' && <Callout tone="warn"><b>评审存在分歧</b><p>需要修复的问题还没有达成一致。可以补充依据再讨论，也可以退回开发。</p></Callout>}
       {ticket.job && <Loading text={collecting ? '独立评审中，等待所有人提交意见' : '已向每位评审人共享完整意见'}/>}
       <ReviewResult review={review}/>
@@ -140,6 +141,6 @@ export function ReviewGroup({ back }: {back: () => void}) {
         </>}
       </>}
     </>}
-    <div className="row"><Btn kind="quiet" icon="back" disabled={busy || !!ticket.job} onClick={back}>退回开发</Btn></div>
+    <div className="row"><Btn kind="quiet" icon="back" disabled={busy || !!ticket.job} onClick={back}>退回开发</Btn><Supplement/></div>
   </div>;
 }

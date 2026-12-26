@@ -122,6 +122,80 @@ async function practice() {
   return { ...ops, directory: directory!, target: target! };
 }
 
+it('keeps stale tags, duplicate case names, skipped checks and unlinked passes out of the current criteria', async () => {
+  const { act, run } = await repoTicket();
+  await act('revise', { reason: '扩充范围' });
+  await act('confirm', { goal: '加法', scope: '', questions: [], criteria: ['正数', '负数', '零', '乘法', '分数'] });
+  const tasks = await run('develop', { tasks: [{ ...plans[1], worker: 'manual' }] });
+  await writeFile(join(tasks.rounds[1].tasks[0].directory!, 'sum.test.cjs'), [
+    "const test = require('node:test');",
+    "test('[S-001.V1.C1] 旧版', () => {});",
+    "test('[S-001.V2.C2] 重名', () => {});",
+    "test('[S-001.V2.C2] 重名', () => {});",
+    "test('[S-001.V2.C3] 零值', () => {});",
+    "test.skip('[S-001.V2.C3] 左操作数为零', () => {});",
+    "test('[S-001.V2.C4]partial', () => {});",
+    "test('分数', () => require('node:assert/strict').equal(0.25 + 0.25, 0.5));",
+  ].join('\n'));
+  await run('collect', { index: 0 });
+  await run('integrate');
+  const tested = await run('test', { runner: 'node', trusted: true });
+  expect(tested.rounds[1].evidence).toMatchObject([{ criterion: 5, via: 'case', run: 1 }]);
+  expect(tested.documents['NEXT.md']).toContain('已关联 1/5');
+  const link = { target: tested.rounds[1].target, checks: [3], run: 1, reason: '用例不存在' };
+  expect(await act('linkEvidence', link, 409)).toMatchObject({ code: 'SKIPPED_CHECK' });
+  await act('revise', { reason: '只保留整数' });
+  const draft = await act('edit', { goal: '整数加法', scope: '', questions: [], criteria: ['新草案'] });
+  expect(draft.documents['04-测试.md']).toEqual(tested.documents['04-测试.md']);
+  expect(draft.documents['NEXT.md']).not.toContain('已关联 1/5');
+}, 24000);
+
+it('requires each criterion to have current evidence even after unanimous approval, with explicit supplementary review', async () => {
+  const { target, act, run, path } = await practice();
+  const manual = { runner: 'manual', command: '核对购物车', output: 'local-only-output', passed: true, target };
+  ask = async ({ purpose, prompt }) => {
+    expect(prompt).not.toContain('local-only');
+    expect(prompt).not.toContain('核对购物车');
+    return purpose === 'review' ? JSON.stringify({ summary: '确认实现', findings: [] }) :
+      JSON.stringify({ reasoning: '检查完毕', fix: [] });
+  };
+  const first = await run('test', { ...manual, checks: [1] });
+  await run('review', { panel });
+  expect(await act('accept', { target }, 409)).toMatchObject({ code: 'MISSING_EVIDENCE' });
+  expect(first.documents['NEXT.md']).toContain('已关联 1/2');
+  await act('supplement', { target: 'other' }, 409);
+  const again = await act('supplement', { target });
+  expect(again.stage).toBe('test');
+  expect(again.rounds[0].review).toBeUndefined();
+  expect(again.documents['05-评审.md']).toContain('补测前');
+  expect(again.documents['NEXT.md']).not.toContain('评审一致通过');
+  await act('test', { ...manual, checks: [0] }, 400);
+  await act('test', { ...manual, checks: [1, 1] }, 400);
+  await act('test', { ...manual, checks: [1], target: 'old' }, 409);
+  await act('test', { runner: 'node', trusted: true, checks: [2] }, 400);
+  await act('test', { ...manual, passed: false, checks: [2] }, 400);
+  const tested = await run('test', { ...manual, checks: [2], output: 'local-only-output-2' });
+  expect(tested.documents['NEXT.md']).toContain('已关联 1/2');
+  await act('accept', { target }, 409);
+  const link = { target, run: 2, checks: [1], reason: 'local-only verification' };
+  await act('linkEvidence', { ...link, reason: '  ' }, 400);
+  await act('linkEvidence', { ...link, run: 1 }, 409);
+  await act('linkEvidence', { ...link, target: 'moved' }, 409);
+  await call(path, { ...link, kind: 'linkEvidence', expectedVersion: tested.version }, 403, true);
+  const linked = await act('linkEvidence', link);
+  expect(linked.documents['NEXT.md']).toContain('已关联 2/2');
+  await call(path, { ...link, kind: 'linkEvidence', expectedVersion: tested.version }, 409);
+  const approved = await run('review', { panel });
+  expect(approved.stage).toBe('accept');
+  const done = await act('accept', { target });
+  expect(done.documents['07-交付.md']).toContain('local-only verification');
+  expect(done.documents['07-交付.md']).toContain('手动验证');
+  await server.close(); await boot();
+  const revised = await act('revise', { reason: '换一种算法' });
+  expect(revised.documents['NEXT.md']).not.toContain('已关联 2/2');
+  expect(revised.documents['07-交付.md']).toBe(done.documents['07-交付.md']);
+}, 45000);
+
 it('develops in parallel, tests a real integration, resolves disagreements, repairs, retests and delivers', async () => {
   const { act, run, base, repo, path } = await repoTicket();
   const dirs: string[] = [];
@@ -135,7 +209,7 @@ it('develops in parallel, tests a real integration, resolves disagreements, repa
       if (repair) expect(prompt).toContain('缺少负数用例');
       const file = worker === 'codex' ? 'sum.cjs' : 'sum.test.cjs';
       const content = worker === 'codex' ? 'module.exports = (a,b) => a+b;\n' :
-        testCode + (repair ? testCode.replace("'sum'", "'negative'").replace('1,2), 3', '-1,1), 0') : '');
+        testCode.replace("'sum'", "'[S-001.V1.C1] sum'") + (repair ? testCode.replace("'sum'", "'negative'").replace('1,2), 3', '-1,1), 0') : '');
       return JSON.stringify({ summary: '已完成 ' + file, edits: [{ path: file, content }] });
     }
     if (purpose === 'review') {
@@ -165,6 +239,7 @@ it('develops in parallel, tests a real integration, resolves disagreements, repa
   await act('review', { panel }, 409);
   const tested = await run('test', { runner: 'node', trusted: true });
   expect(tested.rounds[0].tests[0]).toMatchObject({ passed: true, target, source: 'runner' });
+  expect(tested.rounds[0].evidence).toMatchObject([{ criterion: 1, run: 1, via: 'case', names: ['[S-001.V1.C1] sum'] }]);
   peak = 0;
   const dispute = await run('review', { panel });
   expect(peak).toBe(2);
@@ -223,6 +298,7 @@ it('creates the local example only once and exercises authentic manual votes wit
     return issue as TicketView;
   };
   const tested = await step('test', { runner: 'node', trusted: true });
+  expect(tested.rounds[0].evidence).toMatchObject([{ criterion: 1, via: 'case' }, { criterion: 2, via: 'case' }]);
   const sha = tested.rounds[0].target;
   expect(tested.stage).toBe('review');
   const people = [{ worker: 'manual', role: '产品' }, { worker: 'manual', role: '开发' }];
@@ -358,7 +434,7 @@ it('plans from the confirmed scope, persists editable assignments, and keeps ind
 
 it('keeps failed review work through priority and archive changes, retries missing responses and supports takeover', async () => {
   const { target, act, run, directory, path } = await practice();
-  await run('test', { runner: 'manual', command: 'local-only-command', output: 'local-only-output', passed: true });
+  await run('test', { runner: 'manual', command: 'local-only-command', output: 'local-only-output', passed: true, target, checks: [1, 2] });
   const calls: string[] = [];
   ask = async ({ worker, purpose, prompt }) => {
     calls.push(worker + ':' + purpose);
@@ -599,6 +675,7 @@ it('respects source line endings, refuses to overwrite local edits and links a f
   const integrated = await run('integrate');
   const { target } = integrated.rounds[0];
   await run('test', { runner: 'node', trusted: true });
+  await act('linkEvidence', { run: 1, target, checks: [1], reason: 'sum 用例直接核对 1 + 2 = 3' });
   await run('review', { panel });
   const done = await act('accept', { target });
   const before = await readFile(join(repo, 'sum.cjs'), 'utf8');

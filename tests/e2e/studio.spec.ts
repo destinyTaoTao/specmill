@@ -80,6 +80,18 @@ test('new console creates a real project, hands off, develops twice in parallel,
     await button('运行测试').click();
     await button('发起并行评审').click({ timeout: 15000 });
     await expect(button('确认交付')).toBeVisible({ timeout: 15000 });
+    await expect(button('确认交付')).toBeDisabled();
+    await expect(page.getByText('已关联 0/1', { exact: true })).toBeVisible();
+    await screenshot('evidence-missing');
+    await button('核对已有测试').click();
+    const confirm = page.getByRole('dialog');
+    await expect(confirm.locator("pre")).toContainText("sum");
+    await confirm.getByRole('checkbox', { name: '10 加 20 等于 30' }).check();
+    await expect(button('保存依据')).toBeDisabled();
+    await confirm.getByLabel('核对依据').fill('sum 断言 10 + 20 的结果是 30');
+    await button('保存依据').click();
+    await expect(page.getByText('已关联 1/1', { exact: true })).toBeVisible();
+    await expect(button('确认交付')).toBeEnabled();
     await screenshot('accept');
     await button('代码差异').click();
     await expect(page.getByText(/module.exports = \(a,b\)/).first()).toBeVisible();
@@ -214,6 +226,40 @@ test('a different passing check leaves the failure visible until a person explic
     await button('发起并行评审').click();
     await expect(button('确认交付')).toBeVisible({ timeout: 15000 });
     await expect(page.getByText('已接受 1 项风险')).toBeVisible();
+  } finally { await finish(); }
+});
+
+test('lists the matching cases and requires a new review when the owner adds a check', async ({ page }) => {
+  const { origin, finish, screenshot } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await button('去测试').click({ timeout: 25000 });
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await expect(page.getByText('已关联 2/2', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(button('核对已有测试')).toHaveCount(0);
+    await button('发起并行评审').click();
+    await expect(button('确认交付')).toBeEnabled({ timeout: 15000 });
+    await screenshot('evidence-automatic');
+    await button('补充测试').click();
+    await button('返回测试').click();
+    await expect(button('确认交付')).toHaveCount(0);
+    await page.getByLabel('测试方式').selectOption('manual');
+    await page.getByLabel('测试步骤或命令').fill('手动添加购物车商品');
+    await page.getByLabel('实际结果').fill('3900 分');
+    await page.getByLabel('测试结论').selectOption('pass');
+    await page.getByRole('checkbox', { name: '两件 19 元商品和一件 1 元商品共 3900 分' }).check();
+    await button('保存测试结果').click();
+    await expect(button('发起并行评审')).toBeEnabled({ timeout: 10000 });
+    await button('发起并行评审').click();
+    await expect(button('确认交付')).toBeEnabled({ timeout: 15000 });
+    await page.setViewportSize({ width: 375, height: 850 });
+    await screenshot('evidence-mobile');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    await button('确认交付').click();
+    await expect(button('下载补丁').first()).toBeVisible();
   } finally { await finish(); }
 });
 

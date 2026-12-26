@@ -1,4 +1,4 @@
-import { pendingFailures } from './studio-checks.js';
+import { coverage, pendingFailures } from './studio-checks.js';
 
 export const steps = {
   clarify: '需求澄清', develop: '开发', test: '测试', review: '评审', accept: '待交付', done: '已完成',
@@ -31,6 +31,9 @@ export type TestResult = {
 export type FailureResolution = {
   failure: string; decision: 'retest' | 'irrelevant' | 'risk'; reason: string; at: string; target: string; retest?: number;
 };
+export type Evidence = {
+  criterion: number; run: number; at: string; via: 'case' | 'manual' | 'owner'; names?: string[]; reason?: string;
+};
 export type Reviewer = { worker: Worker; role: string };
 export type Opinion = Reviewer & { summary: string; findings: string[] };
 export type Vote = Reviewer & { reasoning: string; fix: string[] };
@@ -42,6 +45,8 @@ export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
+  evidence?: Evidence[];
+  priorReviews?: { review: Review; tests: number; version: number }[];
 };
 export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {
   inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; estimatedUsd?: number;
@@ -92,7 +97,10 @@ export function nextStep(ticket: Ticket) {
     case 'test': return pendingFailures(ticket).length ? '处理测试失败' : '运行测试';
     case 'review': return round?.review?.state === 'disputed' ? '解决评审分歧' :
       round?.review?.state === 'discussing' ? '核对评审意见' : round?.review ? '收集评审意见' : '发起并行评审';
-    case 'accept': return '确认交付';
+    case 'accept': {
+      const gaps = coverage(ticket).filter(item => !item.proof).length;
+      return gaps ? '核对 ' + gaps + ' 条验收标准' : '确认交付';
+    }
     case 'done': return ticket.applied ? '已应用到本地' : '查看交付成果';
   }
 }

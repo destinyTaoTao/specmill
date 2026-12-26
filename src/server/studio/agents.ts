@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { type AgentRun, type AgentStatus, type Engine, type Ticket, workerNames } from '../../shared/studio.js';
 import { askAgent, isModel } from '../workflow/executor.js';
+import { testMarkers } from './evidence.js';
 import { object, requireThat, StudioError } from './validation.js';
 
 export type Invocation = {
@@ -31,7 +32,7 @@ function localBinaries() {
 }
 export function spec(issue: Ticket) {
   const { title, brief, revision, goal, scope, questions, criteria } = issue;
-  return { title, brief, revision, goal, scope, questions, criteria };
+  return { title, brief, revision, goal, scope, questions, criteria, testMarkers: testMarkers(issue) };
 }
 export class Agents {
   private local = localBinaries();
@@ -76,6 +77,7 @@ export const refinePrompt = [
 ].join('\n');
 export const developPrompt = [
   'Implement just the assigned task, including the requested fixes, against the given file contents. Do not change readonly context files or other parallel tasks. Use exact relative paths and preserve existing public APIs unless required.',
+  'If assigned tests, prefix Node test titles or Python unittest method docstrings with the corresponding spec.testMarkers entry and one space. Use the exact marker only for an acceptance criterion the case directly checks. Use distinct titles and meaningful assertions. Never claim coverage through a title alone.',
   'For new or small files return complete contents. For a large file return a sequence of precise literal edits using {path,find,replace} where find is unique, not a regex. Never mix both forms for one path. Use valid JSON escapes, no ellipses. Keep the response under 30000 UTF-8 bytes.',
   'Format: {"summary":"what changed","edits":[{"path":"name.ext","content":"complete contents with newlines"}]}',
 ].join('\n');
@@ -86,6 +88,7 @@ export const planPrompt = [
 ].join('\n');
 export const reviewPrompt = [
   'Review the exact integrated diff independently in your assigned role. Check the goal, scope, criteria, tests and correctness. Report concrete actionable bugs only, with file/location, trigger, impact and fix. Do not claim you ran commands. Give [] if no blocking issues.',
+  'Check the assertions against the behavior of each relevant criterion. A name match or a green run does not prove coverage. An unlinked criterion is a prompt to inspect the diff, not by itself a defect. Cite the criterion number for any actual gap.',
   'Format: {"summary":"short assessment with evidence","findings":["one required change per string"]}. At most 8 findings.',
 ].join('\n');
 export const discussPrompt = [

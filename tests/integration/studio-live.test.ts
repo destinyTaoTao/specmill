@@ -99,7 +99,7 @@ it.skipIf(!real)('real Codex + Pi use parallel Git worktrees, a Node test and a 
       expect(issue.criteria.length).toBeGreaterThan(0);
       await step('confirm', { goal: '给定两个整数返回它们的和。sum.cjs 使用 CommonJS 直接 module.exports = (a, b) => a + b。',
         scope: '输入保证为 -100 到 100 的整数，不需要校验、类型转换和额外依赖。',
-        questions: [], criteria: ['正数、负数、0 都能相加', '用 node --test 运行内置自动化测试覆盖这些情形'] });
+        questions: [], criteria: ['用 node:test 验证正数和零相加的结果', '用 node:test 验证负数相加，包含第二个参数为负数'] });
       const panel = [{ worker: 'codex', role: '实现正确性' }, { worker: 'pi', role: '测试有效性' }];
       if (repair) {
         await step('develop', { tasks: [{ title: '示例版本', worker: 'manual', files: ['sum.cjs', 'sum.test.cjs'] }] });
@@ -137,6 +137,7 @@ it.skipIf(!real)('real Codex + Pi use parallel Git worktrees, a Node test and a 
       await checkFixture(issue.rounds.at(-1)!.directory!);
       await step('test', { runner: 'node', trusted: true });
       expect(issue.rounds.at(-1)!.tests[0].passed).toBe(true);
+      expect(issue.rounds.at(-1)!.evidence).toMatchObject([{ criterion: 1, via: 'case' }, { criterion: 2, via: 'case' }]);
       await step('review', { panel });
       const round = issue.rounds.at(-1)!;
       if (repair) expect(round.target).not.toBe(issue.rounds[0].target);
@@ -152,6 +153,7 @@ it.skipIf(!real)('real Codex + Pi use parallel Git worktrees, a Node test and a 
         [{ worker: e.run.executor, ms: e.run.durationMs, model: e.run.model }] : []) }));
       await step('accept', { target: round.target });
       expect(issue.stage).toBe('done');
+      expect(issue.documents['07-交付.md']).toContain('已关联 2/2');
       expect(await readFile(join(issue.folder, '05-评审.md'), 'utf8')).toContain('一致通过');
       expect(git('rev-parse', 'HEAD')).toBe(base);
       expect(git('status', '--porcelain')).toBe('');

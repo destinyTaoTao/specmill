@@ -26,8 +26,8 @@ export async function createExample(db: StudioStore, input: Record<string, unkno
     'total.cjs': 'module.exports = items => 0;\n',
     'total.test.cjs': [
       "const test = require('node:test');", "const assert = require('node:assert/strict');", "const total = require('./total.cjs');",
-      "test('空购物车', () => assert.equal(total([]), 0));",
-      "test('按分小计', () => assert.equal(total([{price: 1900, qty: 2}, {price: 100, qty: 1}]), 3900));", '',
+      "test('空购物车金额为 0', () => assert.equal(total([]), 0));",
+      "test('两件 19 元商品和一件 1 元商品共 3900 分', () => assert.equal(total([{price: 1900, qty: 2}, {price: 100, qty: 1}]), 3900));", '',
     ].join('\n'),
   };
   for (const [name, body] of Object.entries(seed)) await writeFile(join(repo, name), body, { flag: 'wx' });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
-import { decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
+import { coverage, decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
+import { linkEvidence } from './evidence.js';
 import { confirmRequirement, newRound } from './rounds.js';
 import { plans } from './files.js';
 import { event, StudioStore } from './store.js';
@@ -123,12 +124,32 @@ export function update(issue: Ticket, data: Input, fromCli = false) {
       event(issue, '失败 ' + pending.key + ' · ' + decisions[decision], reason);
       break;
     }
+    case 'linkEvidence': {
+      atStage(issue, 'review', 'accept');
+      const ids = linkEvidence(issue, issue.rounds.at(-1)!, data);
+      event(issue, '核对测试依据', '第 ' + data.run + ' 次测试 · 标准 ' + ids.join('、'));
+      break;
+    }
+    case 'supplement': {
+      atStage(issue, 'review', 'accept');
+      const round = issue.rounds.at(-1)!;
+      requireThat(round.target && round.target === data.target, 'WRONG_TARGET', '请核对补测的代码版本。');
+      if (round.review) {
+        (round.priorReviews ??= []).push({ review: round.review, tests: round.tests.length, version: issue.version });
+        delete round.review;
+      }
+      issue.stage = 'test';
+      event(issue, '返回测试', '保留原测试与评审记录，补测后需重新评审。');
+      break;
+    }
     case 'accept': {
       atStage(issue, 'accept');
       const round = issue.rounds.at(-1)!;
       requireThat(round.target && round.target === data.target && round.review?.target === round.target &&
         round.review.state === 'approved' && testsReady(issue),
       'NO_CONSENSUS', '请完成同一版本的测试和一致评审后再确认交付。');
+      requireThat(round.revision === issue.revision && issue.criteria.length && coverage(issue).every(row => row.proof),
+        'MISSING_EVIDENCE', '仍有验收标准没有测试依据。请核对已有结果或补充测试。');
       issue.stage = 'done';
       event(issue, '确认交付', round.target);
       round.deliveredAt = issue.updatedAt;

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { failures, outcome, testsReady } from '../../shared/studio-checks.js';
+import { coverage, failures, outcome, testsReady } from '../../shared/studio-checks.js';
+import { checkTestSelection, recordTest } from './evidence.js';
 import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, plans, readSources } from './files.js';
@@ -82,6 +83,7 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
     case 'test':
       atStage(issue, 'test');
       testConfig(data);
+      checkTestSelection(issue, data);
       break;
     case 'review': {
       atStage(issue, 'review');
@@ -222,7 +224,7 @@ class Work {
       const result = await testCode(round.directory!, round.target!, this.input, this.signal);
       await this.repo.checkTarget(round);
       this.save(issue => {
-        issue.rounds.at(-1)!.tests.push(result);
+        recordTest(issue, result, this.input);
         if (testsReady(issue)) issue.stage = 'review';
         event(issue, '测试' + outcome(result), result.command, result.source === 'manual' ? '手动录入' : '本机测试');
       }, true);
@@ -340,6 +342,12 @@ class Work {
     const diff = await this.repo.diff(this.initial, review.target);
     // Never upload arbitrary terminal output or a manually entered command.
     const data = { spec: spec(this.initial), target: review.target, diff, requiredFixes: round.reason,
+      criteriaEvidence: coverage(this.initial).map(({ criterion, proof }) => ({
+        criterion, via: proof?.via ?? 'unlinked', run: proof?.run,
+      })),
+      tests: round.tests.map(t => ({ source: t.source, passed: t.passed, target: t.target,
+        command: t.source === 'runner' ? t.command : undefined,
+        counts: t.report && { ...t.report, cases: undefined } })),
       failures: failures(this.initial).map(({ key, test, resolution }) => ({
         key, source: test.source, target: test.target, command: test.source === 'runner' ? test.command : undefined,
         disposition: resolution?.decision, retestedAtTarget: resolution?.retest ? resolution.target : undefined,

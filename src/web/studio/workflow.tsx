@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
+import { coverage } from '../../shared/studio-checks';
+import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { FailedChecks, FailureHistory, TestLog } from './test-results';
 import { CodeDiff } from './detail';
 import { Development } from './development';
@@ -103,8 +105,9 @@ function Clarify() {
 function TestStep({ back }: {back: () => void}) {
   const { ticket, act, busy, route, go } = useStudio();
   const round = ticket.rounds.at(-1)!;
-  const draft = useDraft(ticket.id + ':test:' + round.target, { runner: 'node', command: '', output: '', passed: '' });
-  const { runner, command, output, passed } = draft.value;
+  const draft = useDraft(ticket.id + ':test:' + round.target + ':' + round.tests.length,
+    { runner: 'node', command: '', output: '', passed: '', checks: [] as number[] });
+  const { runner, command, output, passed, checks } = draft.value;
   const [trusted, trust] = useState(false);
   const disabled = !!ticket.job || busy;
   const manual = runner === 'manual';
@@ -129,6 +132,8 @@ function TestStep({ back }: {back: () => void}) {
       <label className="field">测试结论<select disabled={disabled} value={passed} onChange={e => draft.edit({ passed: e.target.value })}>
         <option value="">选择结果</option><option value="pass">通过</option><option value="fail">未通过</option>
       </select></label>
+      {passed === 'pass' && <CheckPicker rows={coverage(ticket)} selected={checks} disabled={disabled}
+        set={checks => draft.edit({ checks })}/>}
     </> : <>
       <p className="hint">请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。</p>
       <label className="check trust"><input type="checkbox" checked={trusted} onChange={e => trust(e.target.checked)}/>我信任这份代码，允许在本机执行测试</label>
@@ -137,7 +142,10 @@ function TestStep({ back }: {back: () => void}) {
       <Btn disabled={disabled} kind="quiet" icon="back" onClick={back}>退回开发</Btn>
       <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !trusted)} kind="primary" icon={manual ? 'check' : 'play'}
         onClick={async () => {
-          if (await act('test', manual ? { runner, command, output, passed: passed === 'pass' } : { runner, trusted })) trust(false);
+          if (await act('test', manual ? { runner, command, output, passed: passed === 'pass', target: round.target,
+            checks: passed === 'pass' && checks.length ? checks : undefined } : { runner, trusted })) {
+            trust(false); draft.reset();
+          }
         }}>
         {manual ? '保存测试结果' : '运行测试'}</Btn>
     </div>
@@ -148,37 +156,38 @@ function Delivery({ back }: {back: () => void}) {
   const round = ticket.rounds.at(-1)!;
   const [apply, ask] = useState(false);
   const done = ticket.stage === 'done';
+  const missing = !done && coverage(ticket).filter(row => !row.proof).length;
   return <div className="vertical">
-    <div className="review-pass">
-      <span><Icon name="checked" size={26}/></span>
-      <div><h2>{ticket.applied ? '已应用到本机项目' : done ? '需求已交付' : '评审一致通过'}</h2>
+    <div className={'review-pass' + (missing ? ' incomplete' : '')}>
+      <span><Icon name={missing ? 'info' : 'checked'} size={26}/></span>
+      <div><h2>{ticket.applied ? '已应用到本机项目' : done ? '需求已交付' : missing ? '还有 ' + missing + ' 条标准缺少依据' : '评审一致通过'}</h2>
         <p>{ticket.applied ? '请在原项目查看未提交的改动。' : done ? '代码保留在独立目录。你可以下载补丁，或将改动应用到原项目。' :
-          '测试和评审都已完成。请核对验收标准，再确认是否交付。'}</p></div>
+          missing ? '评审已通过，补齐测试依据后才能交付。' : '请核对验收标准和测试结果，再确认交付。'}</p></div>
     </div>
     <div className="row spread">
       <div className="row"><Icon name="branch"/><code>{round.target!.slice(0, 9)}</code><span>· {round.files?.length} 个文件</span></div>
       <Btn kind="link" small end="next" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn>
     </div>
     <FailureHistory/>
+    <EvidenceList/>
     {!done ? <>
-      <section><h3>验收标准</h3><ul className="criteria-list">{ticket.criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul></section>
-      <TestLog result={round.tests.at(-1)!}/>
-      <ReviewResult review={round.review!}/>
-      <div className="action-end"><Btn kind="quiet" disabled={busy} icon="back" onClick={back}>退回开发</Btn>
-        <Btn kind="primary" disabled={busy} icon="check" onClick={() => act('accept', { target: round.target })}>确认交付</Btn>
+      <div className="action-end">
+        <div className="row"><Btn kind="quiet" disabled={busy || !!ticket.job} icon="back" onClick={back}>退回开发</Btn><Supplement/></div>
+        <Btn kind="primary" disabled={busy || !!ticket.job || !!missing} icon="check" onClick={() => act('accept', { target: round.target })}>确认交付</Btn>
       </div>
     </> : <>
       <CopyPath value={round.directory!}/>
       <div className="buttons"><CodeDiff compact/>
         {!ticket.applied && <Btn kind="primary" end="arrow" disabled={busy || !!ticket.job} onClick={() => ask(true)}>应用到项目</Btn>}
       </div>
-      <TestLog result={round.tests.at(-1)!}/>
-      <ReviewResult review={round.review!}/>
       <div className="row spread">
         <Btn kind="quiet" icon="board" onClick={() => go('board')}>返回需求看板</Btn>
         <Btn kind="soft" icon="plus" disabled={busy || !!ticket.job} onClick={() => modal('followUp')}>发起后续变更</Btn>
       </div>
     </>}
+    <details className="delivery-history"><summary>测试与评审详情</summary>
+      <div className="vertical">{round.tests.map((t, i) => <TestLog key={i} result={t}/>)}<ReviewResult review={round.review!}/></div>
+    </details>
     {apply && <Dialog title="应用改动到原项目" onClose={() => ask(false)}>
       <div className="vertical"><p>将 {round.files?.length} 个文件的改动写入以下目录，保留为未提交的修改。</p>
         <CopyPath value={project.repo}/><p>如果项目已有未提交的改动，或最新提交发生变化，操作会停止。</p>
@@ -201,7 +210,8 @@ export function Workflow({ back }: { back: () => void }) {
           <Btn kind="link" small disabled={busy} onClick={() => act('refresh', { target: ticket.rounds.at(-1)!.target })}>新建验证目录</Btn>。</p>}
     </Callout>}
     {stage === 'clarify' ? <Clarify key={ticket.events.filter(e => e.title === '提出需求草案，等待你确认').length}/> :
-      stage === 'develop' ? <Development/> : stage === 'test' ? <TestStep key={ticket.rounds.at(-1)?.directory} back={back}/> :
+      stage === 'develop' ? <Development/> : stage === 'test' ? <TestStep
+        key={ticket.rounds.at(-1)?.directory + ':' + ticket.rounds.at(-1)?.tests.length} back={back}/> :
         stage === 'review' ? <ReviewGroup back={back}/> : <Delivery back={back}/>}
   </div>;
 }
