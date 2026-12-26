@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { outcome, testsReady } from '../../shared/studio-checks.js';
+import { comparisonState } from '../../shared/studio-comparison.js';
 import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../shared/studio-inputs.js';
 import { reviewEvidence } from '../../shared/studio-handoff.js';
-import { checkTestSelection, recordTest } from './evidence.js';
+import { checkTestSelection, javaMarkers, recordTest } from './evidence.js';
+import { finishComparison, startComparison } from './comparison.js';
 import { canVerifyExisting, findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, paths, plans, readSources } from './files.js';
@@ -114,8 +116,14 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
       testConfig(data);
       checkTestSelection(issue, data);
       break;
+    case 'compare':
+      atStage(issue, 'review');
+      requireThat(testsReady(issue), 'NEED_TEST', '请先通过当前版本的测试。');
+      startComparison(issue, data);
+      break;
     case 'review': {
       atStage(issue, 'review');
+      requireThat(!comparisonState(issue).pending, 'NEED_COMPARISON', '请先核对新旧版本的测试结果。');
       requireThat(round?.target && testsReady(issue), 'NEED_TEST', '请先通过当前版本的测试并处理失败记录。');
       if (!round.review) round.review = openReview(round.target, data.panel);
       else requireThat(round.review.state === 'collecting' && !data.panel,
@@ -266,10 +274,27 @@ class Work {
       const checkout = fresh ? await this.freshCheckout(round) : round;
       const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal);
       await this.repo.checkTarget(checkout);
+      if (this.input.runner === 'maven' && !round.baseline && result.passed) {
+        const prefixes = javaMarkers(this.initial);
+        const names = result.report?.cases?.map(c => c.name).filter(name => prefixes.some(p => name.startsWith(p))) ?? [];
+        const existing = await this.repo.existingMethods(this.initial.base, [...new Set(names)], this.signal);
+        if (existing.length) result.preexisting = existing;
+      }
       this.save(issue => {
         recordTest(issue, result, this.input);
         if (testsReady(issue)) issue.stage = 'review';
         event(issue, '测试' + outcome(result), result.command, result.source === 'manual' ? '手动录入' : '本机测试');
+      }, true);
+    } else if (kind === 'compare') {
+      await this.repo.checkTarget(round);
+      const checkout = await this.repo.comparisonCheckout(this.initial.base, round.target!, this.signal);
+      const result = await testCode(checkout.directory, checkout.target, { runner: 'maven', trusted: true }, this.signal);
+      await this.repo.checkTarget(checkout);
+      await this.repo.checkTarget(round);
+      this.save(issue => {
+        const attempt = issue.rounds.at(-1)!.comparisons!.at(-1)!;
+        finishComparison(attempt, result);
+        event(issue, '已用旧版验证新测试', attempt.base + ' → ' + attempt.target, '本机测试');
       }, true);
     } else await this.review();
   }

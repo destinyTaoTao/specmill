@@ -2,6 +2,7 @@ import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticket
   type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
 import { caseLabel, countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
 import { referenceNotes } from '../../shared/studio-handoff.js';
+import { comparisonLabels, comparisonComplete } from '../../shared/studio-comparison.js';
 import { developmentBatch, inputsReady } from '../../shared/studio-inputs.js';
 import { javaMarkers, testMarkers } from './evidence.js';
 import { rulesIndex } from './specifications.js';
@@ -26,6 +27,24 @@ function development(round: Round, active: boolean) {
       task.summary, task.commit && '提交 ' + task.commit, task.error && '需处理 ' + task.error)),
     round.target && '集成版本 ' + round.target, round.directory && '集成目录 ' + round.directory);
 }
+function comparisons(round: Round, latestOnly: boolean) {
+  const attempts = round.comparisons ?? [];
+  return join(...attempts.map((attempt, i) => {
+    const latest = i === attempts.length - 1 && attempt.through === round.tests.length;
+    if (latestOnly && !latest) return '';
+    const limit = latestOnly ? 5 : 100;
+    const label = attempt.decision ? '已说明局限' : comparisonComplete(attempt) ? '已观察到差异' : '待核对';
+    return join('### 新旧版本对照 · ' + (latest ? label : '历史记录 · ' + label) + ' · ' + attempt.at,
+      '需求起点 ' + attempt.base, '当前提交 ' + attempt.target + (attempt.run ? ' · Maven 测试 ' + attempt.run : ''),
+      attempt.checkout && '旧版代码与本次测试 ' + attempt.checkout, attempt.totals && '旧版 ' + countLabel(attempt.totals),
+      ...attempt.cases.slice(0, limit).map(c => '    标准 ' + c.criterion + ' · ' + comparisonLabels[c.status] + ' · ' + caseLabel(c)),
+      attempt.cases.length > limit && '其余 ' + (attempt.cases.length - limit) + ' 项请在工作台查看。',
+      ...attempt.criteria.filter(id => !attempt.cases.some(c => c.criterion === id)).map(id => '标准 ' + id + ' 缺少可对照的用例'),
+      !!attempt.otherFailures && '旧版另有 ' + attempt.otherFailures + ' 个用例失败',
+      attempt.decision && '继续评审的原因 · ' + attempt.decision.at + '\n\n' + attempt.decision.reason);
+  }));
+}
+
 function tests(round: Round, latestOnly = false) {
   return join(heading(round), ...round.tests.map((test, i) => {
     if (latestOnly && i !== round.tests.length - 1) return '';
@@ -36,7 +55,7 @@ function tests(round: Round, latestOnly = false) {
       '测试版本 ' + test.target, test.command, test.report && countLabel(test.report),
       ...(test.report?.cases ?? []).filter(c => c.suite && c.status === 'failed').slice(0, 10).map(c => '    失败用例 ' + caseLabel(c)),
       output.split('\n').map(l => '    ' + l).join('\n'));
-  }), ...(round.resolutions ?? []).map(r => join('### 失败 ' + r.failure + ' · ' + decisions[r.decision],
+  }), comparisons(round, latestOnly), ...(round.resolutions ?? []).map(r => join('### 失败 ' + r.failure + ' · ' + decisions[r.decision],
     '确认版本 ' + r.target + ' · ' + r.at, !!r.retest && '补测 ' + round.number + '/' + r.retest, r.reason)));
 }
 function evidence(ticket: Ticket, round: Round) {

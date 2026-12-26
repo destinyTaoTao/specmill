@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
 import { coverage, decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
+import { comparisonState } from '../../shared/studio-comparison.js';
+import { resolveComparison } from './comparison.js';
 import { linkEvidence, priorChecks } from './evidence.js';
 import { confirmImpacts, publish } from './specifications.js';
 import { confirmRequirement, newRound } from './rounds.js';
@@ -128,6 +130,10 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
       event(issue, '失败 ' + pending.key + ' · ' + decisions[decision], reason);
       break;
     }
+    case 'resolveComparison':
+      atStage(issue, 'review');
+      event(issue, '保留对照疑点并继续评审', resolveComparison(issue, data));
+      break;
     case 'linkEvidence': {
       atStage(issue, 'review', 'accept');
       const ids = linkEvidence(issue, issue.rounds.at(-1)!, data);
@@ -150,7 +156,7 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
       atStage(issue, 'accept');
       const round = issue.rounds.at(-1)!;
       requireThat(round.target && round.target === data.target && round.review?.target === round.target &&
-        round.review.state === 'approved' && testsReady(issue),
+        round.review.state === 'approved' && testsReady(issue) && !comparisonState(issue).pending,
       'NO_CONSENSUS', '请完成同一版本的测试和一致评审后再确认交付。');
       requireThat(round.revision === issue.revision && issue.criteria.length && coverage(issue).every(row => row.proof),
         'MISSING_EVIDENCE', '仍有验收标准没有测试依据。请核对已有结果或补充测试。');

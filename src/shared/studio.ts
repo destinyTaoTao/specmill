@@ -1,4 +1,5 @@
 import { coverage, nextTestAction } from './studio-checks.js';
+import { comparisonState, type MavenComparison } from './studio-comparison.js';
 import { developmentBatch } from './studio-inputs.js';
 import type { ImpactRef, Publication, RuleImpact } from './studio-specs.js';
 
@@ -38,6 +39,8 @@ export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
 export type TestResult = {
   target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual';
   report?: TestReport; unverified?: boolean;
+  /** Numbered methods found in the starting commit need an explicit pairing. */
+  preexisting?: string[];
 };
 export type FailureResolution = {
   failure: string; decision: 'retest' | 'irrelevant' | 'risk'; reason: string; at: string; target: string; retest?: number;
@@ -61,6 +64,7 @@ export type Round = {
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
   evidence?: Evidence[];
+  comparisons?: MavenComparison[];
   publication?: Publication;
   // File states follow the patch files, then the inherited paths. Only
   // the patch files are part of this round's diff and task permissions.
@@ -74,7 +78,7 @@ export type AgentRun = { executor: Engine; durationMs: number; model?: string; u
 } };
 export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
 export type TicketLink = { id: string; number: number; title: string };
-export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'review' | 'discuss' | 'refresh' | 'apply';
+export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number; checks?: PriorCheck[] }; followUps?: TicketLink[];
   fromDelivery?: boolean;
@@ -101,6 +105,7 @@ export { ticketKey } from './studio-checks.js';
 export const jobNames: Record<JobKind, string> = {
   chooseStart: '正在准备开发起点',
   baseline: '正在准备现有代码',
+  compare: '正在用旧版验证新测试',
   refine: '正在梳理需求', plan: '正在拆分任务', develop: '正在开发', collect: '正在收集改动', integrate: '正在合并改动', test: '正在运行测试',
   review: '正在独立评审', discuss: '正在核对彼此意见', refresh: '正在新建验证目录', apply: '正在应用改动',
 };
@@ -127,7 +132,8 @@ export function nextStep(ticket: Ticket) {
       return ticket.suggestions?.length ? '核对开发分工' : round?.reason ? '处理返修' : '分配开发任务';
     case 'test': return { run: '运行测试', repair: '返修失败用例', confirm: '核对补测', resolve: '处理测试失败',
       regression: '补齐回归用例' }[nextTestAction(ticket)];
-    case 'review': return round?.review?.state === 'disputed' ? '解决评审分歧' :
+    case 'review': return comparisonState(ticket).pending ? '核对新旧版本' :
+      round?.review?.state === 'disputed' ? '解决评审分歧' :
       round?.review?.state === 'discussing' ? '核对评审意见' : round?.review ? '收集评审意见' : '发起并行评审';
     case 'accept': {
       const gaps = coverage(ticket).filter(item => !item.proof).length;
@@ -173,6 +179,7 @@ export function attentionFor(ticket: Ticket): Attention | undefined {
       return next === 'run' ? undefined : next === 'confirm' ? 'decision' : 'blocked';
     }
     case 'review': {
+      if (comparisonState(ticket).pending) return 'blocked';
       const panel = round?.review;
       if (!panel) return;
       if (panel.state === 'disputed') return 'blocked';

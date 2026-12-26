@@ -40,8 +40,9 @@ export function matchingCases(ticket: Ticket, test: TestResult, criterion: numbe
   if (ticket.rounds.at(-1)?.baseline) return cases.filter(c => unique && c.name === text);
   const tag = marker(ticket, criterion);
   const prefix = javaPrefix(ticket, criterion);
+  const existing = new Set(test.preexisting);
   return cases.filter(c => c.name === tag || c.name.startsWith(tag + ' ') ||
-    (isMaven(test) && c.suite && c.name.startsWith(prefix) && c.name.slice(prefix.length).trim().length > 0) ||
+    (isMaven(test) && c.suite && !existing.has(c.name) && c.name.startsWith(prefix) && c.name.slice(prefix.length).trim().length > 0) ||
     (unique && c.name === text));
 }
 
@@ -72,8 +73,8 @@ export function selectableCases(test: TestResult) {
   return cases.flatMap((item, index) => item.status === 'passed' && seen.get(caseLabel(item)) === 1
     ? [{ number: index + 1, label: caseLabel(item), item }] : []);
 }
-const caseId = (item: Pick<TestCase, 'suite' | 'name'>) => JSON.stringify([item.suite, item.name]);
-function uniqueCases(test: TestResult) {
+export const caseId = (item: Pick<TestCase, 'suite' | 'name'>) => JSON.stringify([item.suite, item.name]);
+export function uniqueCases(test: TestResult) {
   const seen = new Map<string, TestCase | null>();
   for (const item of test.report?.cases ?? []) {
     const key = caseId(item);

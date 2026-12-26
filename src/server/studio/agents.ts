@@ -94,6 +94,7 @@ export const planPrompt = [
 const regressionContext = 'The diff is the net change from the original base. A test restored exactly to its original form is absent from that diff. For each criterion, criteriaEvidence.regression.passed counts all required prior cases matched uniquely by suite and name and passing again on target. restored counts those previously missing or not passing on the parent round. Treat requiredFixes as history. Check for weakened assertions and concrete regressions, but do not infer a missing test from its absence in a net diff.';
 export const reviewPrompt = [
   regressionContext,
+  'If comparison is present, assertions counts linked tests passing now and failing an assertion against the original code. bothPassed cannot demonstrate a behavior change. Inconclusive, missing or acknowledged items still need scrutiny. Inspect the actual assertions.',
   'If existingFiles is provided, review those selected files as existing behavior at the given commit. No change or diff is required.',
   'Review the exact integrated diff independently in your assigned role. Check the goal, scope, criteria, tests and correctness. Report concrete actionable bugs only, with file/location, trigger, impact and fix. Do not claim you ran commands. Give [] if no blocking issues.',
   'Check the assertions against the behavior of each relevant criterion. A name match or a green run does not prove coverage. An unlinked criterion is a prompt to inspect the diff, not by itself a defect. Cite the criterion number for any actual gap.',
@@ -101,6 +102,7 @@ export const reviewPrompt = [
 ].join('\n');
 export const discussPrompt = [
   regressionContext,
+  'For comparison, assertions counts current passes with an assertion failure on the original code. Acknowledged limits do not establish a behavior change.',
   'If existingFiles is provided, assess the selected existing code and its tests instead of expecting a patch.',
   'All independent opinions about the same diff are now visible. Re-evaluate each finding against the diff, test evidence and discussion. Reach your own reasoned decision on the complete list of IDs that require fixing, including peers’ findings. Do not vote by majority. Include a concise reason for accepting or dismissing each point.',
   'If multiple IDs describe the same real defect, include all those IDs. Keep the original IDs. A prior round’s required fixes describe what to verify, not new findings. Do not carry over an issue that was fixed.',

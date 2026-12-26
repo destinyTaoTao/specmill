@@ -149,7 +149,7 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
         if (!result.replay) jobs().cancel(id, input.jobId);
         return db().view(id);
       }
-      if (!suffix && ['accept', 'opinion', 'vote', 'resolveFailure', 'linkEvidence', 'supplement'].includes(String(input.kind))) {
+      if (!suffix && ['accept', 'opinion', 'vote', 'resolveFailure', 'resolveComparison', 'linkEvidence', 'supplement'].includes(String(input.kind))) {
         // Perform filesystem work before entering the synchronous transaction.
         // The mutation below rechecks the version. An exact replay uses its receipt.
         const current = db().read(id);

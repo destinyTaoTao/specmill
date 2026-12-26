@@ -1039,6 +1039,174 @@ async function mavenProject(tracked = false) {
   return { run, act, initial };
 }
 
+const javaCode = 'billing/src/main/java/shop/Add.java';
+const javaTest = 'billing/src/test/java/shop/AddTest.java';
+const addCase = { suite: 'billing:shop.AddTest', name: 's001v1c1_addsTwoNumbers' };
+async function comparisonProject() {
+  const project = await repoTicket();
+  const { repo, run } = project;
+  for (const source of ['main', 'test']) await mkdir(join(repo, 'billing/src', source, 'java/shop'), { recursive: true });
+  for (const pom of ['pom.xml', 'billing/pom.xml']) await writeFile(join(repo, pom), '<project/>');
+  await writeFile(join(repo, '.gitignore'), 'target/\n');
+  await writeFile(join(repo, javaCode), 'original\n');
+  await writeFile(join(repo, javaTest), 'void s001v1c1_fromAnotherWorkbench() {}\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'Maven baseline');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  const task = await run('develop', { tasks: [{ ...plans[0], files: [javaCode, javaTest, 'README.md'], worker: 'manual' }] });
+  const directory = task.rounds[0].tasks[0].directory!;
+  await writeFile(join(directory, javaCode), 'fixed\n');
+  await writeFile(join(directory, javaTest), 'new test\n');
+  await writeFile(join(directory, 'README.md'), 'unrelated\n');
+  await run('collect', { index: 0 });
+  const integrated = (await run('integrate')).rounds[0];
+  const params = { base, target: integrated.target!, trusted: true, run: 1 };
+  return { ...project, params, integrated };
+}
+
+it('runs the exact Java tests against the original code in a separate checkout only on explicit request', async () => {
+  const { run, act, path, repo, params, integrated } = await comparisonProject();
+  const { base, target } = params;
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (directory, commit, data) => {
+    const current = commit === target;
+    expect(data.runner).toBe('maven');
+    if (!current) {
+      expect(directory).not.toBe(integrated.directory);
+      expect(git(directory, 'rev-parse', 'HEAD^')).toBe(base);
+      expect(git(directory, 'diff', '--name-only', base, commit)).toBe(javaTest);
+      expect(await readFile(join(directory, javaCode), 'utf8')).toBe('original\n');
+      expect(await readFile(join(directory, javaTest), 'utf8')).toBe('new test\n');
+    }
+    return { source: 'runner', target: commit, command: 'mvn test', at: 'now', output: 'private output', passed: current,
+      report: { passed: +current, failed: +!current, skipped: 0, expected: 0, todo: 0, cases: [
+        current ? { ...addCase, status: 'passed' } : { ...addCase, status: 'failed', failureKind: 'assertion' },
+      ] } };
+  });
+  try {
+    await run('test', { runner: 'maven', trusted: true });
+    expect(runner).toHaveBeenCalledTimes(1);
+    const compared = await run('compare', { ...params, files: ['README.md'], runner: 'node' });
+    expect(compared.stage).toBe('review');
+    expect(compared.rounds[0].tests).toHaveLength(1);
+    expect(compared.rounds[0].comparisons).toMatchObject([{ base, target, run: 1, otherFailures: 0,
+      cases: [{ ...addCase, criterion: 1, status: 'assertion' }] }]);
+    expect(compared.rounds[0].directory).toBe(integrated.directory);
+    expect(compared.documents['NEXT.md']).toContain('旧版断言失败');
+    expect(compared.documents['04-测试.md']).toContain(addCase.name);
+    expect(git(repo, 'rev-parse', 'HEAD')).toBe(base);
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(git(integrated.directory!, 'rev-parse', 'HEAD')).toBe(target);
+    for (const override of [{ base: target }, { target: base }, { run: 2 }]) await act('compare', { ...params, ...override }, 409);
+    await act('compare', { ...params, trusted: 'true' }, 400);
+    await call(path, { kind: 'compare', ...params, expectedVersion: compared.version }, 403, true);
+    expect(runner).toHaveBeenCalledTimes(2);
+  } finally { runner.mockRestore(); }
+}, 40000);
+
+it('does not silently link a numbered Java test that already existed at the requirement base', async () => {
+  const { run, act, params } = await comparisonProject();
+  const name = 's001v1c1_fromAnotherWorkbench';
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (_, target) => ({
+    source: 'runner', target, command: 'mvn test', at: 'now', output: '', passed: true,
+    report: { passed: 1, failed: 0, skipped: 0, expected: 0, todo: 0, cases: [{ ...addCase, name, status: 'passed' }] },
+  }));
+  try {
+    const tested = await run('test', { runner: 'maven', trusted: true });
+    expect(tested.rounds[0].evidence ?? []).toHaveLength(0);
+    expect(tested.rounds[0].tests[0].preexisting).toEqual([name]);
+    await act('compare', params, 409);
+    const linked = await act('linkEvidence', { ...params, checks: [1], caseNumbers: [1] });
+    expect(linked.rounds[0].evidence).toMatchObject([{ via: 'owner', names: [addCase.suite + '#' + name] }]);
+  } finally { runner.mockRestore(); }
+}, 40000);
+
+it('keeps an inconclusive comparison visible through restart and requires a new decision after a supplement', async () => {
+  const { run, act, params, path } = await comparisonProject();
+  const { target } = params;
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (_, commit) => ({
+    source: 'runner', target: commit, command: 'mvn test', at: 'now', output: 'private output', passed: true,
+    report: { passed: 1, failed: 0, skipped: 0, expected: 0, todo: 0, cases: [{ ...addCase, status: 'passed' }] },
+  }));
+  const maven = { runner: 'maven', trusted: true };
+  const reason = '独立保留旧行为，核对依据只在本机';
+  try {
+    await run('test', maven);
+    const checked = await run('compare', params);
+    expect(checked.rounds[0].comparisons?.[0].cases[0].status).toBe('same');
+    await server.close(); await boot();
+    expect((await call('')).issues[0]).toMatchObject({ next: '核对新旧版本', attention: 'blocked' });
+    await act('review', { panel }, 409);
+    await act('accept', { target }, 409);
+    await act('resolveComparison', { ...params, reason: ' ' }, 400);
+    await act('resolveComparison', { ...params, reason, target: 'wrong' }, 409);
+    const accepted = await act('resolveComparison', { ...params, reason });
+    expect(accepted.rounds[0].comparisons?.[0].decision?.reason).toBe(reason);
+    expect((await call('')).issues[0].next).toBe('发起并行评审');
+    await act('supplement', { target });
+    await run('test', maven);
+    await act('review', { panel }, 409);
+    await act('resolveComparison', { ...params, reason }, 409);
+    await act('compare', params, 409);
+    const retried = await run('compare', { ...params, run: 2 });
+    expect(retried.rounds[0].comparisons).toHaveLength(2);
+    await act('review', { panel }, 409);
+    await act('resolveComparison', { ...params, run: 2, reason });
+    const messages: string[] = [];
+    ask = async ({ purpose, prompt }) => {
+      messages.push(prompt);
+      return JSON.stringify(purpose === 'review' ? { summary: '核对测试', findings: [] } : { reasoning: '一致', fix: [] });
+    };
+    const reviewed = await run('review', { panel });
+    expect(reviewed.stage).toBe('accept');
+    expect(messages).toHaveLength(4);
+    expect(messages.every(message => message.includes('"bothPassed":1') && message.includes('"acknowledged":true'))).toBe(true);
+    expect(messages.join(' ')).not.toMatch(/private output|只在本机|s001v1c1_addsTwoNumbers/);
+    await act('compare', { ...params, run: 2 }, 409);
+    const delivered = await act('accept', { target });
+    expect(delivered.stage).toBe('done');
+    expect(delivered.documents['07-交付.md']).toContain(reason);
+    expect((await call(path)).rounds[0].tests).toHaveLength(2);
+  } finally { runner.mockRestore(); }
+}, 60000);
+
+it('invalidates an interrupted or dirty comparison without losing the green current run', async () => {
+  const { act, run, wait, params } = await comparisonProject();
+  let attempt = 0;
+  const dirs = new Set<string>();
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target, _input, signal) => {
+    const current = target === params.target;
+    if (!current) {
+      dirs.add(dir);
+      if (++attempt === 1) {
+        signal.throwIfAborted();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        signal.throwIfAborted();
+      }
+      if (attempt === 2) await writeFile(join(dir, javaTest), 'modified during comparison');
+    }
+    return { source: 'runner', target, command: 'mvn test', at: 'now', output: 'local only', passed: current,
+      report: { passed: +current, failed: +!current, skipped: 0, expected: 0, todo: 0, cases: [
+        current ? { ...addCase, status: 'passed' } : { ...addCase, status: 'failed', failureKind: 'assertion' },
+      ] } };
+  });
+  try {
+    await run('test', { runner: 'maven', trusted: true });
+    const running = await act('compare', params);
+    await act('compare', params, 409);
+    await vi.waitFor(() => expect(attempt).toBe(1), { timeout: 20000 });
+    await act('cancel', { jobId: running.job!.id });
+    expect((await wait()).error).toContain('已停止');
+    await act('review', { panel }, 409);
+    const dirty = await run('compare', params, true);
+    expect(dirty.errorCode).toBe('DIRTY');
+    await act('review', { panel }, 409);
+    const checked = await run('compare', params);
+    expect(checked.rounds[0].comparisons?.map(c => c.cases[0].status)).toEqual(['unknown', 'unknown', 'assertion']);
+    expect(checked.rounds[0].tests).toHaveLength(1);
+    expect(dirs.size).toBe(3);
+    expect((await call('')).issues[0].next).toBe('发起并行评审');
+  } finally { runner.mockRestore(); }
+}, 60000);
+
 it('uses the same Git target without stale Maven classes and preserves the previous directory', async () => {
   const { run, act, initial } = await mavenProject();
   const dir = initial.directory!;

@@ -1,12 +1,14 @@
 import { countLabel, coverage, decisions, failures, latestTests, missingCases, outcome, proofLabels } from './studio-checks.js';
 import { findings, sharedVotes, type DevelopmentTask, type Review, type TaskPlan, type Ticket, type TicketView } from './studio.js';
 import { taskInputs } from './studio-inputs.js';
+import { comparisonState, comparisonSummary } from './studio-comparison.js';
 import { regressionNotes } from './studio-specs.js';
 
 // Use the same bounded test context in CLI model prompts and copied reviews.
 // Keep terminal output, case names, manual commands and owner notes local.
 export function reviewEvidence(ticket: Ticket) {
   const round = ticket.rounds.at(-1)!;
+  const { current } = comparisonState(ticket);
   const parent = ticket.rounds.at(-2);
   const earlier = parent?.target && parent.target === round.parent && parent.revision === round.revision
     ? latestTests(parent) : undefined;
@@ -16,6 +18,7 @@ export function reviewEvidence(ticket: Ticket) {
     counts: t.report && { ...t.report, cases: undefined },
   }));
   return {
+    comparison: current && comparisonSummary(current),
     criteriaEvidence: coverage(ticket).map(({ criterion, proof, regression }) => {
       const evidence = { criterion, via: proof?.via, run: proof?.run };
       if (!proof?.regression || !regression) return { ...evidence, regression: undefined };
@@ -42,6 +45,11 @@ function verifyBrief(ticket: TicketView) {
     (round.baseline ? '\n核验已有功能，只读检查以下文件\n' + round.files!.join('\n') :
       '\n查看完整改动\n    git diff ' + ticket.base + ' ' + round.target),
     regressionNotes(ticket.impacts),
+    packet.comparison && join('新旧版本对照 · 起点 ' + packet.comparison.base +
+      (packet.comparison.acknowledged ? ' · 已说明局限，仍需核对' : ''),
+      ...packet.comparison.checks.map(c => '标准 ' + c.criterion + (c.missing ? ' · 缺少可对照的用例' :
+        ' · 旧版断言失败 ' + c.assertions + ' · 两版都通过 ' + c.bothPassed + ' · 无法核实 ' + c.inconclusive)),
+      !!packet.comparison.otherFailures && '旧版另有 ' + packet.comparison.otherFailures + ' 个用例失败'),
     '标准已关联 ' + checks.filter(c => c.run).length + '/' + checks.length + '\n' +
     checks.map(c => {
       if (!c.via) return c.criterion + '. 缺少依据';

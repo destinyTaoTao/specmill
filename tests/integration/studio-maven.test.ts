@@ -6,6 +6,8 @@ import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
+import { comparisonState } from '../../src/shared/studio-comparison.js';
+import { finishComparison, startComparison } from '../../src/server/studio/comparison.js';
 import { checkTestSelection, javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
 import { attentionFor, nextStep, type TestCase, type TestResult, type Ticket } from '../../src/shared/studio.js';
 
@@ -130,6 +132,36 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('only credits a unique old assertion in the matching module and never forwards local comparison details', () => {
+  const failed = { ...example, status: 'failed', failureKind: 'assertion' } as const;
+  const other = { ...failed, suite: 'another:example.StockTests' };
+  const scenarios: [TestCase[] | undefined, string, number | undefined][] = [
+    [[failed], 'assertion', 0], [[example], 'same', 0], [[{ ...example, status: 'skipped' }], 'skipped', 0],
+    [[{ ...failed, failureKind: 'error' }], 'error', 0], [[{ ...failed, failureKind: undefined }], 'failure', 0],
+    [[other], 'missing', 1], [[failed, failed], 'duplicate', 2], [[failed, other], 'assertion', 1],
+    [undefined, 'unknown', undefined],
+  ];
+  for (const [cases, expected, otherFailures] of scenarios) {
+    const issue = ticket(), round = issue.rounds[0];
+    issue.base = 'initial';
+    round.files = ['orders/src/main/java/example/Stock.java', 'orders/src/test/java/example/StockTests.java'];
+    recordTest(issue, result([example]), {});
+    startComparison(issue, { base: issue.base, target: 'commit', run: 1, trusted: true });
+    const check = round.comparisons![0];
+    expect(comparisonState(issue).pending).toBe(true);
+    const before = result(cases ?? [], !cases?.some(c => c.status === 'failed'));
+    if (!cases) { delete before.report; before.passed = false; }
+    finishComparison(check, { ...before, target: 'isolated' });
+    expect(check.cases[0].status).toBe(expected);
+    expect(check.otherFailures).toBe(otherFailures);
+    expect(comparisonState(issue).pending).toBe(expected !== 'assertion' || otherFailures !== 0);
+    expect(pendingFailures(issue)).toHaveLength(0);
+    const packet = reviewEvidence(issue);
+    expect(packet.comparison).toMatchObject({ run: 1, checks: [{ criterion: 1, assertions: +(expected === 'assertion'),
+      bothPassed: +(expected === 'same'), inconclusive: +!['assertion', 'same'].includes(expected) }] });
+    expect(JSON.stringify(packet)).not.toMatch(/StockTests|Overselling|never-share/);
+  }
+});
 it('asks the owner to pair existing tests even when an imported Java marker happens to match', () => {
   const issue = ticket(), round = issue.rounds[0];
   round.baseline = true;

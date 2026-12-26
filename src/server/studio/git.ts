@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { Round, Ticket } from '../../shared/studio.js';
+import { comparisonFiles } from '../../shared/studio-comparison.js';
 import { taskInputs } from '../../shared/studio-inputs.js';
 import { currentSpecs, deliveryFiles, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { pathKey } from '../workspace/git.js';
@@ -48,8 +49,9 @@ export async function git(cwd: string, args: string[], input?: string, signal?: 
     '-c', 'user.name=SpecMill', '-c', 'user.email=studio@specmill.invalid', '-c', 'commit.gpgSign=false'];
   return new Promise<string>((resolve, reject) => {
     const child = execFile('git', [...options, ...args], { cwd, env, windowsHide: true, timeout: 120000, signal,
-      maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
+      maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
+      if (args[0] === 'grep' && error.code === 1 && !stderr && !stdout) return resolve('');
       const messages: Record<string, string> = {
         clone: '复制 Git 仓库失败，请检查本地仓库、磁盘空间和目录权限。',
         worktree: '新建工作目录失败，请检查磁盘空间和路径长度。',
@@ -204,10 +206,47 @@ export class Repository {
     requireThat(pathKey(await realpath(actual)) === pathKey(join(this.repo, '.git')), 'INVALID_WORKTREE', '工作目录不属于当前需求。');
   }
   files(parent: string) { return catalog(this.repo, parent); }
-  async checkTarget(round: Round) {
+  async checkTarget(round: Pick<Round, 'directory' | 'target'>) {
     const dir = round.directory!;
     await this.verify(dir);
     await cleanAt(dir, round.target!);
+  }
+  async existingMethods(base: string, names: string[], signal: AbortSignal) {
+    // Workbench numbers are local. A different installation can already have
+    // used this prefix. Search the immutable starting tree, including on repair.
+    const methods = names.map(name => name.match(/^[\p{ID_Continue}$]+/u)?.[0] ?? '');
+    const patterns = [...new Set(methods.filter(Boolean))];
+    if (!patterns.length) return [];
+    const matches = await git(this.repo, ['grep', '--no-color', '--no-textconv', '-I', '-h', '-o', '-F', '-f', '-', oid(base), '--'],
+      patterns.join('\n') + '\n', signal);
+    const found = new Set(matches.split(/\r?\n/));
+    return names.filter((_, i) => found.has(methods[i]));
+  }
+  async comparisonCheckout(base: string, target: string, signal: AbortSignal) {
+    // Always start at the requirement's original commit, including after a repair.
+    // Take the test paths from Git, never from the request or a working tree.
+    const paths = comparisonFiles(await changedFiles(this.repo, base, target));
+    const before = await fileState(this.repo, base);
+    const after = await fileState(this.repo, target);
+    requireThat(paths.length && before('pom.xml').startsWith('100') && paths.every(path => {
+      const pom = path.slice(0, path.lastIndexOf('src/test/java/')) + 'pom.xml';
+      return before(pom).startsWith('100') && after(pom).startsWith('100') &&
+        [before(path), after(path)].every(entry => entry === 'absent' || entry.startsWith('100'));
+    }), 'NO_COMPARISON', '请检查旧版模块的 pom.xml 和标准 Java 测试目录。');
+    const directory = await this.worktree(base, 'compare', signal);
+    await cleanAt(directory, base);
+    for (const path of paths) checkedPath(directory, path);
+    await git(directory, ['restore', '--source=' + oid(target), '--staged', '--worktree',
+      '--pathspec-from-file=-', '--pathspec-file-nul'], paths.join('\0') + '\0', signal);
+    await git(directory, ['commit', '-qm', 'SpecMill test comparison'], undefined, signal);
+    const checkout = await head(directory);
+    const actual = await changedFiles(this.repo, base, checkout);
+    const copied = await fileState(this.repo, checkout);
+    requireThat(actual.length === paths.length && paths.every((path, i) => path === actual[i] && copied(path) === after(path)),
+      'OUT_OF_SCOPE', '对照副本与预期的 Java 测试改动不一致。');
+    await cleanAt(directory, checkout);
+    requireThat(!await this.hasMavenOutput(directory, signal), 'STALE_BUILD', '旧版含构建产物，无法进行干净的对照测试。');
+    return { directory, target: checkout };
   }
   async hasMavenOutput(dir: string, signal: AbortSignal) {
     // A fresh Surefire XML can still describe stale bytecode. A clean Git
