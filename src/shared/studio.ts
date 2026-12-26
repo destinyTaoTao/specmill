@@ -21,7 +21,13 @@ export type DevelopmentTask = TaskPlan & {
   status: 'waiting' | 'running' | 'manual' | 'done' | 'error';
   directory?: string; commit?: string; summary?: string; error?: string;
 };
-export type TestResult = { target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual' };
+export type CaseStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'expected';
+export type TestCase = { name: string; status: CaseStatus };
+export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
+export type TestResult = {
+  target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual';
+  report?: TestReport; unverified?: boolean;
+};
 export type FailureResolution = {
   failure: string; decision: 'retest' | 'irrelevant' | 'risk'; reason: string; at: string; target: string; retest?: number;
 };

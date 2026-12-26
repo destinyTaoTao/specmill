@@ -1,13 +1,13 @@
 import { useState } from 'react';
-import { decisions, pendingFailures } from '../../shared/studio-checks';
+import { countLabel, decisions, outcome, pendingFailures } from '../../shared/studio-checks';
 import type { TestResult } from '../../shared/studio';
 import { stamp } from './api';
 import { Btn, Callout, Dialog, useStudio } from './ui';
 
 export function TestLog({ result, open = false }: { result: TestResult; open?: boolean }) {
   return <details className="test-log" open={open}>
-    <summary><span className={result.passed ? 'green' : 'red'}>{result.passed ? '通过' : '失败'}</span>
-      {result.source === 'manual' ? '手动记录' : result.command} · {stamp(result.at)}</summary>
+    <summary><span className={result.passed ? 'green' : 'red'}>{outcome(result)}</span>
+      {result.source === 'manual' ? '手动记录' : result.command}{result.report && ' · ' + countLabel(result.report)} · {stamp(result.at)}</summary>
     {result.source === 'manual' && <p>{result.command}</p>}<pre>{result.output}</pre>
   </details>;
 }
@@ -39,6 +39,7 @@ function Resolution({ entry }: { entry: Failure }) {
     <div>
       <span className="muted">第 {entry.round} 轮 · {entry.test.target.slice(0, 9)}</span>
       <TestLog result={entry.test}/>
+      {!!entry.missing.length && <p className="red">未复测用例 · {entry.missing.slice(0, 3).join('、')}{entry.missing.length > 3 && ' 等 ' + entry.missing.length + ' 项'}</p>}
     </div>
     <Btn small disabled={locked} onClick={() => toggle(true)}>{retest ? '核对补测' : '处理失败'}</Btn>
     {show && <Dialog title="处理测试失败" onClose={() => toggle(false)}>

@@ -527,6 +527,29 @@ it('keeps a failed run open across manual passes and repairs, and binds its reso
   expect((await call(path)).documents['04-测试.md']).toEqual(decided.documents['04-测试.md']);
 }, 50000);
 
+it('refuses to call the same command a retest when the failing case has been skipped or removed', async () => {
+  const { act, run } = await repoTicket();
+  const attempt = async (body: string) => {
+    const active = await run('develop', { tasks: [{ ...plans[1], worker: 'manual' }] });
+    await writeFile(join(active.rounds.at(-1)!.tasks[0].directory!, 'sum.test.cjs'), body);
+    await run('collect', { index: 0 });
+    await run('integrate');
+    return run('test', { runner: 'node', trusted: true });
+  };
+  const first = await attempt(testCode);
+  expect(first.rounds[0].tests[0].report?.failed).toBe(1);
+  await act('return', { reason: '补充另一项检查' });
+  const second = await attempt(testCode.replace("('sum',", ".skip('sum',") +
+    "require('node:test')('unrelated', () => require('node:assert').ok(true));\n");
+  const round = second.rounds.at(-1)!;
+  expect(round.tests[0].passed).toBe(true);
+  expect(second.stage).toBe('test');
+  const disposition = { failure: '1/1', target: round.target, decision: 'retest', reason: '同一命令' };
+  expect(await act('resolveFailure', disposition, 409)).toMatchObject({ code: 'NO_RETEST' });
+  expect(second.documents['NEXT.md']).toContain('未复测用例');
+  expect(second.documents['NEXT.md']).toContain('sum');
+}, 40000);
+
 it('requires a real success even if Python classifies failures as expected', async () => {
   const file = join(root, 'test_example.py');
   const run = () => runTests(root, 'target', { runner: 'python', trusted: true }, new AbortController().signal);
@@ -539,8 +562,9 @@ it('requires a real success even if Python classifies failures as expected', asy
   const pending = await run();
   expect(pending.output).toContain('expected failures=1');
   expect(pending.passed).toBe(false);
+  expect(pending.report).toMatchObject({ passed: 0, expected: 1, skipped: 1 });
   await writeFile(file, cases + '    def test_valid(self): self.assertEqual(2+2, 4)\n');
-  expect((await run()).passed).toBe(true);
+  expect(await run()).toMatchObject({ passed: true, report: { passed: 1, expected: 1, skipped: 1 } });
 }, 15000);
 
 it('requires actual test output for npm and rejects zero or all-skipped Node results', async () => {

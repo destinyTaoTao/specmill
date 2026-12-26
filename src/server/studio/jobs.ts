@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { failures, testsReady } from '../../shared/studio-checks.js';
+import { failures, outcome, testsReady } from '../../shared/studio-checks.js';
 import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, plans, readSources } from './files.js';
@@ -224,7 +224,7 @@ class Work {
       this.save(issue => {
         issue.rounds.at(-1)!.tests.push(result);
         if (testsReady(issue)) issue.stage = 'review';
-        event(issue, result.passed ? '测试通过' : '测试失败', result.command, result.source === 'manual' ? '手动录入' : '本机测试');
+        event(issue, '测试' + outcome(result), result.command, result.source === 'manual' ? '手动录入' : '本机测试');
       }, true);
     } else await this.review();
   }

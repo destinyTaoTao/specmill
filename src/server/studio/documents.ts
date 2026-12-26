@@ -1,6 +1,6 @@
 import { findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNames,
   type DocumentMap, type Project, type Review, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
-import { decisions, pendingFailures } from '../../shared/studio-checks.js';
+import { countLabel, decisions, outcome, pendingFailures } from '../../shared/studio-checks.js';
 
 const bullets = (lines: string[]) => lines.map(line => '- ' + line).join('\n');
 const status = { running: '执行中', manual: '待接手', done: '已完成', waiting: '未开始', error: '中断' };
@@ -27,9 +27,10 @@ function tests(round: Round, latestOnly = false) {
     if (latestOnly && i !== round.tests.length - 1) return '';
     const output = latestOnly && test.output.length > 4800 ? '…完整输出见 04-测试.md\n' + test.output.slice(-4800) : test.output;
     return join(
-      '### ' + (test.passed ? '通过' : '失败') + ' · ' + round.number + '/' + (i + 1) + ' · ' +
+      '### ' + outcome(test) + ' · ' + round.number + '/' + (i + 1) + ' · ' +
         (test.source === 'runner' ? '本机运行' : '人工记录') + ' · ' + test.at,
-      '测试版本 ' + test.target, test.command, output.split('\n').map(l => '    ' + l).join('\n'));
+      '测试版本 ' + test.target, test.command, test.report && countLabel(test.report),
+      output.split('\n').map(l => '    ' + l).join('\n'));
   }), ...(round.resolutions ?? []).map(r => join('### 失败 ' + r.failure + ' · ' + decisions[r.decision],
     '确认版本 ' + r.target + ' · ' + r.at, !!r.retest && '补测 ' + round.number + '/' + r.retest, r.reason)));
 }
@@ -111,7 +112,8 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     tip, brief, clarified, '## 代码位置', project.repo || '尚未关联本机 Git 仓库',
     ticket.base && '原始基线 ' + ticket.base, !ticket.archived && plan, active && dev.at(-1),
     !!active?.tests.length && '## 最近测试\n\n' + tests(active, true),
-    unresolved.length > 0 && '## 未处理的失败\n\n' + bullets(unresolved.map(f => f.key + ' ' + f.test.command + ' · ' + f.test.target)),
+    unresolved.length > 0 && '## 未处理的失败\n\n' + bullets(unresolved.map(f => f.key + ' ' + f.test.command + ' · ' + f.test.target +
+      (f.missing.length ? ' · 未复测用例 ' + f.missing.slice(0, 5).join('、') : ''))),
     active?.review && '## 最近评审\n\n' + reports.at(-1),
     !!current && (!active || current.number > 1) && '以往轮次仅供查阅，见 03-开发.md 和 06-变更记录.md。',
     notes.length > 0 && '## 接手备注\n\n' + bullets(notes.map(e => e.actor + ' · ' + e.at + '　' + e.detail)),
