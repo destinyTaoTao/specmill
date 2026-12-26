@@ -120,6 +120,7 @@
 .trust { padding: 14px; background: var(--light); border-radius: 8px; }
 .test-log { border-radius: 9px; border: 1px solid var(--line); padding: 13px 16px; }
 .failed-checks { border-left: 3px solid var(--warn); padding-left: 14px; }
+.failed-checks.rechecked { border-color: var(--good); }
 .failed-checks > p { margin: 4px 0 12px; }
 .resolution { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .resolution > div { flex: 1 1 13rem; min-width: 0; }
@@ -216,6 +217,8 @@
   .overview section { border: 0; }
 }
 @media (max-width: 700px) {
+  .resolution > div { flex-basis: 100%; }
+  .maven-failures p + p { margin-top: 5px; }
   .detail { padding: 20px 16px 42px; }
   .detail-title { gap: 10px; flex-wrap: wrap; }
   .tabs { gap: 16px; margin-bottom: 22px; overflow-x: auto; }

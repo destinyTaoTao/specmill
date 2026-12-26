@@ -38,7 +38,7 @@ SpecMill 0.5 把一条需求从一句想法推进到可交付的代码。独立�
 
 1. 在合并后的根目录检测到 `pom.xml` 时，测试页会选中 **Java · Maven**。先看差异，再勾选信任并点 **运行测试**。工作台调用本机安装的 Maven 和 JDK 11 以上版本，执行 `mvn test`，可能下载依赖和执行插件。最长 10 分钟，可中途停止。请确保构建产物目录已由项目忽略。
 2. 用例失败时点 **返修失败用例**。检查自动填入的方法名，按需补充预期结果。确认退回后分配需要修改的文件。仅在你发起分工或开发时才会发送返修说明，原始日志留在本机。
-3. 重新合并、测试，点 **核对补测**。工作台会逐项比对原失败用例所属的模块、类和方法。确认解决后再评审。原用例改名、删除、跳过或重名时，请先核对缺口。
+3. 重新合并、测试，点 **核对补测**。工作台会逐项比对原失败用例所属的模块、类和方法。确认解决后再评审。原用例改名、删除、跳过或重名时，请先核对缺口。确认仅对核对过的代码版本和本次 Maven 结果有效。
 
 **让 JUnit 测试直接关联标准。** 例如在 S-001 第 1 版，用 `@Test void s001v1c2_rejectDuplicateName()` 验证第 2 条标准。方法名前缀见需求文档。若 XML 已使用显示名，也可用下文的方括号编号。普通方法名仍能参加测试和补测，可在 **核对已有测试** 中补充关联依据。
 
@@ -106,6 +106,8 @@ npm start -- --data-dir "$env:LOCALAPPDATA\SpecMill-Studio" --port 43147 --open
 开发验证使用 `npm run lint`、`npm test`、`npm run test:e2e` 和 `python -B -m unittest discover -s tests/python`。安装包验证使用 `npm run verify:package -- --browser --out-dir <新目录>`。Windows 构建使用 `npm run package:windows -- <已验证的tgz> <SHA-256> <新目录>`，需要本机已缓存生产依赖和原生模块。用 `npm run verify:windows -- <ZIP路径>` 解压校验并在隔离目录检查浏览器、CLI 和测试执行器。需先腾出本机 43147 端口。
 
 在配置好 Codex、Pi 和模型后，设置 `SPECMILL_REAL_REPAIR=1` 并运行 `npm test -- tests/integration/studio-live.test.ts`，可对临时算术项目执行真实的发现缺陷、返修、复测和复审。这条流程会核对两轮评审，验证算术结果，在临时仓库写回和提交，再检查后续变更的起点。
+
+要复验 Java 流程，请在隔离环境准备 [Spring Petclinic 的指定提交](https://github.com/spring-projects/spring-petclinic/tree/3be767b4d6ebde5e331302c546d31a3e6884737c)、JDK 21、Maven 和项目依赖。本例按无 Docker 环境的 4 个跳过用例核对。先执行 `npm run build`，将 `SPECMILL_PETCLINIC` 设为上述仓库的绝对路径，设置 `SPECMILL_REAL_PETCLINIC=1` 后执行 `npm run test:e2e -- tests/e2e/studio-maven-live.spec.ts`。脚本会复制指定提交，向两个模型发送所选公开文件与任务，运行 Maven，并在临时副本内模拟确认交付、写回和提交。模型调用可能计费，意见不一致或评审要求继续修改时不会自动放行。
 
 要验证真实 Web 流程，先运行 `npm run build`，然后仅在本次测试的终端设置 `SPECMILL_REAL_STUDIO_WEB=1`，运行 `npm run test:e2e -- tests/e2e/studio-live.spec.ts`。通过 `SPECMILL_TEST_PACKAGE_DIR` 可以指定已安装的 specmill 模块目录。操作和确认使用临时项目中的预设决定，两个检查都会调用模型并可能计费。常规测试默认跳过。设计边界见 [ADR-0007](docs/adr/0007-project-console-and-parallel-review.md)。
 

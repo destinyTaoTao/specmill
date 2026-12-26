@@ -235,7 +235,7 @@ export function ReturnDialog({ revise, close }: {revise: boolean; close: () => v
   const hint = !revise && ticket.stage === 'test' ? repairHint(ticket) : '';
   const [reason, set] = useState(hint);
   const title = revise ? '变更需求' : '退回开发';
-  return <Dialog title={title} onClose={close}>
+  return <Dialog title={title} onClose={close} wide={!!hint}>
     <form className="form vertical" onSubmit={async e => {
       e.preventDefault();
       if (await act(revise ? 'revise' : 'return', { reason })) { close(); go(route.view, ticket.id); }
@@ -243,7 +243,7 @@ export function ReturnDialog({ revise, close }: {revise: boolean; close: () => v
       <p>{revise ? '原有记录和工作目录都会保留。重新确认后，从最近一次合并的代码继续开发。' :
         '从当前代码开启下一轮开发。修好后需要重新测试和评审。'}</p>
       <label className="field">{revise ? '变更原因' : '需要修正什么'}
-        <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={hint ? 6 : 4}/></label>
+        <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={hint ? 8 : 4}/></label>
       {hint && <p className="hint">已带入失败用例名，可直接修改。分工或开发时会把这段说明发给所选 Agent，不会附上测试日志。</p>}
       <div className="buttons"><Btn onClick={close}>取消</Btn><Btn kind="primary" type="submit" disabled={busy || !reason.trim()}>{title}</Btn></div>
     </form>

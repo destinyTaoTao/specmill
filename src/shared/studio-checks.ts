@@ -10,6 +10,7 @@ export function countLabel(report: TestReport) {
     report.expected && report.expected + ' 预期失败', report.todo && report.todo + ' 待实现'].filter(Boolean).join(' · ');
 }
 const testKey = (test: TestResult) => test.source + ':' + test.command;
+export const isMaven = (test: TestResult) => test.source === 'runner' && test.command === 'mvn test';
 export function latestTests(round: Round) {
   const latest = new Map<string, number>();
   round.tests.forEach((test, index) => {
@@ -70,10 +71,13 @@ export function failures(ticket: Ticket) {
     const next = match && (r !== current || match > i + 1) ? current.tests[match - 1] : undefined;
     const missing = next?.passed ? notRetested(test, next) : [];
     const retest = next?.passed && !missing.length ? match : undefined;
-    // A supplement may supersede the green run with a skipped or removed
-    // test. Keep the historical decision, but do not apply it to that run.
+    // A Maven confirmation belongs to one run on one target. Even a green
+    // supplement cannot silently revive an older human decision.
     const prior = closed.get(key);
-    const resolution = prior?.decision === 'retest' && next && !retest ? undefined : prior;
+    const expired = prior?.decision === 'retest' && (isMaven(test)
+      ? !retest || prior.target !== current.target || prior.retest !== retest
+      : next && !retest);
+    const resolution = expired ? undefined : prior;
     return [{ key, test, round: r.number, resolution, retest, missing }];
   }));
 }
@@ -82,18 +86,35 @@ export function pendingFailures(ticket: Ticket) {
   return failures(ticket).filter(f => !f.resolution);
 }
 
+// A failure from an earlier round is a reason to test the new code first.
+// The board and the test page should point to the same action.
+export function nextTestAction(ticket: Ticket) {
+  const open = pendingFailures(ticket);
+  if (!open.length) return 'run';
+  if (open.every(f => isMaven(f.test))) {
+    const last = ticket.rounds.at(-1)?.tests.at(-1);
+    if (!last) return 'run';
+    if (open.every(f => f.retest)) return 'confirm';
+    if (last.report?.failed && open.some(f => f.test === last)) return 'repair';
+  }
+  return 'resolve';
+}
+
 export function repairHint(ticket: Ticket) {
-  const names = new Set<string>();
+  const names = new Map<string, TestCase>();
   for (const { test, retest } of pendingFailures(ticket)) {
-    if (retest || test.source !== 'runner' || test.command !== 'mvn test') continue;
+    if (retest || !isMaven(test)) continue;
     for (const item of test.report?.cases ?? []) {
-      if (item.status === 'failed' && item.suite) names.add(caseLabel(item));
+      if (item.status === 'failed' && item.suite) names.set(caseId(item), item);
     }
   }
   if (!names.size) return '';
-  const heading = '请修复 Maven 测试失败，保留原用例和断言，修好后用 mvn test 复测。';
+  const heading = '请修复以下用例，保留原断言，用 mvn test 复测。';
   const more = names.size > 5 ? '共 ' + names.size + ' 项，以下是前 5 项。' : '';
-  return [heading + more, ...[...names].slice(0, 5)].join('\n');
+  const examples = [...names.values()].slice(0, 5);
+  const shared = examples.length > 1 && examples.every(c => c.suite === examples[0].suite);
+  const rows = shared ? [examples[0].suite, ...examples.map(c => '- ' + c.name)] : examples.map(caseLabel);
+  return [heading + more, ...rows].join('\n');
 }
 
 export function testsReady(ticket: Ticket) {

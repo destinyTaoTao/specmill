@@ -7,7 +7,7 @@ import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
 import { coverage, pendingFailures, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
-import type { TestCase, TestResult, Ticket } from '../../src/shared/studio.js';
+import { attentionFor, nextStep, type TestCase, type TestResult, type Ticket } from '../../src/shared/studio.js';
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'specmill-maven-')); });
@@ -116,6 +116,22 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('shows the same Maven action on the board and the ticket across a repair', () => {
+  const issue = ticket();
+  issue.stage = 'test';
+  const check = (label: string, attention?: string) => {
+    expect([nextStep(issue), attentionFor(issue)]).toEqual([label, attention]);
+  };
+  check('运行测试');
+  recordTest(issue, result([{ ...example, status: 'failed' }], false), {});
+  check('返修失败用例', 'blocked');
+  issue.rounds.push({ ...issue.rounds[0], number: 2, target: 'fix', tests: [] });
+  check('运行测试');
+  recordTest(issue, { ...result([{ ...example, name: 'different' }]), target: 'fix' }, {});
+  check('处理测试失败', 'blocked');
+  recordTest(issue, { ...result([example]), target: 'fix' }, {});
+  check('核对补测', 'decision');
+});
 it('maps Java identifiers and display names only for this ticket and revision', () => {
   const issue = ticket();
   expect(javaMarkers(issue)).toEqual(['s007v2c1_', 's007v2c2_']);
@@ -150,4 +166,23 @@ it('prepares editable failed case names only, and rechecks the latest result aft
   expect(testsReady(issue)).toBe(false);
   expect(pendingFailures(issue)[0].missing).toEqual(['orders:example.StockTests#s007v2c1_rejectOverselling']);
   expect(repairHint(issue)).toContain('s007v2c1_rejectOverselling');
+  recordTest(issue, result([example]), {});
+  expect(pendingFailures(issue)[0]?.retest).toBe(4);
+  expect(testsReady(issue)).toBe(false);
+  round.resolutions.push({ ...round.resolutions[0], retest: 4 });
+  expect(testsReady(issue)).toBe(true);
+  issue.rounds.push({ ...round, number: 2, target: 'new', resolutions: [],
+    tests: [{ ...result([example]), target: 'new' }] });
+  expect(pendingFailures(issue)[0]?.retest).toBe(1);
+  expect(testsReady(issue)).toBe(false);
+});
+it('groups a shared Java class once and preserves distinct module names in repair notes', () => {
+  const issue = ticket();
+  const failed = { ...example, status: 'failed' as const };
+  const other = { ...failed, name: 's007v2c2_available' };
+  recordTest(issue, result([failed, other, failed], false), {});
+  expect(repairHint(issue).split('\n').slice(1)).toEqual([example.suite, '- ' + example.name, '- ' + other.name]);
+  recordTest(issue, result([{ ...failed, suite: 'billing:example.StockTests' }], false), {});
+  expect(repairHint(issue)).toContain('billing:example.StockTests#' + example.name);
+  expect(repairHint(issue)).toContain(example.suite + '#' + example.name);
 });

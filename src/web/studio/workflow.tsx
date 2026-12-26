@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, pendingFailures, repairHint } from '../../shared/studio-checks';
+import { coverage, nextTestAction } from '../../shared/studio-checks';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
@@ -114,16 +114,18 @@ function TestStep({ back }: {back: () => void}) {
   const [more, showMore] = useState(false);
   const disabled = !!ticket.job || busy;
   const manual = runner === 'manual';
-  const failures = pendingFailures(ticket);
-  const repair = !!repairHint(ticket);
+  const next = nextTestAction(ticket);
+  const repair = next === 'repair';
+  const rechecked = next === 'confirm';
   const preferRepair = repair && !trusted && !manual;
-  if (!more && failures.length && failures.every(f => f.retest && f.test.source === 'runner' && f.test.command === 'mvn test')) {
+  if (!more && (rechecked || repair)) {
     return <div className="vertical">
-      <h2>核对补测结果</h2>
+      <h2>{rechecked ? '核对补测结果' : 'Maven 测试未通过'}</h2>
       <FailedChecks/>
       <div className="row">
-        <Btn kind="quiet" disabled={disabled} onClick={back}>退回开发</Btn>
-        <Btn kind="link" disabled={disabled} onClick={() => showMore(true)}>继续测试</Btn>
+        <Btn kind={rechecked ? 'quiet' : 'primary'} disabled={disabled} icon="back" onClick={back}>
+          {rechecked ? '退回开发' : '返修失败用例'}</Btn>
+        <Btn kind="link" disabled={disabled} onClick={() => showMore(true)}>{rechecked ? '继续测试' : '重新测试'}</Btn>
       </div>
     </div>;
   }

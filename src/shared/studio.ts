@@ -1,4 +1,4 @@
-import { coverage, pendingFailures } from './studio-checks.js';
+import { coverage, nextTestAction } from './studio-checks.js';
 import { developmentBatch } from './studio-inputs.js';
 import type { ImpactRef, Publication, RuleImpact } from './studio-specs.js';
 
@@ -111,7 +111,7 @@ export function nextStep(ticket: Ticket) {
       if (round && developmentBatch(round.tasks).length) return '继续开发';
       if (round?.tasks.length && round.tasks.every(t => t.status === 'done')) return '合并改动';
       return ticket.suggestions?.length ? '核对开发分工' : round?.reason ? '处理返修' : '分配开发任务';
-    case 'test': return pendingFailures(ticket).length ? '处理测试失败' : '运行测试';
+    case 'test': return { run: '运行测试', repair: '返修失败用例', confirm: '核对补测', resolve: '处理测试失败' }[nextTestAction(ticket)];
     case 'review': return round?.review?.state === 'disputed' ? '解决评审分歧' :
       round?.review?.state === 'discussing' ? '核对评审意见' : round?.review ? '收集评审意见' : '发起并行评审';
     case 'accept': {
@@ -153,7 +153,10 @@ export function attentionFor(ticket: Ticket): Attention | undefined {
       if (round?.tasks.some(t => t.status === 'manual')) return 'takeover';
       if (round && developmentBatch(round.tasks).length) return 'decision';
       break;
-    case 'test': return pendingFailures(ticket).length ? 'blocked' : undefined;
+    case 'test': {
+      const next = nextTestAction(ticket);
+      return next === 'run' ? undefined : next === 'confirm' ? 'decision' : 'blocked';
+    }
     case 'review': {
       const panel = round?.review;
       if (!panel) return;
