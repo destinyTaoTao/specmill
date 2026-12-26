@@ -5,6 +5,13 @@ import { field, list, requireThat, type Input } from './validation.js';
 export function testMarkers(ticket: Ticket) {
   return ticket.criteria.map((_, i) => '[' + ticketKey(ticket.number) + '.V' + ticket.revision + '.C' + (i + 1) + ']');
 }
+// The default Surefire reporter normally writes method identifiers, even
+// when JUnit exposes a different @DisplayName in an IDE.
+const javaPrefix = (ticket: Ticket, criterion: number) =>
+  's' + ticketKey(ticket.number).slice(2) + 'v' + ticket.revision + 'c' + criterion + '_';
+export function javaMarkers(ticket: Ticket) {
+  return ticket.criteria.map((_, i) => javaPrefix(ticket, i + 1));
+}
 function selection(ticket: Ticket, data: Input) {
   const ids = list(data.checks, '验收标准', ticket.criteria.length, 1);
   requireThat(ids.every((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0 &&
@@ -20,7 +27,10 @@ export function checkTestSelection(issue: Ticket, data: Input) {
 function matching(ticket: Ticket, test: TestResult, criterion: number, marker: string) {
   const text = ticket.criteria[criterion - 1];
   const unique = ticket.criteria.filter(t => t === text).length === 1;
+  const prefix = javaPrefix(ticket, criterion);
   return (test.report?.cases ?? []).filter(c => c.name === marker || c.name.startsWith(marker + ' ') ||
+    (test.source === 'runner' && test.command === 'mvn test' && c.suite && c.name.startsWith(prefix) &&
+      c.name.slice(prefix.length).trim().length > 0) ||
     (unique && c.name === text));
 }
 export function recordTest(ticket: Ticket, test: TestResult, data: Input) {

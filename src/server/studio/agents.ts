@@ -2,7 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { type AgentRun, type AgentStatus, type Engine, type Ticket, workerNames } from '../../shared/studio.js';
 import { askAgent, isModel } from '../workflow/executor.js';
-import { testMarkers } from './evidence.js';
+import { javaMarkers, testMarkers } from './evidence.js';
 import { object, requireThat, StudioError } from './validation.js';
 
 export type Invocation = {
@@ -32,7 +32,7 @@ function localBinaries() {
 }
 export function spec(issue: Ticket) {
   const { title, brief, revision, goal, scope, questions, criteria } = issue;
-  return { title, brief, revision, goal, scope, questions, criteria, testMarkers: testMarkers(issue) };
+  return { title, brief, revision, goal, scope, questions, criteria, testMarkers: testMarkers(issue), javaMarkers: javaMarkers(issue) };
 }
 export class Agents {
   private local = localBinaries();
@@ -78,6 +78,7 @@ export const refinePrompt = [
 export const developPrompt = [
   'Implement just the assigned task, including the requested fixes, against the given file contents. Files named in inputs are the actual read-only results of completed peer tasks. Only edit files with writable=true. Use exact relative paths and preserve existing public APIs unless required.',
   'If assigned tests, prefix Node test titles or Python unittest method docstrings with the corresponding spec.testMarkers entry and one space. Use the exact marker only for an acceptance criterion the case directly checks. Use distinct titles and meaningful assertions. Never claim coverage through a title alone.',
+  'For Maven/JUnit, prefix each new test method identifier with the exact corresponding spec.javaMarkers entry followed by a meaningful method name. Do not rely on @DisplayName alone. Preserve existing tests, especially previously failing methods. Never weaken assertions, skip cases or alter the build to hide failures.',
   'For new or small files return complete contents. For a large file return a sequence of precise literal edits using {path,find,replace} where find is unique, not a regex. Never mix both forms for one path. Use valid JSON escapes, no ellipses. Keep the response under 30000 UTF-8 bytes.',
   'Format: {"summary":"what changed","edits":[{"path":"name.ext","content":"complete contents with newlines"}]}',
 ].join('\n');

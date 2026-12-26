@@ -40,7 +40,7 @@ function verifyBrief(ticket: TicketView) {
 }
 export function testHandoff(ticket: TicketView, runner: string) {
   const method = runner === 'node' ? 'node --test' : runner === 'python' ? 'python -B -m unittest discover -v' :
-    runner === 'npm' ? 'npm test' : '按标准手动验证';
+    runner === 'npm' ? 'npm test' : runner === 'maven' ? 'mvn test' : '按标准手动验证';
   return join('请接手测试，只在验证目录核对，不修改代码。运行项目前请确认负责人授权。', verifyBrief(ticket),
     '建议入口 ' + method, '按标准返回测试步骤、实际结果和缺口。需要修改时先交回负责人。');
 }

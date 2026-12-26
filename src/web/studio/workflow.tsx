@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage } from '../../shared/studio-checks';
+import { coverage, pendingFailures, repairHint } from '../../shared/studio-checks';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
@@ -108,11 +108,25 @@ function TestStep({ back }: {back: () => void}) {
   const { ticket, act, busy, route, go, copy } = useStudio();
   const round = ticket.rounds.at(-1)!;
   const draft = useDraft(ticket.id + ':test:' + round.target + ':' + round.tests.length,
-    { runner: 'node', command: '', output: '', passed: '', checks: [] as number[] });
+    { runner: round.suggestedRunner ?? 'node', command: '', output: '', passed: '', checks: [] as number[] });
   const { runner, command, output, passed, checks } = draft.value;
   const [trusted, trust] = useState(false);
+  const [more, showMore] = useState(false);
   const disabled = !!ticket.job || busy;
   const manual = runner === 'manual';
+  const failures = pendingFailures(ticket);
+  const repair = !!repairHint(ticket);
+  const preferRepair = repair && !trusted && !manual;
+  if (!more && failures.length && failures.every(f => f.retest && f.test.source === 'runner' && f.test.command === 'mvn test')) {
+    return <div className="vertical">
+      <h2>核对补测结果</h2>
+      <FailedChecks/>
+      <div className="row">
+        <Btn kind="quiet" disabled={disabled} onClick={back}>退回开发</Btn>
+        <Btn kind="link" disabled={disabled} onClick={() => showMore(true)}>继续测试</Btn>
+      </div>
+    </div>;
+  }
   return <div className="vertical">
     <div>
       <div className="row spread"><h2>验证合并后的代码</h2>
@@ -122,10 +136,12 @@ function TestStep({ back }: {back: () => void}) {
     </div>
     <FailedChecks/>
     <ImpactList items={ticket.impacts}/>
-    <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>
+    {runner === 'maven' ? <details><summary>查看测试目录</summary><CopyPath value={round.directory!}/></details> :
+      <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>}
     <label className="field">测试方式
       <select value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(false); }}>
         <option value="node">Node.js · node --test</option><option value="npm">项目脚本 · npm test</option>
+        <option value="maven">Java · Maven（mvn test）</option>
         <option value="python">Python · unittest discover</option><option value="manual">手动测试或使用其他命令</option>
       </select>
     </label>
@@ -139,12 +155,14 @@ function TestStep({ back }: {back: () => void}) {
       {passed === 'pass' && <CheckPicker rows={coverage(ticket)} selected={checks} disabled={disabled}
         set={checks => draft.edit({ checks })}/>}
     </> : <>
-      <p className="hint">请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。</p>
+      <p className="hint">{runner === 'maven' ?
+        '使用本机 Maven 和 JDK 11 以上版本。会执行项目代码和插件，可能下载依赖，最长 10 分钟。' :
+        '请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。'}</p>
       <label className="check trust"><input type="checkbox" checked={trusted} onChange={e => trust(e.target.checked)}/>我信任这份代码，允许在本机执行测试</label>
     </>}
     <div className="action-end">
-      <Btn disabled={disabled} kind="quiet" icon="back" onClick={back}>退回开发</Btn>
-      <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !trusted)} kind="primary" icon={manual ? 'check' : 'play'}
+      <Btn disabled={disabled} kind={preferRepair ? 'primary' : 'quiet'} icon="back" onClick={back}>{repair ? '返修失败用例' : '退回开发'}</Btn>
+      <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !trusted)} kind={preferRepair ? 'plain' : 'primary'} icon={manual ? 'check' : 'play'}
         onClick={async () => {
           if (await act('test', manual ? { runner, command, output, passed: passed === 'pass', target: round.target,
             checks: passed === 'pass' && checks.length ? checks : undefined } : { runner, trusted })) {

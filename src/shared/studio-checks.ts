@@ -70,12 +70,30 @@ export function failures(ticket: Ticket) {
     const next = match && (r !== current || match > i + 1) ? current.tests[match - 1] : undefined;
     const missing = next?.passed ? notRetested(test, next) : [];
     const retest = next?.passed && !missing.length ? match : undefined;
-    return [{ key, test, round: r.number, resolution: closed.get(key), retest, missing }];
+    // A supplement may supersede the green run with a skipped or removed
+    // test. Keep the historical decision, but do not apply it to that run.
+    const prior = closed.get(key);
+    const resolution = prior?.decision === 'retest' && next && !retest ? undefined : prior;
+    return [{ key, test, round: r.number, resolution, retest, missing }];
   }));
 }
 
 export function pendingFailures(ticket: Ticket) {
   return failures(ticket).filter(f => !f.resolution);
+}
+
+export function repairHint(ticket: Ticket) {
+  const names = new Set<string>();
+  for (const { test, retest } of pendingFailures(ticket)) {
+    if (retest || test.source !== 'runner' || test.command !== 'mvn test') continue;
+    for (const item of test.report?.cases ?? []) {
+      if (item.status === 'failed' && item.suite) names.add(caseLabel(item));
+    }
+  }
+  if (!names.size) return '';
+  const heading = '请修复 Maven 测试失败，保留原用例和断言，修好后用 mvn test 复测。';
+  const more = names.size > 5 ? '共 ' + names.size + ' 项，以下是前 5 项。' : '';
+  return [heading + more, ...[...names].slice(0, 5)].join('\n');
 }
 
 export function testsReady(ticket: Ticket) {

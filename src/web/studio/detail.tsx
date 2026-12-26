@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
-import { countLabel, coverage, outcome } from '../../shared/studio-checks';
+import { countLabel, coverage, outcome, repairHint } from '../../shared/studio-checks';
 import { download, stamp, type Diff } from './api';
 import { Icon, type IconName } from './icons';
 import { Btn, Callout, Circle, CopyPath, Dialog, Loading, Menu, Rank, useData, useStudio, useTicket, type Tab } from './ui';
@@ -232,7 +232,8 @@ function Changes() {
 }
 export function ReturnDialog({ revise, close }: {revise: boolean; close: () => void}) {
   const { act, busy, go, route, ticket } = useStudio();
-  const [reason, set] = useState('');
+  const hint = !revise && ticket.stage === 'test' ? repairHint(ticket) : '';
+  const [reason, set] = useState(hint);
   const title = revise ? '变更需求' : '退回开发';
   return <Dialog title={title} onClose={close}>
     <form className="form vertical" onSubmit={async e => {
@@ -242,7 +243,8 @@ export function ReturnDialog({ revise, close }: {revise: boolean; close: () => v
       <p>{revise ? '原有记录和工作目录都会保留。重新确认后，从最近一次合并的代码继续开发。' :
         '从当前代码开启下一轮开发。修好后需要重新测试和评审。'}</p>
       <label className="field">{revise ? '变更原因' : '需要修正什么'}
-        <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={4}/></label>
+        <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={hint ? 6 : 4}/></label>
+      {hint && <p className="hint">已带入失败用例名，可直接修改。分工或开发时会把这段说明发给所选 Agent，不会附上测试日志。</p>}
       <div className="buttons"><Btn onClick={close}>取消</Btn><Btn kind="primary" type="submit" disabled={busy || !reason.trim()}>{title}</Btn></div>
     </form>
   </Dialog>;

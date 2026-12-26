@@ -82,6 +82,40 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await expect(button('开始并行开发')).toBeEnabled();
 }
 
+test('a committed root POM suggests Maven without authorizing a run or resetting a manual selection', async ({ page }) => {
+  test.setTimeout(55000);
+  const { repo, git, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await writeFile(join(repo, 'pom.xml'), '<project/>');
+    git('add', 'pom.xml'); git('commit', '-qm', 'Maven marker');
+    await openPlan(page, origin, repo);
+    await button('开始并行开发').click();
+    await button('合并改动').click({ timeout: 25000 });
+    const selection = page.getByLabel('测试方式');
+    const trust = page.getByLabel(/我信任/);
+    await expect(selection).toHaveValue('maven', { timeout: 18000 });
+    await expect(button('运行测试')).toBeDisabled();
+    await expect(page.getByText(/10 分钟/)).toBeVisible();
+    await trust.check();
+    await expect(button('运行测试')).toBeEnabled();
+    await selection.selectOption('node');
+    await expect(trust).not.toBeChecked();
+    await selection.selectOption('manual');
+    await page.getByLabel('测试步骤或命令').fill('verify locally');
+    await page.reload();
+    await expect(selection).toHaveValue('manual');
+    await expect(page.getByLabel('测试步骤或命令')).toHaveValue('verify locally');
+    await selection.selectOption('maven');
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(trust).not.toBeChecked();
+    await expect(button('运行测试')).toBeDisabled();
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await screenshot('maven-mobile');
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('Enter creates a new output and closes the suggestions above peer files', async ({ page }) => {
   const { repo, origin, finish, screenshot } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

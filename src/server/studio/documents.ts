@@ -1,9 +1,9 @@
 import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNames,
   type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
-import { countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
+import { caseLabel, countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
 import { referenceNotes } from '../../shared/studio-handoff.js';
 import { developmentBatch, inputsReady } from '../../shared/studio-inputs.js';
-import { testMarkers } from './evidence.js';
+import { javaMarkers, testMarkers } from './evidence.js';
 import { rulesIndex } from './specifications.js';
 import { regressionNotes, specActions, type ProjectComparison, type RuleImpact, type SpecBook } from '../../shared/studio-specs.js';
 
@@ -34,6 +34,7 @@ function tests(round: Round, latestOnly = false) {
       '### ' + outcome(test) + ' · ' + round.number + '/' + (i + 1) + ' · ' +
         (test.source === 'runner' ? '本机运行' : '人工记录') + ' · ' + test.at,
       '测试版本 ' + test.target, test.command, test.report && countLabel(test.report),
+      ...(test.report?.cases ?? []).filter(c => c.suite && c.status === 'failed').slice(0, 10).map(c => '    失败用例 ' + caseLabel(c)),
       output.split('\n').map(l => '    ' + l).join('\n'));
   }), ...(round.resolutions ?? []).map(r => join('### 失败 ' + r.failure + ' · ' + decisions[r.decision],
     '确认版本 ' + r.target + ' · ' + r.at, !!r.retest && '补测 ' + round.number + '/' + r.retest, r.reason)));
@@ -90,7 +91,10 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
   const clarified = join('## 目标', ticket.goal || '待梳理', ticket.scope && '## 范围\n\n' + ticket.scope,
     ticket.questions.length > 0 && '## 问答', ...ticket.questions.map(q => '- ' + q.prompt + '\n  - ' + (q.answer || '待回答')),
     '## 验收标准', bullets(ticket.criteria) || '待补充',
-    ticket.stage !== 'clarify' && '用例标题可按上面顺序加前缀 ' + testMarkers(ticket).join('、') + '。只标注实际验证的标准。');
+    ticket.stage !== 'clarify' && '用例标题可按上面顺序加前缀 ' + testMarkers(ticket).join('、') + '。只标注实际验证的标准。',
+    ticket.stage !== 'clarify' && ticket.rounds.some(r => r.suggestedRunner === 'maven' ||
+      r.tasks.some(t => t.files.some(f => f.endsWith('.java')))) &&
+      'JUnit 测试方法名可按相同顺序加前缀 ' + javaMarkers(ticket).join('、') + '。请保留原失败方法名以便复测。');
   const dev = ticket.rounds.map(r => development(r, r === current && ticket.stage === 'develop' && !ticket.archived));
   const plan = ticket.suggestions?.length ? join('## 待确认的开发分工',
     ...ticket.suggestions.map((t, i, tasks) => join('### ' + (i + 1) + '. ' + t.title + ' · ' + workerNames[t.worker], t.instructions,

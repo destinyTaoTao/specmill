@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
-import { pendingFailures } from '../../src/shared/studio-checks.js';
+import { coverage, pendingFailures, repairHint, testsReady } from '../../src/shared/studio-checks.js';
+import { reviewEvidence } from '../../src/shared/studio-handoff.js';
+import { javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
 import type { TestCase, TestResult, Ticket } from '../../src/shared/studio.js';
 
 let root: string;
@@ -100,4 +102,52 @@ it('will not resolve a Java failure using the same method in another module or c
   expect(attempt({ ...ok, suite: 'sales:example.Item' }).retest).toBeUndefined();
   expect(attempt(ok, ok).retest).toBeUndefined();
   expect(attempt(ok, { ...ok, suite: 'sales:example.Item' }).retest).toBe(1);
+});
+
+function ticket() {
+  return { number: 7, revision: 2, criteria: ['拒绝超卖', '库存可用'], revisions: [
+    { revision: 2, criteria: ['拒绝超卖', '库存可用'] },
+  ], rounds: [{ number: 1, target: 'commit', revision: 2, tests: [], tasks: [], parent: 'base', reason: '' }] } as unknown as Ticket;
+}
+function result(list: TestCase[], passed = true): TestResult {
+  return { command: 'mvn test', source: 'runner', target: 'commit', output: 'never-share-this-log', at: 'today', passed, report: {
+    passed: list.filter(c => c.status === 'passed').length, skipped: list.filter(c => c.status === 'skipped').length,
+    failed: list.filter(c => c.status === 'failed').length, expected: 0, todo: 0, cases: list,
+  } };
+}
+const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('maps Java identifiers and display names only for this ticket and revision', () => {
+  const issue = ticket();
+  expect(javaMarkers(issue)).toEqual(['s007v2c1_', 's007v2c2_']);
+  recordTest(issue, result([example, { ...example, name: '[S-007.V2.C2] in stock' }]), {});
+  expect(coverage(issue).map(row => row.proof?.names)).toEqual([
+    ['orders:example.StockTests#s007v2c1_rejectOverselling'], ['orders:example.StockTests#[S-007.V2.C2] in stock'],
+  ]);
+  for (const cases of [
+    [example, { ...example, status: 'skipped' as const }], [example, example],
+    ['s007v1c1_reject', 's008v2c1_reject', 's007v2c11_reject', 's007v2c1_', 'reject'].map(name => ({ ...example, name })),
+    [{ name: example.name, status: 'passed' as const }],
+  ]) {
+    recordTest(issue, result(cases), {});
+    expect(coverage(issue).filter(row => row.proof)).toEqual([]);
+  }
+  recordTest(issue, result([{ ...example, name: 's007v2c2_available' }, { ...example, status: 'skipped' }]), {});
+  expect(() => linkEvidence(issue, issue.rounds[0], { run: issue.rounds[0].tests.length, target: 'commit', checks: [1], reason: 'ok' })).toThrow(/没有通过/);
+});
+it('prepares editable failed case names only, and rechecks the latest result after a supplement', () => {
+  const issue = ticket();
+  const round = issue.rounds[0];
+  recordTest(issue, result([{ ...example, status: 'failed' }, { ...example, name: 'privateSkipped', status: 'skipped' }], false), {});
+  expect(repairHint(issue)).toContain('orders:example.StockTests#s007v2c1_rejectOverselling');
+  expect(repairHint(issue)).not.toMatch(/privateSkipped|never-share-this-log/);
+  expect(JSON.stringify(reviewEvidence(issue))).not.toMatch(/StockTests|privateSkipped|never-share-this-log/);
+  recordTest(issue, result([example]), {});
+  expect(pendingFailures(issue)[0].retest).toBe(2);
+  expect(repairHint(issue)).toBe('');
+  round.resolutions = [{ failure: '1/1', decision: 'retest', reason: 'confirmed', retest: 2, target: 'commit', at: 'today' }];
+  expect(testsReady(issue)).toBe(true);
+  recordTest(issue, result([{ ...example, name: 'renamed' }]), {});
+  expect(testsReady(issue)).toBe(false);
+  expect(pendingFailures(issue)[0].missing).toEqual(['orders:example.StockTests#s007v2c1_rejectOverselling']);
+  expect(repairHint(issue)).toContain('s007v2c1_rejectOverselling');
 });

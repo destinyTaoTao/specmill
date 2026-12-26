@@ -127,6 +127,11 @@
 .resolution > div .test-log p { margin: 3px 0; }
 .test-log summary { color: var(--text); font-size: 13px; }
 .test-log summary span { font-weight: 600; padding-right: 8px; }
+.maven-failures { margin: 5px 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.maven-failures p { font-family: Consolas, monospace; font-size: 12px; }
+.maven-rows { margin: 8px 0; }
+.maven-rows > div { max-height: 240px; overflow: auto; }
+.maven-rows p { font-size: 12px; overflow-wrap: anywhere; }
 .test-log pre { background: #202530; color: #e7eef7; padding: 14px; border-radius: 7px; max-height: 355px; font-size: 12px; }
 .panel-edit { display: flex; flex-direction: column; gap: 12px; }
 .member { display: grid; align-items: center; grid-template-columns: auto minmax(0,1fr) auto; gap: 10px; }
