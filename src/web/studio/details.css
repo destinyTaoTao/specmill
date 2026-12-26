@@ -156,6 +156,15 @@
 .review-pass.incomplete { background: #fff8eb; }
 .review-pass.incomplete :is(h2,p,span), .needs-proof { color: var(--warn); }
 .evidence-list { font-size: 13px; overflow-wrap: anywhere; }
+.evidence-list > .row, .comparison > .row { flex-wrap: wrap; }
+.comparison { background: var(--light); padding: 11px 15px; border-radius: 9px; font-size: 13px; }
+.comparison.attention { background: #fff8eb; }
+.comparison.attention .row strong { color: var(--warn); }
+.comparison > p { margin-top: 5px; color: var(--text); }
+.comparison > .row:not(:first-child) { margin-top: 14px; }
+.comparison-details { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.comparison-details > :not(summary), .comparison > .comparison-details { margin-top: 8px; }
+.comparison-details > div p { margin-top: 3px; }
 .pair-case, .regression-gap { min-width: 0; overflow-wrap: anywhere; }
 .pair-case select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .regression-gap { padding-left: 12px; border-left: 3px solid var(--warn); }

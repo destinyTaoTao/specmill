@@ -26,7 +26,7 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
   const [run, choose] = useState(runs[0]);
   const [checks, select] = useState<number[]>([]);
   const [reason, edit] = useState('');
-  const [pair, pairing] = useState(!!round.baseline);
+  const [pair, pairing] = useState(!!round.baseline || !!round.tests[runs[0] - 1]?.preexisting?.length);
   const [picked, pick] = useState<Record<number, number>>({});
   const [query, search] = useState('');
   const cases = selectableCases(round.tests[run - 1]);
@@ -88,20 +88,26 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
 export function EvidenceList() {
   const { ticket, busy } = useStudio();
   const [linking, show] = useState(false);
+  const [expanded, expand] = useState(false);
   const rows = coverage(ticket);
   const retained = rows.filter(r => r.regression);
+  const total = retained.length;
+  const passed = retained.filter(r => r.proof).length;
+  const fold = total >= 3 && total < rows.length && passed === total;
+  const label = <span>本轮回归 {passed}/{total}</span>;
   const gaps = rows.filter(r => !r.proof);
   const round = ticket.rounds.at(-1)!;
   const editable = ticket.stage !== 'done' && (!round.review || round.review.state === 'approved');
   return <section className="evidence-list">
     <div className="row spread"><h3>验收标准</h3>
       <div className="row">
-        {!!retained.length && <span>本轮回归 {retained.filter(r => r.proof).length}/{retained.length}</span>}
+        {fold ? <Btn small kind="link" aria-expanded={expanded} end={expanded ? 'down' : 'next'}
+          onClick={() => expand(!expanded)}>{label}</Btn> : total > 0 && label}
         <span className={gaps.length ? 'needs-proof' : 'green'}>已关联 {rows.length - gaps.length}/{rows.length}</span>
       </div>
     </div>
     {rows.map(({ criterion, text, proof }) => proof ?
-      <details key={criterion}>
+      <details key={criterion} hidden={fold && proof.regression && !expanded}>
         <summary><span>{text}</span><span className="source">{proof.regression ? '回归通过' : proofLabels[proof.via]} <Icon name="next" size={13}/></span></summary>
         <div className="proof">
           <b>第 {proof.run} 次测试 · {round.tests[proof.run - 1].command}</b>
@@ -114,7 +120,8 @@ export function EvidenceList() {
         <span className="needs-proof">{ticket.stage === 'done' ? '无关联记录' : '缺测试依据'}</span>
       </div>)}
     {!!gaps.length && editable && <div className="row spread gap-action">
-      <p className="hint">已有结果可以证明时，核对后关联。其他情况请补测。</p>
+      <p className="hint">{currentPasses(round).some(n => round.tests[n - 1].preexisting?.length) ?
+        '起点已有同编号用例，请核对它对应的标准。' : '已有结果可以证明时，核对后关联。其他情况请补测。'}</p>
       <Btn small kind="soft" disabled={busy || !!ticket.job} onClick={() => show(true)}>核对已有测试</Btn>
     </div>}
     {linking && <LinkDialog key={ticket.version} close={() => show(false)} gaps={gaps}/>}

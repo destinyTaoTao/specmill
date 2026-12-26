@@ -4,6 +4,8 @@ import { findings, needsResponse, sharedVotes, workerNames, type Review, type Re
 import { Avatar, Btn, Callout, Loading, WorkerSelect, useStudio } from './ui';
 import { FailureHistory, TestLog } from './test-results';
 import { EvidenceList, Supplement } from './evidence';
+import { comparisonState } from '../../shared/studio-comparison';
+import { Comparison } from './comparison';
 import { useDraft } from './drafts';
 import { ImpactList } from './specifications';
 
@@ -106,6 +108,7 @@ export function ReviewGroup({ back }: {back: () => void}) {
   const { ticket, busy, act } = useStudio();
   const round = ticket.rounds.at(-1)!;
   const review = round.review;
+  const { pending: needsComparison } = comparisonState(ticket);
   const draft = useDraft(ticket.id + ':guidance:' + round.target + ':' + round.tests.length, { guidance: '' });
   const { guidance } = draft.value;
   const voting = review?.state === 'discussing';
@@ -117,7 +120,9 @@ export function ReviewGroup({ back }: {back: () => void}) {
     <FailureHistory/>
     <ImpactList items={ticket.impacts}/>
     <TestLog result={round.tests.at(-1)!}/>
-    {!review ? <><EvidenceList/><Panel/></> : <>
+    {!review && <EvidenceList/>}
+    <Comparison key={ticket.version} back={back}/>
+    {!review ? <div hidden={needsComparison}><Panel/></div> : <>
       {review.state === 'disputed' && <Callout tone="warn"><b>评审存在分歧</b><p>需要修复的问题还没有达成一致。可以补充依据再讨论，也可以退回开发。</p></Callout>}
       {ticket.job && <Loading text={collecting ? '独立评审中，等待所有人提交意见' : '已向每位评审人共享完整意见'}/>}
       <ReviewResult review={review}/>
@@ -142,6 +147,9 @@ export function ReviewGroup({ back }: {back: () => void}) {
         </>}
       </>}
     </>}
-    <div className="row"><Btn kind="quiet" icon="back" disabled={busy || !!ticket.job} onClick={back}>退回开发</Btn><Supplement/></div>
+    <div className="row">
+      {!needsComparison && <Btn kind="quiet" icon="back" disabled={busy || !!ticket.job} onClick={back}>退回开发</Btn>}
+      <Supplement/>
+    </div>
   </div>;
 }

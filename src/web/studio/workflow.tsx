@@ -6,6 +6,7 @@ import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
 import { FailedChecks, FailureHistory, TestLog } from './test-results';
+import { Comparison } from './comparison';
 import { CodeDiff } from './detail';
 import { Development } from './development';
 import { ReviewGroup, ReviewResult } from './review';
@@ -228,6 +229,7 @@ function Delivery({ back }: {back: () => void}) {
     </div>
     <FailureHistory/>
     <EvidenceList/>
+    <Comparison/>
     <SpecApproval disabled={!!missing}>
       <div className="row"><Btn kind="quiet" disabled={busy || !!ticket.job} icon="back" onClick={back}>退回开发</Btn><Supplement/></div>
     </SpecApproval>

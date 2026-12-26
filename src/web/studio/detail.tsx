@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { canVerifyExisting, nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
 import { countLabel, coverage, outcome, repairHint } from '../../shared/studio-checks';
+import { comparisonHint } from './comparison';
 import { download, stamp, type Diff } from './api';
 import { Icon, type IconName } from './icons';
 import { Btn, Callout, Circle, CopyPath, Dialog, Loading, Menu, Rank, useData, useStudio, useTicket, type Tab } from './ui';
@@ -237,7 +238,7 @@ function Changes() {
 }
 export function ReturnDialog({ revise, close }: {revise: boolean; close: () => void}) {
   const { act, busy, go, route, ticket } = useStudio();
-  const hint = !revise && ticket.stage === 'test' ? repairHint(ticket) : '';
+  const hint = revise ? '' : ticket.stage === 'test' ? repairHint(ticket) : ticket.stage === 'review' ? comparisonHint(ticket) : '';
   const [reason, set] = useState(hint);
   const title = revise ? '变更需求' : '退回开发';
   return <Dialog title={title} onClose={close} wide={!!hint}>

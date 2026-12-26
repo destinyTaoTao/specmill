@@ -286,6 +286,95 @@ test('a committed root POM suggests Maven without authorizing a run or resetting
   } finally { await finish(); }
 });
 
+test('shows only the new criteria and asks before comparing old Java code or acknowledging both passes', async ({ page }) => {
+  const { repo, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await openPlan(page, origin, repo);
+    const endpoint = origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
+    // Exercise the UI without requiring Maven in the default browser suite.
+    const issue: TicketView = await (await page.request.get(endpoint)).json();
+    const round = issue.rounds[0];
+    const target = 'b'.repeat(40), base = 'a'.repeat(40), at = new Date().toISOString();
+    const suite = 'billing:example.orders.OrderTotalsTests', name = 's001v1c4_addsLargeNumbersWithoutOverflow';
+    issue.stage = 'review'; issue.base = base;
+    issue.criteria = ['只收整数', '不改变订单顺序', '保留零元订单', '大额订单相加不会溢出'];
+    issue.revisions[0].criteria = issue.criteria;
+    const cases = issue.criteria.map((_, i) => ({ suite, name: i === 3 ? name : 'previous' + i, status: 'passed' as const }));
+    issue.previous = { id: 'previous', number: 9, revision: 1, target: base, title: '订单计价',
+      checks: issue.criteria.slice(0, 3).map((text, i) => ({ text, regression: { command: 'mvn test', cases: [cases[i]] } })) };
+    round.parent = base; round.target = target; round.directory = repo;
+    round.files = ['billing/src/main/java/example/orders/OrderTotals.java', 'billing/src/test/java/example/orders/OrderTotalsTests.java'];
+    round.tests = [{ target, command: 'mvn test', source: 'runner', passed: true, output: 'current', at,
+      report: { passed: 4, failed: 0, expected: 0, skipped: 0, todo: 0, cases } }];
+    round.evidence = cases.map((c, i) => ({ criterion: i + 1, names: [suite + '#' + c.name], run: 1, via: 'case', at,
+      regression: i < 3 ? true : undefined }));
+    const actions: string[] = [];
+    await page.route(endpoint, async route => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON();
+        expect(body).toMatchObject({ target, base, run: 1, expectedVersion: issue.version });
+        actions.push(body.kind);
+        issue.version++;
+        if (body.kind === 'compare') {
+          expect(body.trusted).toBe(true);
+          round.comparisons = [{ target, base, run: 1, at, through: 1, criteria: [4],
+            cases: [{ suite, name, criterion: 4, status: 'same' }], otherFailures: 0,
+            totals: { passed: 4, failed: 0, skipped: 0, todo: 0, expected: 0 }, output: 'local output' }];
+        } else {
+          expect(body.kind).toBe('resolveComparison');
+          round.comparisons![0].decision = { at, reason: body.reason };
+        }
+      }
+      await route.fulfill({ json: issue });
+    });
+    await page.reload();
+    await expect(button('用旧版验证')).toBeVisible();
+    const toggle = button('本轮回归 3/3');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('.evidence-list').getByText('只收整数')).toBeHidden();
+    await toggle.click();
+    await expect(page.locator('.evidence-list').getByText('只收整数')).toBeVisible();
+    await toggle.click();
+    await page.getByLabel('评审分工 2').fill('大额订单异常场景');
+    await screenshot('compare-ready');
+    await button('用旧版验证').click();
+    await expect(page.getByRole('dialog')).toContainText(base.slice(0, 9));
+    await page.keyboard.press('Escape');
+    expect(actions).toEqual([]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await button('用旧版验证').click();
+    await screenshot('compare-consent');
+    await button('确认运行旧版').click();
+    await expect(page.getByText(/两版都通过/).first()).toBeVisible();
+    await expect(button('发起并行评审')).toHaveCount(0);
+    await expect(page.getByText('local output')).toBeHidden();
+    await screenshot('compare-same-mobile');
+    await button('退回开发').click();
+    await expect(page.getByLabel('需要修正什么')).toHaveValue(new RegExp(name));
+    await expect(page.getByLabel('需要修正什么')).not.toHaveValue(/local output/);
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.getByText('查看对照详情', { exact: true }).click();
+    const comparison = page.getByRole('region', { name: '新旧版本对照' });
+    await expect(comparison.getByText(suite + '#' + name, { exact: true })).toBeVisible();
+    await expect(comparison).toContainText('两版都通过');
+    await expect(comparison.getByText('local output')).toBeHidden();
+    await comparison.getByText('查看旧版日志').click();
+    await expect(comparison.getByText('local output')).toBeVisible();
+    await screenshot('compare-detail-small');
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 320);
+    await button('说明原因并继续').click();
+    await expect(button('继续评审')).toBeDisabled();
+    await page.getByLabel('继续评审的原因').fill('仅确认原行为，另行核对金额上限。');
+    await button('继续评审').click();
+    await expect(button('发起并行评审')).toBeEnabled();
+    await expect(page.getByLabel('评审分工 2')).toHaveValue('大额订单异常场景');
+    await expect(page.getByText('仅确认原行为，另行核对金额上限。')).toBeVisible();
+    expect(actions).toEqual(['compare', 'resolveComparison']);
+  } finally { await finish(); }
+});
+
 test('Enter creates a new output and closes the suggestions above peer files', async ({ page }) => {
   const { repo, origin, finish, screenshot } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
