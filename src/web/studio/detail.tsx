@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
+import { canVerifyExisting, nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
 import { countLabel, coverage, outcome, repairHint } from '../../shared/studio-checks';
 import { download, stamp, type Diff } from './api';
 import { Icon, type IconName } from './icons';
@@ -245,7 +245,8 @@ export function ReturnDialog({ revise, close }: {revise: boolean; close: () => v
       e.preventDefault();
       if (await act(revise ? 'revise' : 'return', { reason })) { close(); go(route.view, ticket.id); }
     }}>
-      <p>{revise ? '原有记录和工作目录都会保留。重新确认后，从最近一次合并的代码继续开发。' :
+      <p>{revise && canVerifyExisting(ticket) ? '原需求版本会保留。重新确认后仍可核验已有功能或安排开发。' :
+        revise ? '原有记录和工作目录都会保留。重新确认后，从最近一次合并的代码继续开发。' :
         '从当前代码开启下一轮开发。修好后需要重新测试和评审。'}</p>
       <label className="field">{revise ? '变更原因' : '需要修正什么'}
         <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={hint ? 8 : 4}/></label>

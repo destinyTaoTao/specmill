@@ -172,6 +172,31 @@ it('verifies an existing feature on the selected commit without manufacturing a 
   expect((await call(follow.path)).documents['NEXT.md']).toContain('本轮需重跑');
 }, 45000);
 
+it('can verify revised criteria until development or verification actually starts', async () => {
+  const { act, run, base, repo } = await repoTicket();
+  const files = ['sum.cjs'];
+  await act('savePlan', { tasks: plans });
+  await act('revise', { reason: '先核验仓库现状' });
+  await act('confirm', { goal: '记录初始行为', scope: '', questions: [], criteria: ['起始值为 0'] });
+  const ready = await run('baseline', { base, files });
+  expect(ready.rounds).toHaveLength(2);
+  expect(ready.rounds[0].target).toBeUndefined();
+  expect(ready.rounds[1]).toMatchObject({ revision: 2, target: base, baseline: true, tasks: [], tests: [] });
+  expect(ready.revisions.map(r => r.criteria)).toEqual([['1 + 2 = 3'], ['起始值为 0']]);
+  await act('return', { reason: '补测试' });
+  expect(await act('baseline', { base, files }, 409)).toMatchObject({ code: 'BASELINE_LOCKED' });
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+}, 35000);
+
+it('cannot switch a started task to verification by reconfirming requirements', async () => {
+  const { act, run, base } = await repoTicket();
+  const started = await run('develop', { base, tasks: [{ ...plans[0], worker: 'manual' }] });
+  expect(started.rounds[0].tasks[0].directory).toBeTruthy();
+  await act('revise', { reason: '明确输入' });
+  await act('confirm');
+  expect(await act('baseline', { base, files: ['sum.cjs'] }, 409)).toMatchObject({ code: 'BASELINE_LOCKED' });
+}, 35000);
+
 it('rejects a stale checkout, missing files and unsafe paths before verifying existing code', async () => {
   const { act, run, repo, base, path } = await repoTicket();
   const files = ['sum.cjs'];

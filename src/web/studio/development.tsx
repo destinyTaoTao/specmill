@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputProblem, inputsReady, overlappingFile, taskInputs } from '../../shared/studio-inputs';
-import { agreedItems, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
+import { agreedItems, canVerifyExisting, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
 import { Icon } from './icons';
@@ -124,7 +124,7 @@ function Plan() {
     items.length === 1 ? '开始开发' : '开始并行开发';
   const paths = files.value?.paths ?? [];
   const catalog = files.value;
-  const canVerify = !ticket.previous && !ticket.base && round.number === 1;
+  const canVerify = canVerifyExisting(ticket);
   if (canVerify && baseline && catalog) return <div className="vertical plan">
     <div className="row spread"><h2>核验已有功能</h2>
       <Btn kind="link" small disabled={locked} onClick={() => select(undefined)}>返回开发分工</Btn></div>
@@ -164,7 +164,7 @@ function Plan() {
   }
   return <div className="vertical plan">
     <div><div className="row spread">
-      <h2>{round.reason ? '安排下一轮开发' : '分配开发任务'}</h2>
+      <h2>{round.reason && !canVerify ? '安排下一轮开发' : '分配开发任务'}</h2>
       {(agents.codex || agents.pi) && <Btn icon="spark" small kind="soft" disabled={locked || !files.value} onClick={() => ask(true)}>帮我分工</Btn>}
     </div>
       <p>{repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
@@ -310,7 +310,8 @@ export function Development() {
     <p>需求已确认。先关联本机目录，再分配开发任务。</p><BindRepo/>
   </div>;
   return <div className="vertical">
-    <RoundReason key={round.number} round={round} rounds={ticket.rounds}/>
+    {round.reason && canVerifyExisting(ticket) ? <details><summary>查看需求变更原因</summary><p>{round.reason}</p></details> :
+      <RoundReason key={round.number} round={round} rounds={ticket.rounds}/>}
     {previous && <details><summary>查看上一轮的评审和讨论</summary><ReviewResult review={previous}/></details>}
     {!round.tasks.length ? <Plan key={round.number + ':' + ticket.base + ':' + ticket.events.filter(e => e.title === '提出开发分工').length}/> : <>
       <div className="row spread">

@@ -100,6 +100,11 @@ export const jobNames: Record<JobKind, string> = {
   refine: '正在梳理需求', plan: '正在拆分任务', develop: '正在开发', collect: '正在收集改动', integrate: '正在合并改动', test: '正在运行测试',
   review: '正在独立评审', discuss: '正在核对彼此意见', refresh: '正在新建验证目录', apply: '正在应用改动',
 };
+// A revised requirement can have several empty rounds before its first task.
+export function canVerifyExisting(ticket: Ticket) {
+  return ticket.stage === 'develop' && !ticket.previous && !ticket.base && ticket.rounds.length > 0 &&
+    ticket.rounds.every(r => !r.tasks.length && !r.target && !r.parent);
+}
 export function nextStep(ticket: Ticket) {
   if (ticket.archived) return '已归档';
   if (ticket.job) return jobNames[ticket.job.kind];

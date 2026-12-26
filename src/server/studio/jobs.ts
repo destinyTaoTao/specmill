@@ -3,7 +3,7 @@ import { outcome, testsReady } from '../../shared/studio-checks.js';
 import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../shared/studio-inputs.js';
 import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, recordTest } from './evidence.js';
-import { findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
+import { canVerifyExisting, findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, paths, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
@@ -28,7 +28,7 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   switch (kind) {
     case 'baseline': {
       atStage(issue, 'develop');
-      requireThat(source && round && round.number === 1 && !round.tasks.length && !issue.previous && !issue.base,
+      requireThat(source && canVerifyExisting(issue),
         'BASELINE_LOCKED', '只能在新需求首次开发前核验已关联仓库中的功能。');
       field(data.base, '项目提交', 64);
       const files = paths(data.files, 1);

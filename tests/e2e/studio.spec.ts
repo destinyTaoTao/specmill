@@ -108,6 +108,37 @@ test('can verify existing code after assisted planning without losing a draft wh
   } finally { await finish(); }
 });
 
+test('keeps verification available after revising a requirement before the first task', async ({ page }) => {
+  const { repo, origin, finish, git } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await openPlan(page, origin, repo);
+    await button('需求操作').click();
+    await button('变更需求').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('仍可核验已有功能');
+    await dialog.getByLabel('变更原因').fill('先核验现有代码');
+    await dialog.getByRole('button', { name: '变更需求' }).click();
+    await page.getByLabel('验收标准').fill('当前实现返回 0');
+    await button('确认需求，进入开发').click();
+    await page.getByText('查看需求变更原因', { exact: true }).click();
+    await expect(page.locator('.workflow')).toContainText('先核验现有代码');
+    await button('核验已有功能').click();
+    const field = page.getByLabel('核验文件', { exact: true });
+    await field.fill('sum.cjs'); await field.press('Enter');
+    await button('准备测试').click();
+    await expect(button('运行测试')).toBeDisabled({ timeout: 20000 });
+    await page.reload();
+    await expect(button('查看核验文件')).toBeVisible();
+    await button('退回开发').click();
+    await dialog.getByLabel('需要修正什么').fill('按新要求补测试');
+    await dialog.getByRole('button', { name: '退回开发' }).click();
+    await expect(page.getByLabel('执行者 1')).toBeEnabled();
+    await expect(button('核验已有功能')).toHaveCount(0);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('brings an existing repository into verification without editing, applying or downloading a patch', async ({ page }) => {
   const { repo, git, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true }).last();
