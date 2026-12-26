@@ -1,0 +1,25 @@
+.spec-proposal, .spec-note { font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
+.spec-proposal .row, .spec-note, .rule .row { flex-wrap: wrap; }
+.spec-options { display: grid; gap: 12px; padding-block: 12px 4px; grid-template-columns: repeat(auto-fit, minmax(min(220px,100%),1fr)); }
+.spec-options select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.rule-changes { background: var(--light); padding: 14px 16px; margin-top: 9px; border-radius: 8px; }
+.rule-changes p { font-size: 13px; margin-bottom: 4px; }
+.rule-changes .check { margin-top: 12px; }
+.rule-tabs.tabs { margin-bottom: 20px; }
+.rules { max-width: 920px; min-width: 0; }
+.rule-search { position: relative; display: block; max-width: 340px; }
+.rule-search svg { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--sub); }
+.rule-search input[type="search"] { padding: 8px 12px 8px 36px; font-size: 13px; }
+.rule { padding: 25px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.rule h2, .empty-rules h2 { font-size: 17px; }
+.rule > .hint { margin: 4px 0 14px; }
+.rule > p { font-size: 13.5px; }
+.rule ul { margin: 12px 0 16px; padding-left: 20px; line-height: 1.9; }
+.rule li::marker { color: var(--accent); }
+.empty-rules { padding: 30px 0; }
+.empty-rules p { margin-top: 8px; }
+.rule-tools { display: flex; align-items: center; gap: 12px 23px; flex-wrap: wrap; }
+.rule-tools details[open] { width: 100%; }
+.rule-tools details > div { background: var(--light); padding: 12px 17px; margin-top: 8px; border-radius: 7px; }
+.rule-tools details p { margin-block: 5px; }
+.rule-tools code { white-space: normal; }

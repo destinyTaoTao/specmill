@@ -115,7 +115,7 @@ function Shell() {
       await refresh();
       return true;
     } catch (e) {
-      if (e instanceof ApiError && (e.code === 'UNAUTHORIZED' || e.code === 'STALE_VERSION')) await refresh();
+      if (e instanceof ApiError && ['UNAUTHORIZED', 'STALE_VERSION', 'STALE_SPECS'].includes(e.code)) await refresh();
       error(describe(e)); return false;
     } finally { writing.current = false; setBusy(false); }
   }

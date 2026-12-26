@@ -65,6 +65,7 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
   app.addHook('onClose', async () => { await running?.close(); active?.close(); });
   app.get(api, async () => ({ projects: db().projects(), issues: db().list(), agents: jobs().agents.status() }));
   app.get<Params>(api + '/projects/:id/handoff', async request => db().projectHandoff(request.params.id));
+  app.get<Params>(api + '/projects/:id/specs', async request => db().specs(request.params.id));
   app.get<Params>(api + '/projects/:id/files', async request => {
     const project = db().project(request.params.id);
     requireThat(project.repo, 'NEED_REPO', '请先关联本机仓库。');
@@ -159,7 +160,7 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
             '请先核对上次交付与项目提交，然后选择开发起点。');
         }
         launch = !suffix && jobs().prepare(issue, input);
-        if (!launch) update(issue, input, !!suffix);
+        if (!launch) update(issue, input, db(), !!suffix);
         return db().save(issue);
       });
       if (launch) jobs().launch(id, input);

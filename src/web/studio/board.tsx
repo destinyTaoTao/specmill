@@ -3,6 +3,7 @@ import { attentionLabels, priorities, stages, ticketKey, workerNames, type Prior
 import { ago, stamp } from './api';
 import { Icon } from './icons';
 import { ExampleButton } from './onboarding';
+import { ProjectRules } from './specifications';
 import { preference, remember } from './drafts';
 import { Avatar, Blank, Btn, Callout, Circle, CopyPath, DirectoryField, Menu, People, Rank, useData, useStudio } from './ui';
 
@@ -102,6 +103,7 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
   const isBoard = route.view === 'board';
   const mine = route.view === 'todo';
   const docs = route.view === 'documents';
+  const [records, setRecords] = useState(false);
   const index = useData<{path: string; markdown: string}>(docs ? '/projects/' + project.id + '/handoff' : '');
   const [showGuide, guide] = useState(() => !preference('guide:' + project.id));
   const active = tasks.filter(t => !t.archived);
@@ -117,10 +119,10 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
   return <div className="project-page">
     <div className="page-title">
       <div>
-        <h1>{title}{!isBoard && <span className="title-count">{visible.length}</span>}</h1>
+        <h1>{title}{!isBoard && !docs && <span className="title-count">{visible.length}</span>}</h1>
         {isBoard ? <div className="overall"><span className="meter" aria-label="已完成比例"><i style={{ width: (count ? done * 100 / count : 0) + '%' }}/></span>
           <span>{count - done} 条进行中</span><i/> <span>{done} 条已完成</span></div> :
-          <p>{docs ? '每条需求的 Markdown 随进度自动更新。打开文档即可复制或下载。' :
+          <p>{docs ? '当前规格汇总已确认的规则。需求记录保留每一步的 Markdown。' :
             mine ? '这里列出阻塞、确认和交接事项。其他进度请查看需求看板。' : '已收起的需求可以随时恢复。'}</p>}
       </div>
       {isBoard && <div className="row controls">
@@ -147,10 +149,14 @@ function Dashboard({ tasks }: { tasks: TicketSummary[] }) {
     {docs && index.value && <div className="project-index">
       <div className="row spread"><h3>项目交接 · PROJECT.md</h3>
         <Btn kind="link" small icon="copy" onClick={() => copy(index.value!.path, '已复制项目交接文件路径')}>复制文件路径</Btn></div>
-      <p>让本机 Agent 先读这份文件，就能找到每条需求的进度和下一步。</p>
+      <p>让本机 Agent 先读这份文件，了解当前规则、交付依据和下一步。</p>
     </div>}
     {docs && index.error && <Callout tone="warn">{index.error}</Callout>}
-    {!results.length ? <Blank icon={docs ? 'files' : mine ? 'inbox' : 'board'}
+    {docs && <div className="tabs rule-tabs">
+      <button aria-pressed={!records} onClick={() => setRecords(false)}>当前规格</button>
+      <button aria-pressed={records} onClick={() => setRecords(true)}>需求记录</button>
+    </div>}
+    {docs && !records ? <ProjectRules/> : !results.length ? <Blank icon={docs ? 'files' : mine ? 'inbox' : 'board'}
       title={visible.length ? '没有符合筛选条件的需求' : mine ? '暂时没有等待你的事项' : route.view === 'archive' ? '还没有归档需求' : '写下第一条需求'}>
       {visible.length ? <Btn onClick={() => { setFilter(''); hide(false); }}>清除筛选</Btn> :
         mine || route.view === 'archive' ? <Btn onClick={() => go('board')}>返回看板</Btn> :

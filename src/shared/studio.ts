@@ -1,4 +1,5 @@
 import { coverage, pendingFailures } from './studio-checks.js';
+import type { Publication } from './studio-specs.js';
 
 export const steps = {
   clarify: '需求澄清', develop: '开发', test: '测试', review: '评审', accept: '待交付', done: '已完成',
@@ -46,6 +47,7 @@ export type Round = {
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
   evidence?: Evidence[];
+  publication?: Publication;
   priorReviews?: { review: Review; tests: number; version: number }[];
 };
 export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {
@@ -72,6 +74,7 @@ export type Attention = keyof typeof attentionLabels;
 export type TicketSummary = Pick<Ticket, 'id' | 'projectId' | 'number' | 'title' | 'priority' | 'stage' | 'version' |
   'updatedAt' | 'job' | 'error' | 'archived'> & {
     next: string; workers: Worker[]; progress: string; last: string; planned?: boolean; criteriaCount: number; attention?: Attention;
+    specEdition?: number;
   };
 export type AgentStatus = { codex: boolean; pi: boolean; model?: string };
 export type Board = { projects: Project[]; issues: TicketSummary[]; agents: AgentStatus };

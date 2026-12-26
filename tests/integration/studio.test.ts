@@ -122,6 +122,124 @@ async function practice() {
   return { ...ops, directory: directory!, target: target! };
 }
 
+it('publishes only owner-confirmed rules, atomically replaces a version and keeps earlier deliveries readable', async () => {
+  const { target, act, run, path } = await practice();
+  const issue: TicketView = await call(path);
+  const rootPath = '/projects/' + issue.projectId;
+  const book = () => call(rootPath + '/specs');
+  ask = async ({ purpose }) => JSON.stringify(purpose === 'review' ? { summary: '符合要求', findings: [] } : { reasoning: '同意', fix: [] });
+  await run('test', { runner: 'node', trusted: true });
+  const approval = await run('review', { panel });
+  expect(await book()).toMatchObject({ edition: 0, history: [] });
+  const spec = { edition: 0, mode: 'add', topic: '订单金额' };
+  const decision = { kind: 'accept', target, spec, expectedVersion: approval.version, requestId: randomUUID() };
+  await call(path, decision, 403, true);
+  await act('accept', { target, spec: { ...spec, mode: 'replace', basis: 'S-001-R1' } }, 409);
+  expect((await call(path)).stage).toBe('accept');
+  const accepted: TicketView = await call(path, decision);
+  expect((await call(path, decision)).version).toBe(accepted.version);
+  const first = (await book()).history[0];
+  expect(first).toMatchObject({ key: 'S-005-R1', topic: '订单金额', target, revision: 1, files: ['total.cjs'] });
+  expect(first.checks).toMatchObject([{ text: '空购物车金额为 0', via: 'case', run: 1 }, { via: 'case' }]);
+  const guide = await call(rootPath + '/handoff');
+  const file = join(guide.path, '..', 'requirements', first.key + '.md');
+  expect(guide.markdown).toContain('requirements/S-005-R1.md');
+  expect(accepted.documents['07-交付.md']).toContain('requirements/S-005-R1.md');
+  const md = await readFile(file, 'utf8');
+  expect(md).toContain('空购物车金额为 0');
+  expect(md).toContain('../S-005/04-测试.md');
+  expect(md).toContain(target);
+  await act('archive');
+  expect((await book()).history[0].key).toBe(first.key);
+  await act('restore');
+  await act('revise', { reason: '支持空输入' });
+  await act('confirm', { goal: '空输入按空购物车计算', title: '空值处理', scope: '', questions: [], criteria: ['空输入返回 0'] });
+  expect((await book()).history).toEqual([first]);
+  const start = await run('develop', { base: target, tasks: [{ title: '计算空值', worker: 'manual', files: ['total.cjs'] }] });
+  const dir = start.rounds.at(-1)!.tasks[0].directory!;
+  await writeFile(join(dir, 'total.cjs'), 'module.exports = (items = []) => items.reduce((sum, i) => sum + i.price * i.qty, 0);\n');
+  await run('collect', { index: 0 });
+  const next = await run('integrate');
+  const newTarget = next.rounds[1].target!;
+  expect(git(dir, 'rev-parse', 'HEAD')).toBe(next.rounds[1].tasks[0].commit);
+  const verified = execFileSync(process.execPath, ['-e', 'console.log(require("./total.cjs")())'],
+    { cwd: next.rounds[1].directory, windowsHide: true, encoding: 'utf8' }).trim();
+  expect(verified).toBe('0');
+  await run('test', { runner: 'manual', command: 'total()', passed: true, output: verified, target: newTarget, checks: [1] });
+  await run('review', { panel });
+  const replacement = { mode: 'replace', basis: first.key, edition: 1 };
+  const stale = await act('accept', { target: newTarget, spec: { ...replacement, edition: 0 } }, 409);
+  expect(stale).toMatchObject({ code: 'STALE_SPECS' });
+  expect((await call(path)).stage).toBe('accept');
+  expect(await readFile(file, 'utf8')).toBe(md);
+  await act('accept', { target: newTarget, spec: replacement });
+  await server.close(); await boot();
+  const second = await book();
+  expect(second.edition).toBe(2);
+  expect(second.history[1]).toMatchObject({ key: 'S-005-R2', root: first.key, target: newTarget, basis: first.key, topic: first.topic });
+  await unlink(file);
+  await act('rebuild');
+  const published = await readFile(file, 'utf8');
+  expect(published.split('## 版本记录')[0]).toContain('空输入返回 0');
+  expect(published.split('## 版本记录')[0]).not.toContain('空购物车金额为 0');
+  expect(published.split('## 版本记录')[1]).toContain('空购物车金额为 0');
+  expect((await call(rootPath + '/handoff')).markdown).not.toContain('空购物车金额为 0');
+  const other = await call('/projects', { name: '空项目' }, 201);
+  expect(await call('/projects/' + other.id + '/specs')).toEqual({ edition: 0, history: [] });
+}, 60000);
+
+it('serializes concurrent decisions on the same rules and allows an explicit supplement without retiring its parent', async () => {
+  const seed = await practice();
+  ask = async ({ purpose }) => JSON.stringify(purpose === 'review' ? { summary: '检查实现', findings: [] } : { reasoning: '一致', fix: [] });
+  await seed.run('test', { runner: 'node', trusted: true });
+  await seed.run('review', { panel });
+  const done = await seed.act('accept', { target: seed.target });
+  const project = '/projects/' + done.projectId;
+  expect((await call(project + '/specs')).history).toEqual([]);
+  const add = { target: seed.target, spec: { mode: 'add', edition: 0 } };
+  await seed.act('publish', add);
+  await seed.act('publish', add, 409);
+  const [first] = (await call(project + '/specs')).history;
+  const approved = async (name: string) => {
+    const source: TicketView = await call(seed.path);
+    const next = await call(project + '/issues', { title: name, fromIssue: source.id, expectedVersion: source.version }, 201);
+    const { path, act, run } = actionsFor('/issues/' + next.id);
+    await act('confirm', {});
+    await run('chooseStart', { from: 'delivery', base: seed.target });
+    const task = { title: name, files: [name + '.md'], worker: 'manual' };
+    const prepared = await run('develop', { base: seed.target, tasks: [task] });
+    await writeFile(join(prepared.rounds[0].tasks[0].directory!, name + '.md'), '# ' + name);
+    await run('collect', { index: 0 });
+    await run('integrate');
+    await run('test', { runner: 'node', trusted: true });
+    const ready = await run('review', { panel });
+    const target = ready.rounds[0].target!;
+    await act('accept', { target, spec: { mode: 'add', edition: 1 } }, 409);
+    return { path, act, ready, target };
+  };
+  const candidates = [await approved('A'), await approved('B')];
+  const attempts = await Promise.all(candidates.map(({ path, ready, target }) => server.inject({
+    method: 'POST', url: '/api/v1/studio' + path,
+    headers: { origin, host, cookie, 'x-specmill-request': '1' },
+    payload: { requestId: randomUUID(), kind: 'accept', target, expectedVersion: ready.version,
+      spec: { mode: 'replace', edition: 1, basis: first.key } },
+  })));
+  expect(attempts.map(a => a.statusCode).sort()).toEqual([200, 409]);
+  const rejected = attempts.findIndex(a => a.statusCode === 409);
+  expect(attempts[rejected].json().code).toBe('STALE_SPECS');
+  const second = (await call(project + '/specs')).history[1];
+  const retry = candidates[rejected];
+  expect((await call(retry.path)).stage).toBe('accept');
+  await retry.act('accept', { target: retry.target, spec: { mode: 'replace', edition: 2, basis: first.key } }, 409);
+  await retry.act('accept', { target: retry.target, spec: { mode: 'extend', edition: 2, basis: second.key } });
+  const book = await call(project + '/specs');
+  expect(book.edition).toBe(3);
+  expect(book.history[2].root).toBe(book.history[2].key);
+  const current = (await call(project + '/handoff')).markdown;
+  expect(current).toContain('requirements/' + first.root + '.md');
+  expect(current).toContain('requirements/' + book.history[2].root + '.md');
+}, 80000);
+
 it('keeps stale tags, duplicate case names, skipped checks and unlinked passes out of the current criteria', async () => {
   const { act, run } = await repoTicket();
   await act('revise', { reason: '扩充范围' });

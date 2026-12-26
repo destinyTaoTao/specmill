@@ -273,6 +273,82 @@ test('lists the matching cases and requires a new review when the owner adds a c
   } finally { await finish(); }
 });
 
+test('keeps project rules current through a follow-up, previews removals and preserves the earlier evidence', async ({ page }) => {
+  test.setTimeout(100000);
+  const { origin, finish, screenshot } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const testAndReview = async () => {
+    await page.getByLabel(/我信任/).check({ timeout: 22000 });
+    await button('运行测试').click();
+    await button('发起并行评审').click({ timeout: 20000 });
+    await expect(button('确认交付')).toBeVisible({ timeout: 18000 });
+  };
+  try {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(origin + '#start=temporary-login');
+    await button('打开示例项目').click();
+    await button('去测试').click({ timeout: 25000 });
+    await testAndReview();
+    await button('调整规则').click();
+    await page.getByLabel('规则主题').fill('订单金额');
+    await button('代码差异').click();
+    await button('当前步骤').click();
+    await expect(page.getByText('将验收标准加入项目规格 · 订单金额')).toBeVisible({ timeout: 3000 });
+    await button('确认交付').click();
+    await button('查看项目规格').click();
+    await expect(page.getByRole('heading', { name: '订单金额', exact: true })).toBeVisible();
+    await expect(page.getByText('空购物车金额为 0', { exact: true })).toBeVisible();
+    await button('查看来源 S-005').click();
+    await button('发起后续变更').click();
+    await page.getByLabel('需求标题').fill('支持空输入');
+    await button('创建需求').click();
+    await page.getByLabel('验收标准').fill('空购物车金额为 0\n不传参数时返回 0');
+    await button('确认需求，进入开发').click();
+    await button('从上次交付继续').click();
+    await page.getByLabel('执行者 1').selectOption('manual', { timeout: 18000 });
+    for (const name of ['total.cjs', 'total.test.cjs']) {
+      await page.getByLabel('要修改的文件 1').fill(name);
+      await page.getByLabel('要修改的文件 1').press('Enter');
+    }
+    await button('创建工作目录').click();
+    await expect(button('收集改动')).toBeVisible({ timeout: 20000 });
+    const id = new URL(page.url()).hash.split('/')[2];
+    const snapshot = await page.request.get(origin + 'api/v1/studio/issues/' + id);
+    const dir = (await snapshot.json()).rounds[0].tasks[0].directory;
+    await writeFile(join(dir, 'total.cjs'), 'module.exports = (items = []) => items.reduce((sum, i) => sum + i.price * i.qty, 0);\n');
+    const path = join(dir, 'total.test.cjs');
+    await writeFile(path, (await readFile(path, 'utf8')) + "\ntest('不传参数时返回 0', () => assert.equal(total(), 0));\n");
+    await button('收集改动').click();
+    await button('合并改动').click({ timeout: 20000 });
+    await testAndReview();
+    await expect(button('确认交付')).toBeDisabled();
+    await expect(page.getByText(/移除.*两件 19 元/)).toBeVisible();
+    await expect(page.getByText(/新增.*不传参数时/)).toBeVisible();
+    await screenshot('replace');
+    await page.getByLabel(/我已核对.*替代/).check();
+    await button('代码差异').click();
+    await button('当前步骤').click();
+    await expect(button('确认交付')).toBeDisabled();
+    await page.getByLabel(/我已核对.*替代/).check();
+    await button('确认交付').click();
+    await button('查看项目规格').click();
+    await expect(page.getByText('不传参数时返回 0', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('两件 19 元商品和一件 1 元商品共 3900 分', { exact: true })).not.toBeVisible();
+    await page.getByLabel('搜索当前规格').fill('不存在的规则');
+    await expect(page.getByText('没有匹配的规则')).toBeVisible();
+    await page.getByLabel('搜索当前规格').fill('total.cjs');
+    await expect(button('查看来源 S-006')).toBeVisible();
+    await screenshot('current-rules');
+    await page.getByText('版本记录 · 2', { exact: true }).click();
+    await expect(page.getByText('两件 19 元商品和一件 1 元商品共 3900 分', { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 375, height: 825 });
+    expect(await page.locator('.main-scroll').evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    await screenshot('rules-mobile');
+    await button('需求记录').click();
+    await expect(page.locator('.list-row:not(.labels)')).toHaveCount(6);
+  } finally { await finish(); }
+});
+
 test('an unfinished requirement survives a doc lookup and reload but cannot overwrite a concurrent edit', async ({ page }) => {
   const { origin, finish } = await start(page);
   try {

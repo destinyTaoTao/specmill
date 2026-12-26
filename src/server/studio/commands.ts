@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
 import { coverage, decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
 import { linkEvidence } from './evidence.js';
+import { publish } from './specifications.js';
 import { confirmRequirement, newRound } from './rounds.js';
 import { plans } from './files.js';
 import { event, StudioStore } from './store.js';
@@ -33,7 +34,7 @@ export function createTicket(store: StudioStore, projectId: string, data: Input,
   } else event(issue, '提出需求', brief || title, project.example && seed ? '示例' : '我');
   return store.save(issue);
 }
-export function update(issue: Ticket, data: Input, fromCli = false) {
+export function update(issue: Ticket, data: Input, store: StudioStore, fromCli = false) {
   const kind = fromCli ? 'note' : field(data.kind, '操作', 30);
   checkVersion(issue, data);
   requireThat(!issue.archived || kind === 'restore', 'ARCHIVED', '请先恢复这条归档需求。');
@@ -153,6 +154,14 @@ export function update(issue: Ticket, data: Input, fromCli = false) {
       issue.stage = 'done';
       event(issue, '确认交付', round.target);
       round.deliveredAt = issue.updatedAt;
+      if (data.spec !== undefined) publish(issue, round, store.specs(issue.projectId), data);
+      break;
+    }
+    case 'publish': {
+      atStage(issue, 'done');
+      const round = issue.rounds.at(-1)!;
+      event(issue, '确认项目规格', round.target);
+      publish(issue, round, store.specs(issue.projectId), data);
       break;
     }
     case 'priority':

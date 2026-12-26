@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { attentionFor, nextStep, ticketKey, type AgentRun, type Project, type Review, type Ticket, type TicketSummary, type TicketView } from '../../shared/studio.js';
 import { documents, projectNotes } from './documents.js';
+import { currentSpecs, type SpecBook } from '../../shared/studio-specs.js';
+import { publications, ruleDocument } from './specifications.js';
 import { directory, regular, writeDocument } from './paths.js';
 import { field, requireThat, type Input } from './validation.js';
 
@@ -33,6 +35,7 @@ function summary(ticket: Ticket): TicketSummary {
     workers: members.map(member => member.worker), planned, criteriaCount: ticket.criteria.length,
     progress: tasks.length ? tasks.filter(task => task.status === 'done').length + '/' + tasks.length : '',
     last: ticket.events.at(-1)?.title ?? '', attention: attentionFor(ticket),
+    specEdition: ticket.rounds.reduce((n, r) => r.publication?.order ?? n, 0) || undefined,
   };
 }
 // A view is a fresh JSON copy. Keep the server's durable answers private until
@@ -53,6 +56,7 @@ const historyName = (version: number) => String(version).padStart(4, '0') + '.md
 export class StudioStore {
   readonly root: string;
   private db: Database.Database;
+  private books = new Map<string, SpecBook>();
   private cli: { command: string; args: string };
   constructor(readonly dataDir: string, port: number) {
     const windows = process.platform === 'win32';
@@ -126,6 +130,7 @@ export class StudioStore {
     return parse<Ticket>(row);
   }
   save(issue: Ticket) {
+    if (issue.rounds.some(r => r.publication)) this.books.delete(issue.projectId);
     this.db.transaction(() => {
       this.db.prepare('INSERT INTO tickets VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body, summary=excluded.summary')
         .run(issue.id, issue.number, issue.projectId, JSON.stringify(issue), JSON.stringify(summary(issue)));
@@ -139,11 +144,27 @@ export class StudioStore {
     requireThat(result, 'NOT_FOUND', '没有找到该版本的记录。', 404);
     return result.body;
   }
+  specs(id: string): SpecBook {
+    this.project(id);
+    const cached = this.books.get(id);
+    if (cached) return cached;
+    const sources = this.db.prepare("SELECT body FROM tickets WHERE project=? AND json_extract(summary,'$.specEdition') IS NOT NULL")
+      .all(id).map(parse<Ticket>);
+    const history = sources.flatMap(publications).sort((a, b) => a.order - b.order);
+    const book = { edition: history.length, history };
+    this.books.set(id, book);
+    return book;
+  }
   projectHandoff(id: string) {
     const project = this.project(id);
     const summaries = this.db.prepare('SELECT summary AS body FROM tickets WHERE project=? ORDER BY number DESC').all(id).map(parse<TicketSummary>);
-    const markdown = projectNotes(project, summaries);
+    const book = this.specs(id);
+    const markdown = projectNotes(project, summaries, book);
     const folder = directory(this.dataDir, 'studio', 'documents', project.id);
+    if (book.edition) {
+      const rules = directory(folder, 'requirements');
+      for (const spec of currentSpecs(book)) writeDocument(join(rules, spec.root + '.md'), ruleDocument(book, spec));
+    }
     const path = join(folder, 'PROJECT.md');
     writeDocument(path, markdown);
     return { path, markdown };

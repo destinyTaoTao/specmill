@@ -3,6 +3,7 @@ import { jobNames, workerNames, type Engine } from '../../shared/studio';
 import { coverage } from '../../shared/studio-checks';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
+import { SpecApproval } from './specifications';
 import { FailedChecks, FailureHistory, TestLog } from './test-results';
 import { CodeDiff } from './detail';
 import { Development } from './development';
@@ -172,12 +173,10 @@ function Delivery({ back }: {back: () => void}) {
     </div>
     <FailureHistory/>
     <EvidenceList/>
-    {!done ? <>
-      <div className="action-end">
-        <div className="row"><Btn kind="quiet" disabled={busy || !!ticket.job} icon="back" onClick={back}>退回开发</Btn><Supplement/></div>
-        <Btn kind="primary" disabled={busy || !!ticket.job || !!missing} icon="check" onClick={() => act('accept', { target: round.target })}>确认交付</Btn>
-      </div>
-    </> : <>
+    <SpecApproval disabled={!!missing}>
+      <div className="row"><Btn kind="quiet" disabled={busy || !!ticket.job} icon="back" onClick={back}>退回开发</Btn><Supplement/></div>
+    </SpecApproval>
+    {done && <>
       <CopyPath value={round.directory!}/>
       <div className="buttons"><CodeDiff compact/>
         {!ticket.applied && <Btn kind="primary" end="arrow" disabled={busy || !!ticket.job} onClick={() => ask(true)}>应用到项目</Btn>}
