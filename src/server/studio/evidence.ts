@@ -1,4 +1,4 @@
-import { coverage, currentPasses } from '../../shared/studio-checks.js';
+import { caseLabel, coverage, currentPasses } from '../../shared/studio-checks.js';
 import { ticketKey, type Round, type TestResult, type Ticket } from '../../shared/studio.js';
 import { field, list, requireThat, type Input } from './validation.js';
 
@@ -38,7 +38,7 @@ export function recordTest(ticket: Ticket, test: TestResult, data: Input) {
     const criterion = index + 1;
     const matches = matching(ticket, test, criterion, marker);
     if (!matches.length || matches.some(c => c.status !== 'passed')) return;
-    const names = matches.map(c => c.name);
+    const names = matches.map(caseLabel);
     if (names.length === new Set(names).size) {
       (round.evidence ??= []).push({ criterion, run, at, via: 'case', names });
     }

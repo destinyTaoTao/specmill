@@ -1,4 +1,4 @@
-import type { Evidence, FailureResolution, Round, TestReport, TestResult, Ticket } from './studio.js';
+import type { Evidence, FailureResolution, Round, TestCase, TestReport, TestResult, Ticket } from './studio.js';
 
 export const decisions = { retest: '补测已解决', irrelevant: '不适用', risk: '接受风险' } as const;
 
@@ -35,13 +35,21 @@ export function coverage(ticket: Ticket, round = ticket.rounds.at(-1)) {
   }
   return (frozen?.criteria ?? ticket.criteria).map((text, i) => ({ criterion: i + 1, text, proof: proofs.get(i + 1) }));
 }
+export const caseLabel = (item: TestCase) => item.suite ? item.suite + '#' + item.name : item.name;
+const caseId = (item: TestCase) => JSON.stringify([item.suite, item.name]);
+function uniqueCases(test: TestResult) {
+  const seen = new Map<string, TestCase | null>();
+  for (const item of test.report?.cases ?? []) {
+    const key = caseId(item);
+    seen.set(key, seen.has(key) ? null : item);
+  }
+  return seen;
+}
 function notRetested(before: TestResult, after: TestResult) {
-  const known = before.report?.cases ?? [];
-  const rerun = after.report?.cases ?? [];
-  return known.filter(c => c.status === 'failed' && (
-    known.filter(k => k.name === c.name).length !== 1 || rerun.filter(k => k.name === c.name).length !== 1 ||
-    !rerun.some(k => k.name === c.name && k.status === 'passed')
-  )).map(c => c.name);
+  const known = uniqueCases(before);
+  const rerun = uniqueCases(after);
+  return (before.report?.cases ?? []).filter(c => c.status === 'failed' &&
+    (!known.get(caseId(c)) || rerun.get(caseId(c))?.status !== 'passed')).map(caseLabel);
 }
 
 // Tests are append-only. Their positions survive restart, clock skew and repeated commands.

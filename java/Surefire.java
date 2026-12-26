@@ -1,0 +1,128 @@
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Base64;
+import java.util.Set;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+
+// Run with the user's JDK in source-file mode. Never load classes from the project.
+// Only bounded case identifiers and results cross stdout, never logs or XML properties.
+final class Surefire extends SimpleFileVisitor<Path> {
+    private final Path root;
+    private final String suffix;
+    private final DocumentBuilder reader;
+    private int directories, files, rows;
+    private long bytes;
+
+    private Surefire(String path, String token) throws Exception {
+        root = Path.of(path).toRealPath();
+        suffix = token;
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newDefaultInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        factory.setAttribute("jdk.xml.maxElementDepth", "32");
+        reader = factory.newDocumentBuilder();
+    }
+
+    public static void main(String[] args) {
+        try {
+            Surefire scan = new Surefire(args[0], args[1]);
+            Files.walkFileTree(scan.root, scan);
+        } catch (Exception invalid) {
+            System.exit(2);
+        }
+    }
+
+    @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
+        check(++directories <= 20000 && dir.getNameCount() - root.getNameCount() <= 48);
+        if (dir.equals(root)) return FileVisitResult.CONTINUE;
+        String name = dir.getFileName().toString();
+        if (Set.of(".git", "node_modules", ".venv").contains(name) || attributes.isOther())
+            return FileVisitResult.SKIP_SUBTREE;
+        if (!name.equals("target")) return FileVisitResult.CONTINUE;
+        Path module = dir.getParent();
+        Path reports = dir.resolve("surefire-reports");
+        if (Files.isRegularFile(module.resolve("pom.xml"), LinkOption.NOFOLLOW_LINKS)
+                && Files.isDirectory(reports, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                check(reports.toRealPath().equals(reports));
+                try (DirectoryStream<Path> matches = Files.newDirectoryStream(reports, "TEST-*-" + suffix + ".xml")) {
+                    for (Path file : matches) parse(file, root.relativize(module).toString().replace('\\', '/'));
+                }
+            } catch (Exception invalid) {
+                throw new IllegalArgumentException(invalid);
+            }
+        }
+        return FileVisitResult.SKIP_SUBTREE;
+    }
+
+    private static void check(boolean valid) {
+        if (!valid) throw new IllegalArgumentException();
+    }
+
+    private static String encode(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String marked(String value) {
+        String end = "(" + suffix + ")";
+        check(value.endsWith(end) && value.length() > end.length());
+        return value.substring(0, value.length() - end.length());
+    }
+
+    private static boolean metadata(String tag) {
+        return tag.equals("system-out") || tag.equals("system-err") || tag.equals("properties");
+    }
+
+    private void parse(Path file, String module) throws Exception {
+        check(++files <= 1000 && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
+        byte[] data;
+        int limit = 16 * 1024 * 1024;
+        try (var stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            data = stream.readNBytes(limit + 1);
+        }
+        bytes += data.length;
+        check(data.length <= limit && bytes <= 64 * 1024 * 1024);
+        Element suite = reader.parse(new ByteArrayInputStream(data)).getDocumentElement();
+        check(suite.getTagName().equals("testsuite"));
+        marked(suite.getAttribute("name"));
+        for (String key : new String[]{"disabled", "flakes"}) {
+            check(!suite.hasAttribute(key) || suite.getAttribute(key).equals("0"));
+        }
+        int count = 0, failed = 0, errors = 0, skipped = 0;
+        for (Node node = suite.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (!(node instanceof Element) || metadata(node.getNodeName())) continue;
+            Element test = (Element) node;
+            check(test.getTagName().equals("testcase") && ++rows <= 5000);
+            check(!test.hasAttribute("status") && !test.hasAttribute("result"));
+            String owner = marked(test.getAttribute("classname"));
+            String name = test.getAttribute("name");
+            String status = "passed";
+            count++;
+            for (Node child = test.getFirstChild(); child != null; child = child.getNextSibling()) {
+                if (!(child instanceof Element) || metadata(child.getNodeName())) continue;
+                check(status.equals("passed"));
+                switch (child.getNodeName()) {
+                    case "failure": failed++; status = "failed"; break;
+                    case "error": errors++; status = "failed"; break;
+                    case "skipped": skipped++; status = "skipped"; break;
+                    default: throw new IllegalArgumentException();
+                }
+            }
+            String id = module.isEmpty() ? owner : module + ":" + owner;
+            check(!name.isBlank() && name.length() <= 300 && id.length() <= 500);
+            System.out.println(status + "\t" + encode(id) + "\t" + encode(name));
+        }
+        check(suite.getAttribute("tests").equals(Integer.toString(count))
+            && suite.getAttribute("failures").equals(Integer.toString(failed))
+            && suite.getAttribute("errors").equals(Integer.toString(errors))
+            && suite.getAttribute("skipped").equals(Integer.toString(skipped)));
+    }
+}

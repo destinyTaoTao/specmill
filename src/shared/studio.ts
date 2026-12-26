@@ -28,7 +28,7 @@ export type DevelopmentTask = TaskPlan & {
   directory?: string; start?: string; commit?: string; summary?: string; error?: string;
 };
 export type CaseStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'expected';
-export type TestCase = { name: string; status: CaseStatus };
+export type TestCase = { name: string; status: CaseStatus; suite?: string };
 export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
 export type TestResult = {
   target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual';
@@ -49,6 +49,7 @@ export type Review = {
 };
 export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
+  suggestedRunner?: 'maven';
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
   evidence?: Evidence[];

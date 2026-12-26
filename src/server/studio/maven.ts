@@ -1,0 +1,98 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify, stripVTControlCharacters } from 'node:util';
+import type { TestCase, TestReport } from '../../shared/studio.js';
+import { minimalEnvironment } from './git.js';
+import { inside } from './paths.js';
+import { requireThat, StudioError } from './validation.js';
+
+const windows = process.platform === 'win32';
+const helper = fileURLToPath(new URL('../../../java/Surefire.java', import.meta.url));
+const run = promisify(execFile);
+
+// Search only absolute system tool directories, never the project, its wrapper
+// or a PATH entry relative to the directory under test.
+function executable(dir: string, home: string | undefined, name: string) {
+  const paths = [...(home && isAbsolute(home) ? [join(home, 'bin')] : []), ...(process.env.PATH ?? '').split(delimiter)];
+  return paths.filter(isAbsolute).map(path => join(path, name)).find(file => {
+    try {
+      return statSync(file, { throwIfNoEntry: false })?.isFile() && !inside(dir, file) && !inside(dir, realpathSync.native(file));
+    } catch { return false; }
+  });
+}
+function java(dir: string) {
+  const file = executable(dir, process.env.JAVA_HOME, windows ? 'java.exe' : 'java');
+  requireThat(file, 'NO_JAVA', '请安装 JDK 11 或更高版本，检查 JAVA_HOME 后重启工作台。');
+  return file;
+}
+
+export function mavenLaunch(dir: string) {
+  requireThat(lstatSync(join(dir, 'pom.xml'), { throwIfNoEntry: false })?.isFile(),
+    'NO_POM', '没有找到根目录下的 pom.xml，请选择其他测试方式。');
+  const mvn = executable(dir, process.env.MAVEN_HOME, windows ? 'mvn.cmd' : 'mvn');
+  requireThat(mvn && (!windows || !/["%\r\n]/.test(mvn)), 'NO_MAVEN', '找不到 Maven，请检查 MAVEN_HOME 或 PATH，重启工作台后再试。');
+  const javaBin = java(dir);
+  const env = {
+    ...minimalEnvironment(), MAVEN_SKIP_RC: '1', MAVEN_BASEDIR: dir, CI: 'true',
+    ...(process.env.JAVA_HOME && javaBin === join(process.env.JAVA_HOME, 'bin', windows ? 'java.exe' : 'java')
+      ? { JAVA_HOME: process.env.JAVA_HOME } : {}),
+  };
+  // Surefire tags both the filename and class names. This run must never
+  // consume an older report, even after a failed build or -DskipTests.
+  const suffix = 'sm' + randomUUID().replaceAll('-', '');
+  const args = ['-B', '-ntp', '-Dsurefire.reportNameSuffix=' + suffix, 'test'];
+  if (!windows) return { file: mvn, args, suffix, env };
+  // .cmd requires cmd.exe. Only the quoted system path and fixed, internally
+  // generated arguments enter the command string. The cwd is a spawn option.
+  return { file: join(process.env.SystemRoot!, 'System32', 'cmd.exe'), suffix, env,
+    args: ['/d', '/v:off', '/s', '/c', '""' + mvn + '" ' + args.join(' ') + '"'] };
+}
+
+function totals(log: string) {
+  const result = { total: 0, failed: 0, skipped: 0 };
+  const output = stripVTControlCharacters(log).replaceAll('\r', '');
+  for (const row of output.matchAll(/^\[(?:INFO|WARNING|ERROR)\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)(?:, Flakes: 0)? *$/gm)) {
+    result.total += Number(row[1]);
+    result.failed += Number(row[2]) + Number(row[3]);
+    result.skipped += Number(row[4]);
+  }
+  return result;
+}
+
+export async function readSurefire(dir: string, suffix: string, log: string, signal: AbortSignal): Promise<TestReport | undefined> {
+  signal.throwIfAborted();
+  const summary = totals(log);
+  if (!summary.total || summary.total > 5000) return;
+  const runtime = java(dir);
+  const cwd = dirname(helper);
+  let stdout: string;
+  try {
+    // Keep the source launcher outside the tested checkout with a clean
+    // classpath. The helper ignores system properties and test output in XML.
+    ({ stdout } = await run(runtime, ['-Xmx96m', '-Dfile.encoding=UTF-8', '-cp', cwd, '--source', '11', helper, dir, suffix],
+      { cwd, env: minimalEnvironment(), timeout: 30000, signal, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }));
+  } catch (error) {
+    signal.throwIfAborted();
+    if ((error as { code?: unknown }).code === 2) return;
+    throw new StudioError('JUNIT_READER', '无法解析 Surefire 报告，请检查本机 JDK 11 以上版本，或改为手动验证。');
+  }
+  const cases: TestCase[] = [];
+  const report: TestReport = { passed: 0, failed: 0, skipped: 0, todo: 0, expected: 0, cases };
+  for (const line of stdout.trimEnd().split(/\r?\n/)) {
+    const [status, owner, title] = line.split('\t');
+    if (!owner || !title || !['passed', 'skipped', 'failed'].includes(status)) return;
+    const suite = Buffer.from(owner, 'base64').toString('utf8');
+    const name = Buffer.from(title, 'base64').toString('utf8');
+    if ([suite, name].some(text => !text.trim() || /[\p{Cc}\p{Cf}]/u.test(text))) return;
+    const result = status as TestCase['status'];
+    report[result]++;
+    cases.push({ name, suite, status: result });
+  }
+  // Cross-check reactor totals. Missing a module, a truncated log or a
+  // missing XML file must not turn a partial set of reports into evidence.
+  if (cases.length !== summary.total || report.failed !== summary.failed || report.skipped !== summary.skipped) return;
+  return report;
+}

@@ -105,7 +105,7 @@ try {
   const required = ['package.json', 'README.md', 'dist/index.html', 'dist/THIRD-PARTY-NOTICES.md',
     'dist-server/server/main.js', 'dist-cli/cli/main.js', 'dist-server/server/studio/routes.js',
     'dist-server/server/studio/jobs.js', 'dist-server/server/studio/review.js',
-    'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py',
+    'java/Surefire.java', 'python/read_junit.py', 'python/check_assertions.py', 'python/specmill_unittest.py', 'python/specmill_mutate.py',
     'python/suggest_sources.py', 'python/suggest_mutations.py'];
   for (const item of required) if (!names.includes(item)) throw new Error(`安装包缺少必需文件：${item}`);
   const forbiddenPatterns = [/^tests\//, /^src\//, /^scripts\//, /^docs\//, /\.db$/, /^attachments\//, /cli-token/, /^playwright\.config/, /^tsconfig/];

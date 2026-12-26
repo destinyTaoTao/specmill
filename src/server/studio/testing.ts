@@ -4,6 +4,7 @@ import { testReport } from './test-reports.js';
 import { type TestResult } from '../../shared/studio.js';
 import { installedNpm } from '../../shared/npm.js';
 import { minimalEnvironment } from './git.js';
+import { mavenLaunch, readSurefire } from './maven.js';
 import { field, requireThat, StudioError, type Input } from './validation.js';
 
 const commands = {
@@ -23,9 +24,11 @@ export function testConfig(data: Input) {
     return { manual: true, command: field(data.command, '测试步骤', 500), output: field(data.output, '运行结果', 12000),
       passed: data.passed } as const;
   }
-  requireThat(Object.hasOwn(commands, runner) && data.trusted === true, 'NEED_TRUST',
+  requireThat((runner === 'maven' || Object.hasOwn(commands, runner)) && data.trusted === true, 'NEED_TRUST',
     '测试会在本机执行项目代码。请选择测试方式并确认信任当前改动。', 400);
-  return { manual: false, ...commands[runner as keyof typeof commands], runner } as const;
+  if (runner === 'maven') return { manual: false, command: 'mvn test', runner } as const;
+  const key = runner as keyof typeof commands;
+  return { manual: false, ...commands[key], runner: key } as const;
 }
 
 export async function testCode(dir: string, target: string, data: Input, signal: AbortSignal): Promise<TestResult> {
@@ -33,15 +36,20 @@ export async function testCode(dir: string, target: string, data: Input, signal:
   const { command } = config;
   if (config.manual) return { target, command, passed: config.passed, output: config.output, source: 'manual', at: new Date().toISOString() };
   signal.throwIfAborted();
-  const args = config.runner === 'npm' && process.platform === 'win32' ? [npmEntry(), ...config.args] : config.args;
-  const child = spawn(config.file, args, {
-    cwd: dir, detached: process.platform !== 'win32', windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+  const launch = config.runner === 'maven' ? mavenLaunch(dir) : {
+    file: config.file, suffix: undefined,
+    args: config.runner === 'npm' && process.platform === 'win32' ? [npmEntry(), ...config.args] : config.args,
     env: { ...minimalEnvironment(), CI: 'true', FORCE_COLOR: '0', PYTHONIOENCODING: 'utf-8' },
+  };
+  const minutes = launch.suffix ? 10 : 3;
+  const child = spawn(launch.file, launch.args, {
+    cwd: dir, detached: process.platform !== 'win32', windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+    env: launch.env, windowsVerbatimArguments: !!launch.suffix && process.platform === 'win32',
   });
   let output = '';
   const append = (chunk: string) => { output = (output + chunk).slice(-1024 * 1024); };
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', append);
-  const timeout = AbortSignal.timeout(180000);
+  const timeout = AbortSignal.timeout(minutes * 60000);
   const stop = AbortSignal.any([signal, timeout]);
   const kill = () => {
     if (!child.pid || child.exitCode !== null) return;
@@ -59,10 +67,12 @@ export async function testCode(dir: string, target: string, data: Input, signal:
       child.once('close', resolve);
     });
     signal.throwIfAborted();
-    const report = testReport(config.runner, output);
+    const report = launch.suffix ? (timeout.aborted ? undefined : await readSurefire(dir, launch.suffix, output, signal)) :
+      testReport(config.runner, output);
     const passed = !timeout.aborted && status === 0 && !!report?.passed && !report.failed;
     const unverified = !passed && !timeout.aborted && status === 0 && !report?.failed;
-    if (timeout.aborted) append('\n测试超过 3 分钟，请手动运行并记录结果。');
+    if (timeout.aborted) append('\n测试超过 ' + minutes + ' 分钟，请手动运行并记录结果。');
+    else if (unverified && launch.suffix) append('\n未能核对本次 Surefire XML 和 Maven 汇总。请检查是否跳过测试、关闭了报告或修改了报告目录。');
     else if (unverified) append('\n没有识别到实际通过的用例。请检查测试入口，其他测试框架可手动验证。');
     return { target, command, passed, source: 'runner', at: new Date().toISOString(), report, unverified,
       output: ('退出码 ' + (status ?? '未知') + '\n' + (output.length > 16000 ? '…仅保留最后一段输出。\n' : '') + output.slice(-16000)).trim() };

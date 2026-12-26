@@ -282,7 +282,9 @@ export class Repository {
     const changed = new Set(files);
     const inheritedFiles = prior && deliveryFiles(prior).filter(path => !changed.has(path));
     const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target));
-    return { target, directory: dir, files, inheritedFiles, fileStates };
+    const pom = await git(this.repo, ['ls-tree', '-z', target, '--', 'pom.xml']);
+    const suggestedRunner = pom.startsWith('100') ? 'maven' as const : undefined;
+    return { target, directory: dir, files, inheritedFiles, fileStates, suggestedRunner };
   }
   async diff(issue: Ticket, target: string) {
     return patch(this.repo, issue.base, target);
