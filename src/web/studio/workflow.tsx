@@ -3,7 +3,7 @@ import { jobNames, workerNames, type Engine } from '../../shared/studio';
 import { coverage } from '../../shared/studio-checks';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
-import { SpecApproval } from './specifications';
+import { ImpactList, SpecApproval } from './specifications';
 import { FailedChecks, FailureHistory, TestLog } from './test-results';
 import { CodeDiff } from './detail';
 import { Development } from './development';
@@ -121,6 +121,7 @@ function TestStep({ back }: {back: () => void}) {
         <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>查看差异</Btn></p>
     </div>
     <FailedChecks/>
+    <ImpactList items={ticket.impacts}/>
     <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>
     <label className="field">测试方式
       <select value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(false); }}>

@@ -1,5 +1,5 @@
 import { coverage, pendingFailures } from './studio-checks.js';
-import type { Publication } from './studio-specs.js';
+import type { ImpactRef, Publication, RuleImpact } from './studio-specs.js';
 
 export const steps = {
   clarify: '需求澄清', develop: '开发', test: '测试', review: '评审', accept: '待交付', done: '已完成',
@@ -49,6 +49,7 @@ export type Round = {
   evidence?: Evidence[];
   publication?: Publication;
   fileStates?: string[];
+  impacts?: ImpactRef[];
   priorReviews?: { review: Review; tests: number; version: number }[];
 };
 export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {
@@ -69,7 +70,7 @@ export type Ticket = Requirement & {
   error?: string; errorCode?: string; applied?: boolean; archived?: boolean;
 };
 export type DocumentMap = Record<string, string>;
-export type TicketView = Ticket & { folder: string; documents: DocumentMap; documentError?: string };
+export type TicketView = Ticket & { folder: string; documents: DocumentMap; documentError?: string; impacts?: RuleImpact[] };
 export const attentionLabels = { blocked: '需要处理', decision: '需要确认', takeover: '等你接手', delivery: '可以交付' };
 export type Attention = keyof typeof attentionLabels;
 export type TicketSummary = Pick<Ticket, 'id' | 'projectId' | 'number' | 'title' | 'priority' | 'stage' | 'version' |

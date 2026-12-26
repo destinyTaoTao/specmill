@@ -4,7 +4,11 @@
 .spec-options select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .rule-changes { background: var(--light); padding: 14px 16px; margin-top: 9px; border-radius: 8px; }
 .rule-changes p { font-size: 13px; margin-bottom: 4px; }
-.rule-changes .check { margin-top: 12px; }
+.spec-proposal .check, .spec-proposal .rule-impact { margin-top: 12px; }
+.rule-impact { color: var(--sub); font-size: 13px; overflow-wrap: anywhere; }
+.rule-impact summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+.rule-impact > div, .rule-impact > p { margin-top: 8px; }
+.rule-impact ul { padding-left: 18px; margin: 6px 0; }
 .rule-tabs.tabs { margin-bottom: 20px; }
 .rules { max-width: 920px; min-width: 0; }
 .rule-query { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

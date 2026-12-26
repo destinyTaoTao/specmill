@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { comparisonLabel, currentSpecs, precedingSpec, ruleChanges, type ProjectComparison, type PublishedSpec,
-  type SpecAction, type SpecBook } from '../../shared/studio-specs';
+import { affectedSpecs, comparisonLabel, currentSpecs, precedingSpec, ruleChanges, ruleFiles, type ProjectComparison,
+  type PublishedSpec, type RuleImpact, type SpecAction, type SpecBook } from '../../shared/studio-specs';
 import { ticketKey } from '../../shared/studio';
 import { proofLabels } from '../../shared/studio-checks';
 import { stamp } from './api';
@@ -12,10 +12,29 @@ export function useEdition() {
   const { project, board } = useStudio();
   return board.issues.reduce((v, t) => t.projectId === project.id ? Math.max(v, t.specEdition ?? 0) : v, 0);
 }
-export function useSpecs() {
+function useSpecs(optional = false) {
   const { project } = useStudio();
   const edition = useEdition();
-  return useData<SpecBook>('/projects/' + project.id + '/specs?edition=' + edition);
+  return useData<SpecBook>(optional && !edition ? '' : '/projects/' + project.id + '/specs?edition=' + edition);
+}
+
+export function PlanImpact({ files }: { files: string[] }) {
+  const { value, error, retry } = useSpecs(true);
+  if (error) return <Callout tone="warn">暂时无法核对关联规则。<Btn small onClick={retry}>重试</Btn></Callout>;
+  return value && <ImpactList planned items={affectedSpecs(value, files)}/>;
+}
+
+export function ImpactList({ items, planned }: { items?: RuleImpact[]; planned?: boolean }) {
+  if (!items?.length) return null;
+  return <details className="rule-impact">
+    <summary>{planned ? '预计影响 ' : '建议回归 '}{items.length} 组规则</summary>
+    <p className="hint">这些规则的交付记录涉及相同文件，请检查原有行为。</p>
+    {items.map(s => <div key={s.key}>
+      <b>{s.topic}</b> · {s.key}
+      <p className="hint">{s.files.join('、')}</p>
+      <ul>{s.checks.map((check, i) => <li key={i}>{check.text} <span className="hint">原测试 {s.round}/{check.run}</span></li>)}</ul>
+    </div>)}
+  </details>;
 }
 
 type Controls = { children?: ReactNode; disabled?: boolean };
@@ -56,9 +75,11 @@ function Proposal({ book, children, disabled, close }: Controls & { book: SpecBo
   const related = mode === 'replace' || mode === 'extend';
   const basis = related && selected.find(s => s.key === id) || undefined;
   const changes = mode === 'replace' && basis ? ruleChanges(basis.checks.map(c => c.text), ticket.criteria) : undefined;
-  const invalid = (related && !basis) || (mode === 'replace' && !ack) || (mode === 'add' && !topic.trim());
+  const impacts = done ? [] : affectedSpecs(book, round.files ?? []).filter(s => !changes || s.key !== basis?.key);
+  const invalid = (related && !basis) || ((mode === 'replace' || !!impacts.length) && !ack) || (mode === 'add' && !topic.trim());
   const submit = async () => {
     if (await act(done ? 'publish' : 'accept', { target: round.target,
+      impact: done ? undefined : { edition: book.edition, keys: impacts.map(s => s.key) },
       spec: mode === 'later' ? undefined : { edition: book.edition, mode, topic: mode === 'add' ? topic : undefined, basis: basis?.key } }))
       draft.reset();
   };
@@ -88,12 +109,22 @@ function Proposal({ book, children, disabled, close }: Controls & { book: SpecBo
         </select></label>}
       </div>}
       {basis && changes && <div className="rule-changes">
+        {basis.goal !== ticket.goal && <p>目标　{basis.goal} → {ticket.goal}</p>}
+        {basis.scope !== ticket.scope && <p>范围　{basis.scope || '未指定'} → {ticket.scope || '未指定'}</p>}
+        {JSON.stringify(basis.questions) !== JSON.stringify(ticket.questions) && <details>
+          <summary>查看决定的变化</summary>
+          {basis.questions.map((q, i) => <p key={i}>原决定　{q.prompt}　{q.answer}</p>)}
+          {ticket.questions.map((q, i) => <p key={i}>现决定　{q.prompt}　{q.answer}</p>)}
+        </details>}
         {changes.removed.map((text, i) => <p className="red" key={'d' + i}>移除　{text}</p>)}
         {changes.added.map((text, i) => <p className="green" key={'a' + i}>新增　{text}</p>)}
         {!!changes.retained.length && <p className="hint">保留原有 {changes.retained.length} 条标准</p>}
-        <label className="check"><input type="checkbox" checked={ack} onChange={e => confirm(e.target.checked)}/>
-          我已核对变更，同意替代 {ticketKey(basis.source.number)} 的原规则</label>
       </div>}
+      <ImpactList items={impacts}/>
+      {(changes || !!impacts.length) && <label className="check"><input type="checkbox" checked={ack}
+        onChange={e => confirm(e.target.checked)}/>
+        {changes && basis ? '我已核对变更' + (impacts.length ? '和关联规则' : '') + '，同意替代 ' +
+          ticketKey(basis.source.number) + ' 的原规则' : '我已核对本次改动对关联规则的影响'}</label>}
     </div>
     <div className="action-end">
       {done ? <Btn kind="quiet" onClick={() => { draft.reset(); close(); }}>取消</Btn> : children}
@@ -153,7 +184,8 @@ export function ProjectRules({ comparison, refresh }: { comparison?: ProjectComp
     <h2>还没有确认的项目规格</h2><p>确认交付时，可以将验收标准加入这里。每条需求的工作记录可在「需求记录」查看。</p>
   </div>;
   const term = text.toLowerCase().trim();
-  const matches = current.filter(s => [s.topic, s.goal, s.key, s.scope, s.source.title, ...s.files,
+  const files = ruleFiles(value);
+  const matches = current.filter(s => [s.topic, s.goal, s.key, s.scope, s.source.title, ...files.get(s.root)!,
     ...s.questions.flatMap(q => [q.prompt, q.answer]), ...s.checks.map(c => c.text)].some(t => t.toLowerCase().includes(term)));
   return <div className="rules">
     <div className="rule-query">

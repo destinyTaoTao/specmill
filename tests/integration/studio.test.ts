@@ -156,11 +156,15 @@ it('publishes only owner-confirmed rules, atomically replaces a version and keep
   await act('confirm', { goal: '空输入按空购物车计算', title: '空值处理', scope: '', questions: [], criteria: ['空输入返回 0'] });
   expect((await book()).history).toEqual([first]);
   const start = await run('develop', { base: target, tasks: [{ title: '计算空值', worker: 'manual', files: ['total.cjs'] }] });
+  expect(start.documents['NEXT.md']).toContain('可能影响的现行规则');
+  expect(start.documents['NEXT.md']).toContain('S-005-R1');
   const dir = start.rounds.at(-1)!.tasks[0].directory!;
   await writeFile(join(dir, 'total.cjs'), 'module.exports = (items = []) => items.reduce((sum, i) => sum + i.price * i.qty, 0);\n');
   await run('collect', { index: 0 });
   const next = await run('integrate');
   const newTarget = next.rounds[1].target!;
+  expect(next.impacts).toMatchObject([{ key: first.key, files: ['total.cjs'], checks: first.checks }]);
+  expect(next.documents['NEXT.md']).toContain('空购物车金额为 0');
   expect(git(dir, 'rev-parse', 'HEAD')).toBe(next.rounds[1].tasks[0].commit);
   const verified = execFileSync(process.execPath, ['-e', 'console.log(require("./total.cjs")())'],
     { cwd: next.rounds[1].directory, windowsHide: true, encoding: 'utf8' }).trim();
@@ -168,11 +172,19 @@ it('publishes only owner-confirmed rules, atomically replaces a version and keep
   await run('test', { runner: 'manual', command: 'total()', passed: true, output: verified, target: newTarget, checks: [1] });
   await run('review', { panel });
   const replacement = { mode: 'replace', basis: first.key, edition: 1 };
+  for (const extra of [{}, { spec: { ...replacement, mode: 'extend' } },
+    { impact: { edition: 1, keys: ['S-000-R1'] } }]) {
+    expect(await act('accept', { target: newTarget, ...extra }, 409)).toMatchObject({ code: 'IMPACT_REVIEW' });
+  }
+  expect(await act('accept', { target: newTarget, impact: { edition: 0, keys: [first.key] } }, 409))
+    .toMatchObject({ code: 'STALE_SPECS' });
   const stale = await act('accept', { target: newTarget, spec: { ...replacement, edition: 0 } }, 409);
   expect(stale).toMatchObject({ code: 'STALE_SPECS' });
   expect((await call(path)).stage).toBe('accept');
   expect(await readFile(file, 'utf8')).toBe(md);
-  await act('accept', { target: newTarget, spec: replacement });
+  const replaced = await act('accept', { target: newTarget, spec: replacement });
+  expect(replaced.rounds[1].impacts).toEqual([{ key: first.key, root: first.root, topic: first.topic, files: ['total.cjs'] }]);
+  expect(replaced.documents['07-交付.md']).toContain('已核对关联规则');
   await server.close(); await boot();
   const second = await book();
   expect(second.edition).toBe(2);
@@ -206,11 +218,17 @@ it('serializes concurrent decisions on the same rules and allows an explicit sup
     const { path, act, run } = actionsFor('/issues/' + next.id);
     await act('confirm', {});
     await run('chooseStart', { from: 'delivery', base: seed.target });
-    const task = { title: name, files: [name + '.md'], worker: 'manual' };
+    const task = { title: name, files: [name + '.md', 'total.cjs'], worker: 'manual' };
     const prepared = await run('develop', { base: seed.target, tasks: [task] });
+    expect(prepared.impacts).toMatchObject([{ key: first.key, files: ['total.cjs'] }]);
     await writeFile(join(prepared.rounds[0].tasks[0].directory!, name + '.md'), '# ' + name);
+    if (name === 'B') {
+      const code = join(prepared.rounds[0].tasks[0].directory!, 'total.cjs');
+      await writeFile(code, (await readFile(code, 'utf8')) + '// reviewed\n');
+    }
     await run('collect', { index: 0 });
-    await run('integrate');
+    const merged = await run('integrate');
+    expect(merged.impacts).toHaveLength(name === 'B' ? 1 : 0);
     await run('test', { runner: 'node', trusted: true });
     const ready = await run('review', { panel });
     const target = ready.rounds[0].target!;
@@ -231,7 +249,15 @@ it('serializes concurrent decisions on the same rules and allows an explicit sup
   const retry = candidates[rejected];
   expect((await call(retry.path)).stage).toBe('accept');
   await retry.act('accept', { target: retry.target, spec: { mode: 'replace', edition: 2, basis: first.key } }, 409);
-  await retry.act('accept', { target: retry.target, spec: { mode: 'extend', edition: 2, basis: second.key } });
+  const extra = { mode: 'extend', edition: 2, basis: second.key };
+  const actual = (await call(retry.path)).impacts;
+  if (actual.length) {
+    expect(actual).toMatchObject([{ key: second.key, files: ['total.cjs'] }]);
+    await retry.act('accept', { target: retry.target, spec: extra }, 409);
+  }
+  const confirmed = await retry.act('accept', { target: retry.target, spec: extra,
+    impact: { edition: 2, keys: actual.map((s: { key: string }) => s.key) } });
+  expect(confirmed.rounds[0].impacts ?? []).toHaveLength(actual.length);
   const book = await call(project + '/specs');
   expect(book.edition).toBe(3);
   expect(book.history[2].root).toBe(book.history[2].key);

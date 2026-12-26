@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { attentionFor, nextStep, ticketKey, type AgentRun, type Project, type Review, type Ticket, type TicketSummary, type TicketView } from '../../shared/studio.js';
 import { documents, projectNotes } from './documents.js';
-import { currentSpecs, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
+import { currentSpecs, ticketImpacts, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { publications, ruleDocument } from './specifications.js';
 import { directory, regular, writeDocument } from './paths.js';
 import { field, requireThat, type Input } from './validation.js';
@@ -131,11 +131,12 @@ export class StudioStore {
     return parse<Ticket>(row);
   }
   save(issue: Ticket) {
+    const impacts = ticketImpacts(issue, this.specs(issue.projectId));
     if (issue.rounds.some(r => r.publication)) this.books.delete(issue.projectId);
     this.db.transaction(() => {
       this.db.prepare('INSERT INTO tickets VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body, summary=excluded.summary')
         .run(issue.id, issue.number, issue.projectId, JSON.stringify(issue), JSON.stringify(summary(issue)));
-      const md = documents(issue, this.project(issue.projectId), this.cli);
+      const md = documents(issue, this.project(issue.projectId), this.cli, impacts);
       this.db.prepare('INSERT INTO snapshots (issue,version,body) VALUES (?,?,?)').run(issue.id, issue.version, md['NEXT.md']);
     })();
     return issue.id;
@@ -178,12 +179,13 @@ export class StudioStore {
     const project = this.project(ticket.projectId);
     const names = ['studio', 'documents', project.id, ticketKey(ticket.number)];
     const folder = join(this.dataDir, ...names);
-    const md = documents(ticket, project, this.cli);
+    const impacts = ticketImpacts(ticket, this.specs(project.id));
+    const md = documents(ticket, project, this.cli, impacts);
     for (const round of ticket.rounds) {
       if (round.review) withholdPartialReview(round.review);
       round.priorReviews?.forEach(old => withholdPartialReview(old.review));
     }
-    const result = { ...ticket, folder, documents: md };
+    const result = { ...ticket, folder, documents: md, impacts };
     try {
       const history = directory(this.dataDir, ...names, 'history');
       const pending = this.db.prepare('SELECT version, body FROM snapshots WHERE issue=?' + (rebuild ? '' : ' AND written=0'))

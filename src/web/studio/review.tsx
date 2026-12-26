@@ -5,6 +5,7 @@ import { Avatar, Btn, Callout, Loading, WorkerSelect, useStudio } from './ui';
 import { FailureHistory, TestLog } from './test-results';
 import { EvidenceList, Supplement } from './evidence';
 import { useDraft } from './drafts';
+import { ImpactList } from './specifications';
 
 export function ReviewResult({ review }: {review: Review}) {
   const all = findings(review);
@@ -112,6 +113,7 @@ export function ReviewGroup({ back }: {back: () => void}) {
   const automatic = pending.filter(m => m.worker !== 'manual');
   return <div className="vertical">
     <FailureHistory/>
+    <ImpactList items={ticket.impacts}/>
     <TestLog result={round.tests.at(-1)!}/>
     {!review ? <><EvidenceList/><Panel/></> : <>
       {review.state === 'disputed' && <Callout tone="warn"><b>评审存在分歧</b><p>需要修复的问题还没有达成一致。可以补充依据再讨论，也可以退回开发。</p></Callout>}

@@ -7,6 +7,7 @@ import { Icon } from './icons';
 import { Avatar, Btn, Callout, CopyPath, Dialog, Loading, WorkerSelect, useData, useStudio } from './ui';
 import { ReviewResult } from './review';
 import { useDraft } from './drafts';
+import { PlanImpact, ImpactList } from './specifications';
 
 function FileField({ files, set, paths, n, readOnly = false, limited }: {
   files: string[]; set: (files: string[]) => void; paths: string[]; n: number; readOnly?: boolean; limited?: boolean;
@@ -146,6 +147,7 @@ function Plan() {
     </section>)}
     {items.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...items, blank(items.length)])}>添加并行任务</Btn>}
     </fieldset>
+    <PlanImpact files={items.flatMap(item => item.files)}/>
     <div className="action-end">
       <p className="hint">{manual ? '准备独立目录，供你或其他 Agent 修改。' :
         '只将需求、分工和所选文件发给对应模型，可能产生费用。'}{(round.parent || files.value?.base) && <><br/>起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}</p>
@@ -212,6 +214,7 @@ export function Development() {
         {count === round.tasks.length && <Btn kind="primary" icon="branch" disabled={busy || !!ticket.job} onClick={() => act('integrate')}>合并改动</Btn>}
       </div>
       {count === round.tasks.length && !ticket.job && <p>合并到独立目录，准备运行测试。原项目不会被修改。</p>}
+      <ImpactList planned items={ticket.impacts}/>
       {round.tasks.map((t, i) => <Assigned task={t} index={i} key={i + t.worker}/>)}
       <div className="row"><Btn kind="quiet" disabled={busy || !!ticket.job} onClick={() => show(true)}>重新分工</Btn></div>
       {replan && <Dialog title="重新分工" onClose={() => show(false)}>

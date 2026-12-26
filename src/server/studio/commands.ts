@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { needsResponse, priorities, ticketKey, workerNames, type Ticket } from '../../shared/studio.js';
 import { coverage, decisions, pendingFailures, testsReady } from '../../shared/studio-checks.js';
 import { linkEvidence } from './evidence.js';
-import { publish } from './specifications.js';
+import { confirmImpacts, publish } from './specifications.js';
 import { confirmRequirement, newRound } from './rounds.js';
 import { plans } from './files.js';
 import { event, StudioStore } from './store.js';
@@ -154,7 +154,9 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
       issue.stage = 'done';
       event(issue, '确认交付', round.target);
       round.deliveredAt = issue.updatedAt;
-      if (data.spec !== undefined) publish(issue, round, store.specs(issue.projectId), data);
+      const book = store.specs(issue.projectId);
+      if (data.spec !== undefined) publish(issue, round, book, data);
+      confirmImpacts(round, book, data);
       break;
     }
     case 'publish': {

@@ -324,6 +324,10 @@ test('keeps project rules current through a follow-up, previews removals and pre
       await page.getByLabel('要修改的文件 1').fill(name);
       await page.getByLabel('要修改的文件 1').press('Enter');
     }
+    await expect(page.getByText('预计影响 1 组规则', { exact: true })).toBeVisible();
+    await page.getByText('预计影响 1 组规则', { exact: true }).click();
+    await expect(page.locator('.rule-impact')).toContainText('两件 19 元');
+    await screenshot('plan-impact');
     await button('创建工作目录').click();
     await expect(button('收集改动')).toBeVisible({ timeout: 20000 });
     const id = new URL(page.url()).hash.split('/')[2];
@@ -334,11 +338,24 @@ test('keeps project rules current through a follow-up, previews removals and pre
     await writeFile(path, (await readFile(path, 'utf8')) + "\ntest('不传参数时返回 0', () => assert.equal(total(), 0));\n");
     await button('收集改动').click();
     await button('合并改动').click({ timeout: 20000 });
+    await expect(page.getByText('建议回归 1 组规则', { exact: true })).toBeVisible({ timeout: 20000 });
+    await page.getByText('建议回归 1 组规则', { exact: true }).click();
+    await expect(page.locator('.rule-impact')).toContainText('total.cjs');
+    await screenshot('test-impact');
     await testAndReview();
     await expect(button('确认交付')).toBeDisabled();
     await expect(page.getByText(/移除.*两件 19 元/)).toBeVisible();
     await expect(page.getByText(/新增.*不传参数时/)).toBeVisible();
     await screenshot('replace');
+    await button('调整规则').click();
+    await page.getByLabel('更新方式').selectOption('extend');
+    await expect(button('确认交付')).toBeDisabled();
+    await page.getByLabel(/已核对.*关联规则/).check();
+    await expect(button('确认交付')).toBeEnabled();
+    await page.getByLabel('更新方式').selectOption('later');
+    await expect(button('确认交付')).toBeDisabled();
+    await page.getByLabel('更新方式').selectOption('replace');
+    await expect(page.getByLabel(/已核对.*关联规则/)).toHaveCount(0);
     await page.getByLabel(/我已核对.*替代/).check();
     await button('代码差异').click();
     await button('当前步骤').click();

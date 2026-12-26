@@ -1,5 +1,5 @@
 import { coverage } from '../../shared/studio-checks.js';
-import { comparisonLabel, currentSpecs, precedingSpec, ruleChanges, specActions, type ProjectComparison,
+import { affectedSpecs, comparisonLabel, currentSpecs, precedingSpec, ruleChanges, specActions, type ProjectComparison,
   type PublishedSpec, type SpecBook } from '../../shared/studio-specs.js';
 import { ticketKey, type Round, type Ticket } from '../../shared/studio.js';
 import { field, object, requireThat, type Input } from './validation.js';
@@ -43,6 +43,20 @@ export function publish(ticket: Ticket, round: Round, book: SpecBook, data: Inpu
     key, mode, basis: basis?.key, root: mode === 'replace' ? basis!.root : key,
     topic, at: ticket.updatedAt, order: book.edition + 1,
   };
+}
+
+// A replacement explicitly confirms its own diff. Any other overlapping
+// rules need a separate decision, including when publication is deferred.
+export function confirmImpacts(round: Round, book: SpecBook, data: Input) {
+  const impacts = affectedSpecs(book, round.files ?? []);
+  const replaced = round.publication?.mode === 'replace' && round.publication.basis;
+  const needed = impacts.filter(s => s.key !== replaced).map(s => s.key);
+  const decision = data.impact === undefined ? undefined : object(data.impact);
+  if (decision) requireThat(decision.edition === book.edition, 'STALE_SPECS', '项目规格已有更新，请重新核对关联规则。');
+  const keys = decision?.keys ?? [];
+  requireThat(Array.isArray(keys) && keys.length === needed.length && needed.every(key => keys.includes(key)),
+    'IMPACT_REVIEW', '本次改动涉及现行规则，请先核对关联规则。');
+  if (impacts.length) round.impacts = impacts.map(({ key, root, topic, files }) => ({ key, root, topic, files }));
 }
 
 const checkText = (spec: PublishedSpec) => spec.checks.map(c => c.text);

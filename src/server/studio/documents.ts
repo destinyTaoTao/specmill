@@ -3,7 +3,7 @@ import { findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNa
 import { countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
 import { testMarkers } from './evidence.js';
 import { rulesIndex } from './specifications.js';
-import { specActions, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
+import { regressionNotes, specActions, type ProjectComparison, type RuleImpact, type SpecBook } from '../../shared/studio-specs.js';
 
 const bullets = (lines: string[]) => lines.map(line => '- ' + line).join('\n');
 const status = { running: '执行中', manual: '待接手', done: '已完成', waiting: '未开始', error: '中断' };
@@ -77,7 +77,7 @@ export function projectNotes(project: Project, items: TicketSummary[], book: Spe
     '先打开对应需求的 NEXT.md，核对最新目标、验收标准与工作目录。已确认的需求版本和变更原因保存在 01-需求.md。',
     rulesIndex(book, comparison), '## 需求记录', rows.join('\n') || '暂时没有需求。') + '\n';
 }
-export function documents(ticket: Ticket, project: Project, cli: { command: string; args: string }): DocumentMap {
+export function documents(ticket: Ticket, project: Project, cli: { command: string; args: string }, impacts?: RuleImpact[]): DocumentMap {
   const title = '# ' + ticketKey(ticket.number) + ' ' + ticket.title;
   const current = ticket.rounds.at(-1);
   const summary = project.name + ' · ' + priorities[ticket.priority] + '优先级 · 需求第 ' + ticket.revision + ' 版';
@@ -107,6 +107,8 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     return join(heading(r), r.deliveredAt && '确认交付于 ' + r.deliveredAt,
       r.publication && specActions[r.publication.mode] + ' · [' + r.publication.topic + '](../requirements/' +
         r.publication.root + '.md) · ' + r.publication.key + (r.publication.basis ? ' · 关联 ' + r.publication.basis : ''),
+      !!r.impacts?.length && '### 已核对关联规则\n\n' + bullets(r.impacts.map(s =>
+        '[' + s.topic + '](../requirements/' + s.root + '.md) · ' + s.key + ' · ' + s.files.join('、'))),
       revision?.title, revision?.goal, revision?.scope, evidence(ticket, r),
       '### 交付代码', r.target, r.directory, bullets(r.files ?? []),
       r.appliedAt ? '已应用到原项目，未自动提交。' : '交付时保存在独立工作目录。', tests(r), reviews(r));
@@ -137,6 +139,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     active?.target && join('集成版本 ' + active.target, active.directory && '验证目录 ' + active.directory,
       bullets(active.files ?? []), ticket.stage === 'done' ? '已交付。后续修改请发起新变更。' : '仅供验证，修改请退回开发。'),
     active?.publication && '本次交付已记入[项目规则](../requirements/' + active.publication.root + '.md)，请以其中的当前版本为准。',
+    !!impacts?.length && '## ' + regressionNotes(impacts),
     !!active?.tests.length && '## 最近测试\n\n' + tests(active, true),
     active && active.tests.length > 0 && evidence(ticket, active),
     unresolved.length > 0 && '## 未处理的失败\n\n' + bullets(unresolved.map(f => f.key + ' ' + f.test.command + ' · ' + f.test.target +
