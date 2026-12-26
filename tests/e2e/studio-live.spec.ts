@@ -55,11 +55,10 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     await page.getByLabel('需求描述').fill('sum.cjs 使用 CommonJS 导出整数加法函数。两个输入都是 -100 到 100 的整数。用 node:test 覆盖正数、负数和零。不要其他依赖。');
     await button('创建需求').click();
     await expect(button('帮我梳理')).toBeVisible();
-    const id = new URL(page.url()).hash.split('/')[2];
-    const endpoint = origin + '/api/v1/studio/issues/' + id;
     // Every mutation goes through a visible control. Only inspect the returned
     // ticket and poll the same read endpoint as the UI to await long model jobs.
     const run = async (action: string, kind: string) => {
+      const endpoint = origin + '/api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
       const result = page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'POST' &&
         r.request().postDataJSON().kind === kind, { timeout: 30000 });
       await button(action).click({ timeout: 25000 });
@@ -151,15 +150,71 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     await screenshot('project');
     await button('查看来源 S-001').click();
     await button('发起后续变更').click();
-    await page.getByLabel('需求标题').fill('扩大范围');
+    await page.getByLabel('需求标题').fill('增加相反数的回归用例');
     await button('创建需求').click();
     await expect(page.getByLabel('验收标准')).toHaveValue(criteria.join('\n'));
-    await button('确认需求，进入开发').click();
+    const additional = '用 node:test 验证 100 和 -100 以两种顺序相加都等于零';
+    await page.getByLabel('要实现什么').fill('保持整数加法和已有验证，补充相反数测试。只修改 sum.test.cjs，按本次三条标准分别写测试。');
+    await page.getByLabel('验收标准').fill([...criteria, additional].join('\n'));
+    await run('确认需求，进入开发', 'confirm');
     await expect(page.getByLabel('任务名称 1')).toBeVisible({ timeout: 15000 });
+    await page.getByLabel('执行者 1').selectOption('pi');
     const file = page.getByLabel('要修改的文件 1');
-    await file.fill('sum.cjs'); await file.press('Enter');
+    await file.fill('sum.test.cjs'); await file.press('Enter');
     await expect(page.getByText('预计影响 1 组规则')).toBeVisible();
+    await page.getByText('任务说明与参考文件').click();
+    await page.getByLabel('任务说明 1').fill(assignments[1][3] + ' 将旧标记替换为本轮 spec.testMarkers，第三条标准单独写一个测试。');
+    const reference = page.getByLabel('参考文件 1');
+    await reference.fill('sum.cjs'); await reference.press('Enter');
     await screenshot('follow-up');
+    await run('开始开发', 'develop');
+    const next = await run('合并改动', 'integrate');
+    const follow = next.rounds[0];
+    expect(follow.files).toEqual(['sum.test.cjs']);
+    expect(follow.inheritedFiles).toEqual(['sum.cjs']);
+    await checkFixture(follow.directory!);
+    await page.getByLabel(/我信任/).check();
+    const regression = await run('运行测试', 'test');
+    expect(regression.rounds[0].evidence?.map(e => e.criterion)).toEqual([1, 2, 3]);
+    const review = await run('发起并行评审', 'review');
+    expect(review.rounds[0].review).toMatchObject({ target: follow.target, state: 'approved' });
+    await expect(button('确认交付')).toBeDisabled({ timeout: 15000 });
+    await expect(page.getByText('保留原有 2 条标准')).toBeVisible();
+    await screenshot('replace');
+    await page.getByLabel(/我已核对.*替代/).check();
+    const replaced = await run('确认交付', 'accept');
+    expect(replaced.rounds[0].publication).toMatchObject({ mode: 'replace', basis: done.rounds[0].publication!.key });
+    const original = await readFile(join(repo, 'sum.cjs'));
+    await button('应用到项目').click();
+    const written = await run('确认写入', 'apply');
+    expect(written.applied).toBe(true);
+    expect(git('diff', '--name-only')).toBe('sum.test.cjs');
+    // Deliberately drop the inherited code in this disposable repository.
+    await writeFile(join(repo, 'sum.cjs'), 'module.exports = () => 0;\n');
+    git('add', 'sum.cjs', 'sum.test.cjs'); git('commit', '-qm', 'simulate missing predecessor');
+    await button('查看项目规格').click();
+    await expect(page.getByText('1 个文件有差异', { exact: true })).toBeVisible();
+    await page.getByText('交付依据', { exact: true }).click();
+    await expect(page.getByText(/与原项目提交有差异.*sum\.cjs/)).toBeVisible();
+    await screenshot('inherited');
+    await button('查看来源 S-002').click();
+    await button('发起后续变更').click();
+    await page.getByLabel('需求标题').fill('继续核对边界条件');
+    await button('创建需求').click();
+    await expect(page.getByLabel('验收标准')).toHaveValue([...criteria, additional].join('\n'));
+    await run('确认需求，进入开发', 'confirm');
+    await expect(button('从上次交付继续')).toBeVisible();
+    await expect(button('开始开发')).toHaveCount(0);
+    await screenshot('choose-start');
+    await writeFile(join(repo, 'sum.cjs'), original);
+    git('add', 'sum.cjs'); git('commit', '-qm', 'include predecessor');
+    await button('已在项目中提交，重新检查').click();
+    await expect(page.getByLabel('任务名称 1')).toBeVisible({ timeout: 15000 });
+    await button('项目文档').click();
+    await expect(page.getByText('交付文件一致', { exact: true })).toBeVisible();
+    await expect(page.getByText('版本记录 · 2', { exact: true })).toBeVisible();
+    await checkFixture(repo);
+    await screenshot('verified');
     expect(errors).toEqual([]);
   } finally {
     await app?.close();

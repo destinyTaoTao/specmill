@@ -46,3 +46,4 @@ date: 2026-12-20
 - `tests/integration/studio.test.ts` 覆盖真实临时 Git 仓库、并行任务、结果校验、讨论、返修、重试和进度文档。
 - `tests/integration/studio-live.test.ts` 在编译或安装产物中用真实 Codex、Pi 验证合成项目。需显式选择联网测试。
 - `tests/e2e/studio.spec.ts` 在浏览器检查从新项目到交付、切换窗口、移动布局和文档下载。示例项目没有预签的通过结论。
+- `tests/e2e/studio-live.spec.ts` 通过真实 Codex、Pi 和 Chrome 在隔离项目中连续交付两版，验证后续变更漏合入、重新核对与规则替代。需要显式开启真实模型测试，负责人决定使用合成场景的固定输入。

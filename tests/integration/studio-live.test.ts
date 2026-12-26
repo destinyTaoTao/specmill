@@ -49,7 +49,7 @@ it.skipIf(!real)('real Codex + Pi use parallel Git worktrees, a Node test and a 
         const deadline = Date.now() + 200000;
         while (issue.job && Date.now() < deadline) { await delay(500); issue = await request(id); }
         console.log(JSON.stringify({ kind, stage: issue.stage, round: issue.rounds.length,
-          status: issue.rounds.findLast(r => r.review)?.review?.state,
+          status: issue.rounds.filter(r => r.review).at(-1)?.review?.state,
           calls: issue.events.filter(e => e.run).length }));
         expect(issue.job).toBeUndefined();
         expect(issue.error, issue.error).toBeUndefined();
