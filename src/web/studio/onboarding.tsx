@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { priorities, ticketKey, type Priority, type Project, type TicketView } from '../../shared/studio';
+import { priorities, ticketKey, type Priority, type Project, type TicketSummary, type TicketView } from '../../shared/studio';
+import { canReuse, suggestHistory } from '../../shared/studio-history';
+import { useSpecs } from './specifications';
 import { Icon, Logo } from './icons';
 import { Btn, Callout, Circle, Dialog, DirectoryField, Rank, useStudio, type Popup } from './ui';
 
@@ -89,47 +91,67 @@ export function Welcome({ onCreated }: Created) {
     <footer><span className="dot"/>记录保存在本机，调用 Agent 前由你确认。</footer>
   </main>;
 }
+function Related({ items, title, brief, select }: {
+  items: TicketSummary[]; title: string; brief: string; select: (item: TicketSummary) => void;
+}) {
+  const { project, board } = useStudio();
+  const { value } = useSpecs(true);
+  if (!value && board.issues.some(item => item.projectId === project.id && item.specEdition)) return null;
+  const pick = suggestHistory(project.id, items, value ?? { history: [], edition: 0 }, title, brief);
+  const item = pick && items.find(item => item.id === pick.id);
+  if (!item) return null;
+  return <div className="row spread" aria-live="polite">
+    <div><div className="ellipsis" title={item.title}>{item.title}</div>
+      <span className="hint">匹配「{pick.match}」 · {item.criteriaCount} 条标准</span></div>
+    <Btn small kind="soft" onClick={() => select(item)}>沿用 {ticketKey(item.number)}</Btn>
+  </div>;
+}
 export function Popups({ name }: {name: NonNullable<Popup>}) {
   const { modal, project, board, go, write, busy, route, notice, ticket: source } = useStudio();
   const close = () => modal(null);
   const [text, set] = useState('');
   const [priority, setPriority] = useState<Priority>('normal');
   const [brief, detail] = useState('');
-  const [prior, choose] = useState('');
   const follow = name === 'followUp';
+  const [prior, choose] = useState<Pick<TicketSummary, 'id' | 'version'>>(() =>
+    follow && source ? { id: source.id, version: source.version } : { id: '', version: 0 });
   if (follow && !source) return null;
-  const delivered = name === 'issue' ? board.issues.filter(item => item.projectId === project.id &&
-    !item.archived && !item.job && item.stage === 'done') : [];
-  const previous = follow ? source : delivered.find(item => item.id === prior);
+  const delivered = name === 'issue' || follow ? board.issues.filter(item => canReuse(project.id, item)) : [];
+  const previous = delivered.find(item => item.id === prior.id && item.version === prior.version);
+  const stale = !!prior.id && !previous;
   if (name === 'issue' || follow) return <Dialog title={follow ? '发起后续变更' : '新建需求'} onClose={close}>
     <form className="form vertical" onSubmit={e => {
       e.preventDefault();
-      if (prior && !previous) return;
+      if (stale || (follow && !previous)) return;
       const link = previous ? { fromIssue: previous.id, expectedVersion: previous.version } : {};
       void write<TicketView>('/projects/' + project.id + '/issues', { title: text, brief, priority, ...link }, ticket => {
         go('board', ticket.id); notice('需求已创建');
       });
     }}>
-      {(!!delivered.length || !!prior) && <label className="field">沿用已交付需求
-        <select aria-label="沿用已交付需求" value={prior} onChange={e => choose(e.target.value)}>
-          <option value="">不沿用，独立创建</option>
-          {prior && !previous && <option value={prior} disabled>原需求已变化，请重选</option>}
-          {delivered.map(item => <option key={item.id} value={item.id}>{ticketKey(item.number)} · {item.title}</option>)}
-        </select>
-      </label>}
-      {previous && <p>沿用 {ticketKey(previous.number)}「{previous.title}」的范围和标准作为草案。开发前会核对上次交付，测试和评审重新进行。</p>}
       <label className="field">需求标题
         <input value={text} data-focus required maxLength={160} placeholder="一句话描述要做的事" onChange={e => set(e.target.value)}/>
       </label>
       <label className="field"><span>需求描述 <span className="optional">选填</span></span>
-        <textarea value={brief} rows={5} maxLength={12000} onChange={e => detail(e.target.value)} placeholder="谁会用？现在遇到什么问题？期望看到什么结果？"/>
+        <textarea value={brief} rows={3} maxLength={12000} onChange={e => detail(e.target.value)} placeholder="谁会用？现在遇到什么问题？期望看到什么结果？"/>
       </label>
+      {!follow && (!!delivered.length || stale) && <div className="field">
+        <label htmlFor="prior">沿用已交付需求 <span className="optional">选填</span></label>
+        {!prior.id && <Related items={delivered} title={text} brief={brief} select={choose}/>}
+        <select id="prior" aria-label="沿用已交付需求" value={stale ? 'stale' : prior.id}
+          onChange={e => choose(delivered.find(item => item.id === e.target.value) ?? { id: '', version: 0 })}>
+          <option value="">不沿用，独立创建</option>
+          {stale && <option value="stale" disabled>原需求已变化，请重选</option>}
+          {delivered.map(item => <option key={item.id} value={item.id}>{ticketKey(item.number)} · {item.title}</option>)}
+        </select>
+      </div>}
+      {follow && stale && <Callout tone="warn">原需求已变化，请关闭后重新发起。</Callout>}
+      {previous && <p>沿用 {ticketKey(previous.number)}「{previous.title}」的范围和 {previous.criteriaCount} 条标准，重新测试和评审。</p>}
       <div className="row spread"><div className="row subtle"><Icon name="folder"/>{project.name}</div>
         <label className="rank-select"><Rank value={priority}/><select aria-label="优先级" value={priority} onChange={e => setPriority(e.target.value as Priority)}>
           {Object.entries(priorities).map(([v, label]) => <option key={v} value={v}>{label}优先级</option>)}
         </select></label>
       </div>
-      <div className="buttons form-end"><Btn onClick={close}>取消</Btn><Btn type="submit" kind="primary" disabled={busy || !text.trim() || (!!prior && !previous)}>创建需求</Btn></div>
+      <div className="buttons form-end"><Btn onClick={close}>取消</Btn><Btn type="submit" kind="primary" disabled={busy || !text.trim() || stale}>创建需求</Btn></div>
     </form>
   </Dialog>;
   if (name === 'search') {

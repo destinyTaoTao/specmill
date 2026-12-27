@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { affectedSpecs, type PublishedSpec, type SpecBook } from '../../src/shared/studio-specs.js';
+import { suggestHistory } from '../../src/shared/studio-history.js';
 import type { Round } from '../../src/shared/studio.js';
 import { confirmImpacts } from '../../src/server/studio/specifications.js';
 import { git, head, matchesDelivery } from '../../src/server/studio/git.js';
@@ -13,6 +14,25 @@ function publication(number: number, files: string[]): PublishedSpec {
     source: { id: String(number), number, title: '金额' }, revision: 1, round: 1, target: 'commit',
     goal: '计算金额', scope: '', reason: '', questions: [], checks: [{ text: '正数', via: 'case', run: 1 }], files };
 }
+it('suggests only relevant current deliveries from the same project, with a local reason', () => {
+  const first = publication(1, ['old.java']);
+  const current = { ...publication(2, ['src/PetValidator.java']), basis: first.key, root: first.root,
+    mode: 'replace' as const, topic: '宠物名', goal: '过滤空白', checks: [{ text: '保留内部连字符', via: 'case' as const, run: 1 }] };
+  const book = { edition: 2, history: [first, current] };
+  const issues = ['旧版金额', '表单去空白', '宠物名不能为空', '宠物名不能为空', '宠物名不能为空', '宠物名不能为空', '导出订单']
+    .map((title, i) => ({ id: String(i + 1), number: i + 1, title, projectId: i === 2 ? 'other' : 'p',
+      stage: i === 3 ? 'test' as const : 'done' as const, archived: i === 4, job: i === 5 ? { id: 'busy' } : undefined }));
+  const pick = (title: string, brief = '') => suggestHistory('p', issues, book, title, brief);
+  expect(pick('宠物名不能为空')).toMatchObject({ id: '2', match: '宠物名' });
+  expect(pick('修正', 'PetValidator.java')).toMatchObject({ id: '2', match: 'petvalidator' });
+  expect(pick('连字符支持全角')?.id).toBe('2');
+  expect(pick('S-002 补测')?.id).toBe('2');
+  expect(pick('导出订单为 CSV')?.id).toBe('7');
+  for (const text of ['', '宠', '新增需求和测试', 'java', '旧版金额', 'S-001', '开具发票', 'OldPetValidator']) {
+    expect(pick(text)).toBeUndefined();
+  }
+});
+
 it('keeps earlier file associations only on live rules and binds the exact remaining set to delivery', () => {
   const initial = publication(1, ['src/价格.js']);
   const extra = publication(2, ['src/价格.js', 'src/round.js']);

@@ -166,12 +166,13 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     } else await button('发起后续变更').click();
     await page.getByLabel('需求标题').fill(title);
     await button('创建需求').click();
-    await expect(page.getByLabel('验收标准')).toHaveValue(prior.join('\n'));
+    await expect(page.getByLabel('新增验收标准')).toHaveValue('');
     await page.getByLabel('范围与限制').fill(scope);
-    await page.getByLabel('验收标准').fill([...prior, ...added].join('\n'));
+    await page.getByLabel('新增验收标准').fill(added.join('\n'));
     await expect(page.getByText('沿用 ' + prior.length + ' 条 · 新增 ' + added.length + ' 条', { exact: true })).toBeVisible();
     await capture(id + '-criteria');
     const item = await run('确认需求，进入开发', 'confirm');
+    expect(item.criteria).toEqual([...prior, ...added]);
     expect(item.number).toBe(id);
     expect(item.previous?.checks?.map(c => c.regression?.cases.length)).toEqual(prior.map(() => 1));
     expect(item.rounds[0]).toMatchObject({ tests: [], tasks: [] });

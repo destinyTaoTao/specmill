@@ -12,7 +12,7 @@ export function useEdition() {
   const { project, board } = useStudio();
   return board.issues.reduce((v, t) => t.projectId === project.id ? Math.max(v, t.specEdition ?? 0) : v, 0);
 }
-function useSpecs(optional = false) {
+export function useSpecs(optional = false) {
   const { project } = useStudio();
   const edition = useEdition();
   return useData<SpecBook>(optional && !edition ? '' : '/projects/' + project.id + '/specs?edition=' + edition);

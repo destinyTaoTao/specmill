@@ -28,6 +28,10 @@ function Clarify() {
   const data = { goal, scope, criteria: criteria.split('\n').map(c => c.trim()).filter(Boolean), questions };
   const available = board.agents.codex || board.agents.pi;
   const prior = ticket.previous?.checks;
+  const [editAll, showAll] = useState(false);
+  const inherited = prior?.map(row => row.text).join('\n') ?? '';
+  const intact = !!inherited && (criteria === inherited || criteria.startsWith(inherited + '\n'));
+  const append = intact && !editAll;
   const changes = prior && ruleChanges(prior.map(row => row.text), data.criteria);
   const missing = questions.filter(q => !q.answer.trim()).length;
   const ready = !!goal.trim() && data.criteria.length && missing === 0 && !prompt.trim() && !!title.trim();
@@ -46,7 +50,7 @@ function Clarify() {
       <div><Btn small kind="link" onClick={draft.reset}>使用已保存的版本</Btn></div></Callout>}
     {draft.ephemeral && <Callout tone="warn">浏览器无法保留临时输入，请在刷新前保存草案。</Callout>}
     {ticket.changeReason && <Callout>本次变更 · {ticket.changeReason}</Callout>}
-    {ticket.previous && <Callout>沿用「{ticket.previous.title}」的范围和标准。修改标准后需要重新关联测试。</Callout>}
+    {ticket.previous && <Callout>沿用「{ticket.previous.title}」的范围和标准。改写的标准需要重新关联测试。</Callout>}
     <details className="original">
       <summary><span className="original-label">最初的想法</span><span className="ellipsis">{ticket.brief || ticket.title}</span></summary>
       <p>{ticket.brief || ticket.title}</p>
@@ -95,16 +99,21 @@ function Clarify() {
         </form>}
         {!questions.length && !add && <p className="hint">没有疑问可以直接写验收标准。</p>}
       </div>
-      <label className="field">
-        <span>验收标准 <span className="optional">一行一条</span></span>
-        <textarea rows={Math.min(10, Math.max(3, data.criteria.length + 1))} value={criteria} aria-label="验收标准"
-          placeholder={'怎样才算完成？例如\n订单金额为 99 元时免运费\n低于 99 元时收取 6 元'} onChange={e => draft.edit({ criteria: e.target.value })}/>
-      </label>
       {changes && <details className="criteria">
         <summary>沿用 {changes.retained.length} 条 · 新增 {changes.added.length} 条{changes.removed.length > 0 && ' · 不再沿用 ' + changes.removed.length + ' 条'}</summary>
         {prior?.map((c, i) => <p key={i}>{changes.removed.includes(c.text) ? '不再沿用' :
           c.regression ? '需重跑 ' + c.regression.cases.length + ' 个用例' : '需重新验证'}　{c.text}</p>)}
       </details>}
+      <div className="field">
+        <div className="row spread">
+          <label htmlFor="criteria">{append ? '新增验收标准' : '验收标准'} <span className="optional">一行一条</span></label>
+          {intact && <Btn small kind="link" onClick={() => showAll(!editAll)}>{append ? '编辑全部标准' : '只填新增标准'}</Btn>}
+        </div>
+        <textarea id="criteria" rows={append ? 3 : Math.min(10, Math.max(3, data.criteria.length + 1))}
+          value={append ? criteria.slice(inherited.length + 1) : criteria} aria-label={append ? '新增验收标准' : '验收标准'}
+          placeholder={append ? '本次需要额外验证什么？没有新增可留空' : '怎样才算完成？例如\n订单金额为 99 元时免运费\n低于 99 元时收取 6 元'}
+          onChange={e => draft.edit({ criteria: append && e.target.value ? inherited + '\n' + e.target.value : append ? inherited : e.target.value })}/>
+      </div>
     </fieldset>
     <div className="action-end">
       <span className="hint">{missing ? '还有 ' + missing + ' 个问题待回答' : !data.criteria.length ? '填写至少一条验收标准' :

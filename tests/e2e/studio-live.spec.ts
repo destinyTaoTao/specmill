@@ -163,6 +163,7 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     await button('发起后续变更').click();
     await page.getByLabel('需求标题').fill('增加相反数的回归用例');
     await button('创建需求').click();
+    await button('编辑全部标准').click();
     await expect(page.getByLabel('验收标准')).toHaveValue(criteria.join('\n'));
     const additional = '用 node:test 验证 100 和 -100 以两种顺序相加都等于零';
     await page.getByLabel('要实现什么').fill('保持整数加法和已有验证，补充相反数测试。只修改 sum.test.cjs，按本次三条标准分别写测试。');
