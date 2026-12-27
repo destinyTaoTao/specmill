@@ -1,4 +1,4 @@
-import type { TaskPlan, Ticket, Worker } from './studio.js';
+import type { Round, TaskPlan, Ticket, Worker } from './studio.js';
 import { isMaven, javaMarkers, matchingCases } from './studio-checks.js';
 
 export const filename = (path: string) => path.split('/').at(-1)!;
@@ -111,6 +111,34 @@ export function focusedRepair(tasks: TaskPlan[], paths: string[], part: 'code' |
   if (task.inputs?.length || task.context?.some(path => path !== other)) return;
   return { title: part === 'code' ? '修正实现' : '补强测试', worker: task.worker,
     files: [pair[part]], context: [other], instructions: '' };
+}
+
+// Logs are untrusted. Match a complete Spring Java Format failure against
+// this checkout's changed task files. Never copy commands or paths from logs.
+export function formattingRepair(round: Round): TaskPlan | undefined {
+  const run = round.tests.at(-1);
+  if (!run || !isMaven(run) || run.passed || run.report || run.unverified || round.baseline ||
+    !round.directory || !round.target || run.target !== round.target) return;
+  const lines = run.output.split(/\r?\n/);
+  const heading = /^\[ERROR\] Failed to execute goal io\.spring\.javaformat:spring-javaformat-maven-plugin:[\w.-]+:validate .*: Formatting violations found in the following files:$/;
+  const start = lines.findIndex(line => heading.test(line));
+  if (start < 0 || lines.some((line, i) => i !== start && heading.test(line))) return;
+  const root = round.directory.replaceAll('\\', '/') + '/';
+  const changed = round.tasks.filter(t => t.status === 'done').flatMap(t => t.files)
+    .filter(p => p.endsWith('.java') && round.files?.includes(p));
+  const files: string[] = [];
+  let i = start + 1;
+  for (; i < lines.length; i++) {
+    const path = lines[i].match(/^\[ERROR\]\s+\* (.+)$/)?.[1].replaceAll('\\', '/');
+    if (!path) break;
+    const file = changed.find(p => root + p === path);
+    if (!file || files.includes(file) || files.length >= 16) return;
+    files.push(file);
+  }
+  if (lines[i]?.trimEnd() === '[ERROR]') i++;
+  if (!files.length || lines[i] !== '[ERROR] Run `spring-javaformat:apply` to fix.') return;
+  return { worker: 'manual', title: '整理 Java 格式', files,
+    instructions: '仅按 Spring Java Format 整理以下文件，保留代码逻辑和测试断言，改完重新运行 mvn test。\n' + files.join('\n') };
 }
 
 // Narrow a multi-task repair only when the failing suite, numbered check and

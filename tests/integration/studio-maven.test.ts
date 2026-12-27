@@ -7,7 +7,7 @@ import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { comparisonState } from '../../src/shared/studio-comparison.js';
-import { failedImplementation } from '../../src/shared/studio-assignment.js';
+import { failedImplementation, formattingRepair } from '../../src/shared/studio-assignment.js';
 import { finishComparison, startComparison } from '../../src/server/studio/comparison.js';
 import { checkTestSelection, javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
 import { attentionFor, nextStep, type TestCase, type TestResult, type Ticket } from '../../src/shared/studio.js';
@@ -133,6 +133,41 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('drafts a manual format repair only for a complete list of just-changed files from the current Maven checkout', () => {
+  const round = ticket().rounds[0];
+  const file = 'src/test/java/orders/StockTests.java';
+  const other = 'src/main/java/orders/Stock.java';
+  round.files = [other, file];
+  round.tasks = [{ worker: 'pi', title: '实现', files: round.files, instructions: '', status: 'done' }];
+  round.directory = 'C:\\Local Example\\merged';
+  const heading = '[ERROR] Failed to execute goal io.spring.javaformat:spring-javaformat-maven-plugin:0.0.48:validate ' +
+    '(default) on project orders: Formatting violations found in the following files:';
+  const one = '[ERROR]  * C:\\Local Example\\merged\\src\\test\\java\\orders\\StockTests.java';
+  const last = '[ERROR] Run `spring-javaformat:apply` to fix.';
+  const output = ['never-share-this-log', heading, one, '[ERROR] ', last].join('\r\n');
+  const failed: TestResult = { ...result([], false), output, report: undefined };
+  round.tests = [failed];
+  const task = formattingRepair(round);
+  expect(task).toMatchObject({ files: [file], worker: 'manual' });
+  expect(task?.instructions).toContain('Spring Java Format');
+  expect(JSON.stringify(task)).not.toMatch(/never-share|Local Example|:apply/);
+  for (const change of [
+    { passed: true }, { source: 'manual' as const }, { target: 'other' }, { command: 'npm test' },
+    { report: result([example]).report }, { unverified: true }, { output: one },
+    { output: output.replace(last, '') }, { output: output.replace('merged', 'elsewhere') },
+    { output: output.replace('StockTests.java', 'Unknown.java') },
+    { output: output.replace(one, one + '\n' + one) },
+    { output: output.replace(last, '[ERROR]  * /tmp/' + file + '\n' + last) },
+    { output: output.replace('StockTests.java', '..\\orders\\StockTests.java') },
+  ]) expect(formattingRepair({ ...round, tests: [failed, { ...failed, ...change }] })).toBeUndefined();
+  expect(formattingRepair({ ...round, files: [other] })).toBeUndefined();
+  expect(formattingRepair({ ...round, tasks: [] })).toBeUndefined();
+  expect(formattingRepair({ ...round, baseline: true })).toBeUndefined();
+  round.directory = '/work/merged';
+  failed.output = [heading, ...[file, other].map(p => '[ERROR]  * /work/merged/' + p), last].join('\n');
+  expect(formattingRepair(round)?.files).toEqual([file, other]);
+});
+
 it('offers a narrow repair only for one numbered assertion tied to a unique upstream change', () => {
   const issue = ticket(), round = issue.rounds[0];
   const code = 'orders/src/main/java/example/Stock.java', test = 'orders/src/test/java/example/StockTests.java';

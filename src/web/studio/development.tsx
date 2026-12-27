@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { failedImplementation, filename, focusedRepair, pairTasks, suggestPair, suggestSplit } from '../../shared/studio-assignment';
+import { failedImplementation, filename, focusedRepair, formattingRepair, pairTasks, suggestPair, suggestSplit } from '../../shared/studio-assignment';
 import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputsReady, previewPlan, taskInputs } from '../../shared/studio-inputs';
@@ -95,10 +95,17 @@ function Plan() {
     return (index % 2 === 0 && agents.codex) || (agents.codex && !agents.pi) ? 'codex' : agents.pi ? 'pi' : 'manual';
   }
   const blank = (i: number): TaskPlan => ({ title: i ? '' : ticket.title, instructions: '', files: [], context: [], worker: available(i) });
-  const draft = useDraft<{ tasks: TaskPlan[]; base?: string }>(ticket.id + ':plan:' + round.number, {
-    tasks: ticket.suggestions?.length ? ticket.suggestions : [blank(0)],
-  });
   const catalog = files.value;
+  const previous = ticket.rounds.at(-2);
+  const repair = previous?.target && previous.target === round.parent && previous.revision === round.revision;
+  const format = useMemo(() => {
+    if (!repair || !previous || !catalog || catalog.base !== previous.target || ticket.suggestions?.length) return;
+    const task = formattingRepair(previous);
+    if (task && round.reason === task.instructions && task.files.every(path => catalog.paths.includes(path))) return task;
+  }, [repair, previous, catalog, round.reason, ticket.suggestions]);
+  const draft = useDraft<{ tasks: TaskPlan[]; base?: string }>(ticket.id + ':plan:' + round.number, {
+    tasks: ticket.suggestions?.length ? ticket.suggestions : [format ?? blank(0)],
+  });
   const changes = useMemo(() => coverage(ticket).filter(row => !row.regression), [ticket]);
   const local = useMemo(() => {
     if (!catalog || catalog.limited || draft.dirty || round.reason || ticket.suggestions?.length) return;
@@ -110,8 +117,6 @@ function Plan() {
   const set = (tasks: TaskPlan[]) => draft.edit({ tasks,
     base: !round.planBase && tasks.some(t => t.files.length || t.context?.length || t.inputs?.length)
       ? planBase ?? catalog?.base : undefined });
-  const previous = ticket.rounds.at(-2);
-  const repair = previous?.target && previous.target === round.parent && previous.revision === round.revision;
   const reuse = repair && !draft.dirty && !ticket.suggestions?.length && previous.tasks.length ? () => {
     // Copy only the editable assignment. Never reuse directories, job state
     // or a prior authorization, even if the same files are involved.

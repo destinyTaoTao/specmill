@@ -503,6 +503,62 @@ test('a committed root POM suggests Maven without authorizing a run or resetting
   } finally { await finish(); }
 });
 
+test('keeps a recognized formatting failure local, editable and separate from running a command', async ({ page }) => {
+  const { repo, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true }).last();
+  try {
+    await openPlan(page, origin, repo);
+    const endpoint = origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
+    const issue: TicketView = await (await page.request.get(endpoint)).json();
+    const target = 'b'.repeat(40), file = 'src/test/java/StockTests.java';
+    issue.stage = 'test'; issue.base = target;
+    delete issue.suggestions;
+    const round = issue.rounds[0];
+    round.target = target; round.directory = '/work/merged'; round.files = [file];
+    round.tasks = [{ title: '检查总价', instructions: '', status: 'done', worker: 'pi', files: [file] }];
+    const output = [
+      'private build output',
+      '[ERROR] Failed to execute goal io.spring.javaformat:spring-javaformat-maven-plugin:0.0.48:validate ' +
+        '(default) on project orders: Formatting violations found in the following files:',
+      '[ERROR]  * /work/merged/' + file, '[ERROR] ', '[ERROR] Run `spring-javaformat:apply` to fix.',
+    ].join('\n');
+    round.tests = [{ target, command: 'mvn test', source: 'runner', passed: false, output, at: new Date().toISOString() }];
+    const actions: string[] = [];
+    await page.route(endpoint + '/files', route => route.fulfill({ json: { base: target, paths: [file], limited: false } }));
+    await page.route(endpoint, async route => {
+      if (route.request().method() === 'POST') {
+        const { kind, reason } = route.request().postDataJSON();
+        actions.push(kind);
+        issue.stage = 'develop';
+        issue.rounds.push({ number: 2, parent: target, reason, revision: round.revision, tasks: [], tests: [] });
+        issue.version++;
+      }
+      await route.fulfill({ json: issue });
+    });
+    await page.reload();
+    await button('退回开发').click();
+    const reason = page.getByLabel('需要修正什么');
+    await expect(reason).toHaveValue(/Spring Java Format.*\nsrc\/test\/java\/StockTests.java/);
+    await expect(reason).not.toHaveValue(/private|\/work|:apply/);
+    await expect(page.getByText(/不会自动运行命令/)).toBeVisible();
+    await reason.fill('重查实现');
+    await expect(page.getByText(/不会自动运行命令/)).toHaveCount(0);
+    await button('取消').click();
+    expect(actions).toEqual([]);
+    await button('退回开发').click();
+    await page.getByRole('dialog').getByRole('button', { name: '退回开发' }).click();
+    await expect(page.getByLabel('执行者 1')).toHaveValue('manual');
+    await expect(button('移除 ' + file)).toBeVisible();
+    await expect(button('创建工作目录')).toBeEnabled();
+    await screenshot('format-assignment');
+    await page.getByLabel('任务名称 1').fill('只检查测试文件格式');
+    await page.reload();
+    await expect(page.getByLabel('任务名称 1')).toHaveValue('只检查测试文件格式');
+    await expect(button('创建工作目录')).toBeEnabled();
+    expect(actions).toEqual(['return']);
+  } finally { await finish(); }
+});
+
 test('keeps numbered existing tests as an editable draft until the owner saves the exact report positions', async ({ page }) => {
   const { repo, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

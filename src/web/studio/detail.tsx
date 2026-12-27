@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { canVerifyExisting, nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
 import { countLabel, coverage, outcome, repairHint } from '../../shared/studio-checks';
+import { formattingRepair } from '../../shared/studio-assignment';
 import { comparisonHint } from './comparison';
 import { download, stamp, type Diff } from './api';
 import { Icon, type IconName } from './icons';
@@ -239,7 +240,8 @@ function Changes() {
 export function ReturnDialog({ revise, close }: {revise: boolean; close: () => void}) {
   const { act, busy, go, route, ticket } = useStudio();
   const hint = revise ? '' : ticket.stage === 'test' ? repairHint(ticket) : ticket.stage === 'review' ? comparisonHint(ticket) : '';
-  const [reason, set] = useState(hint);
+  const format = !revise && !hint && ticket.stage === 'test' && formattingRepair(ticket.rounds.at(-1)!);
+  const [reason, set] = useState(format ? format.instructions : hint);
   const title = revise ? '变更需求' : '退回开发';
   return <Dialog title={title} onClose={close} wide={!!hint}>
     <form className="form vertical" onSubmit={async e => {
@@ -252,6 +254,7 @@ export function ReturnDialog({ revise, close }: {revise: boolean; close: () => v
       <label className="field">{revise ? '变更原因' : '需要修正什么'}
         <textarea data-focus value={reason} required maxLength={6000} onChange={e => set(e.target.value)} rows={hint ? 8 : 4}/></label>
       {hint && <p className="hint">已带入待修复用例名，可直接修改。分工或开发时会把这段说明发给所选 Agent，不会附上测试日志。</p>}
+      {format && reason === format.instructions && <p className="hint">核对文件后会带入手动任务，由你在独立目录整理格式。不会自动运行命令。</p>}
       <div className="buttons"><Btn onClick={close}>取消</Btn><Btn kind="primary" type="submit" disabled={busy || !reason.trim()}>{title}</Btn></div>
     </form>
   </Dialog>;
