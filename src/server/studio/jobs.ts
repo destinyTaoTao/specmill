@@ -177,7 +177,7 @@ type Running = { id: string; abort: AbortController; done: Promise<void>; kind: 
 export class Jobs {
   readonly agents: Agents;
   private running = new Map<string, Running>();
-  constructor(private db: StudioStore, options: StudioOptions) { this.agents = new Agents(options); }
+  constructor(private db: StudioStore, private options: StudioOptions) { this.agents = new Agents(options); }
   async close() {
     for (const job of this.running.values()) if (job.kind !== 'apply') job.abort.abort();
     await Promise.allSettled([...this.running.values()].map(j => j.done));
@@ -216,7 +216,8 @@ export class Jobs {
     const ticket = this.db.read(id);
     const job = ticket.job!;
     const abort = new AbortController();
-    let work = new Work(this.db, this.agents, ticket, input, abort.signal);
+    const step = (issue: Ticket, data: Input) => new Work(this.db, this.agents, issue, data, abort.signal, this.options.beforeMaven);
+    let work = step(ticket, input);
     const execute = async () => {
       for (;;) {
         await work.start();
@@ -234,7 +235,7 @@ export class Jobs {
         } else {
           const data = { ...next.data, expectedVersion: issue.version };
           validateJob(issue, next.kind, data, this.agents, this.db.project(issue.projectId).repo, { id: job.id, flow });
-          work = new Work(this.db, this.agents, issue, data, abort.signal);
+          work = step(issue, data);
         }
         this.db.save(issue);
         this.db.view(id);
@@ -262,7 +263,7 @@ class Work {
   private source: string;
   private repo!: Repository;
   constructor(private db: StudioStore, private agents: Agents, private initial: Ticket,
-    private input: Input, private signal: AbortSignal) {
+    private input: Input, private signal: AbortSignal, private beforeMaven: StudioOptions['beforeMaven']) {
     this.source = db.project(initial.projectId).repo;
   }
   private read() {
@@ -324,6 +325,7 @@ class Work {
       await this.repo.checkTarget(round);
       const dir = await this.repo.worktree(round.target!, 'format', this.signal);
       await this.repo.checkTarget({ directory: dir, target: round.target });
+      await this.beforeMaven?.(dir, 'format');
       await formatJava(dir, this.signal);
       const result = await this.repo.collectFormatting(this.initial, dir, files, this.signal);
       this.save(issue => {
@@ -345,6 +347,7 @@ class Work {
       const fresh = (this.input.runner === 'maven' && await this.repo.hasMavenOutput(round.directory!, this.signal)) ||
         this.input.kind === 'resumeFlow';
       const checkout = fresh ? await this.freshCheckout(round) : round;
+      if (this.input.runner === 'maven') await this.beforeMaven?.(checkout.directory!, 'test');
       const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal);
       await this.repo.checkTarget(checkout);
       if (this.input.runner === 'maven' && !round.baseline && (result.passed || result.report?.failed)) {
@@ -361,6 +364,10 @@ class Work {
     } else if (kind === 'compare') {
       await this.repo.checkTarget(round);
       const checkout = await this.repo.comparisonCheckout(this.initial.base, round.target!, this.signal);
+      if (this.beforeMaven) {
+        await this.repo.checkTarget(checkout);
+        await this.beforeMaven(checkout.directory, 'compare');
+      }
       const result = await testCode(checkout.directory, checkout.target, { runner: 'maven', trusted: true }, this.signal);
       await this.repo.checkTarget(checkout);
       await this.repo.checkTarget(round);

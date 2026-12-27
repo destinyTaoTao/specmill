@@ -10,7 +10,11 @@ export type Invocation = {
   worker: Engine; repo: string; prompt: string;
 };
 export type Ask = (input: Invocation, signal: AbortSignal) => Promise<string>;
-export type StudioOptions = { ask?: Ask };
+export type StudioOptions = {
+  ask?: Ask;
+  /** Host-only inspection of a checked-out tree before a real Maven run. */
+  beforeMaven?: (dir: string, step: 'test' | 'format' | 'compare') => void | Promise<void>;
+};
 const available = (p: string | undefined) => p && isAbsolute(p) && existsSync(p) && statSync(p).isFile();
 function localBinaries() {
   const windows = process.platform === 'win32';
@@ -81,7 +85,8 @@ export const refinePrompt = [
   'Format: {"goal":"...","scope":"...","criteria":["..."],"questions":["..."],"tasks":[{"title":"...","instructions":"...","files":["..."],"worker":"codex"}]}. worker must be "codex" or "pi". If repository context is insufficient use tasks: [].',
 ].join('\n');
 export const developPrompt = [
-  'If checks is present, it lists the 1-based spec.criteria assigned to this task. Implement your part of those checks within the allowed files. Use the original indices, never renumber or claim test results.',
+  'The spec is the final acceptance target. checks lists the 1-based spec.criteria this task owns. Keep the original indices. Never renumber or claim test results.',
+  'For implementation, instructions define the scope of THIS pass. If they explicitly stage the work, do only the requested part now, even if another assigned check will fail until a later pass. Explain any deferral in summary. For tests, cover the full assigned acceptance criteria regardless of missing implementation. Never weaken assertions to match the code.',
   'For any 1-based spec.regressionCriteria keep the original tests, names, markers and assertions unchanged. Only add new tests for new behavior.',
   'Implement just the assigned task, including the requested fixes, against the given file contents. Files named in inputs are the actual read-only results of completed peer tasks. Only edit files with writable=true. Use exact relative paths and preserve existing public APIs unless required.',
   'If assigned tests, prefix Node test titles or Python unittest method docstrings with the corresponding spec.testMarkers entry and one space. Use the exact marker only for an acceptance criterion the case directly checks. Use distinct titles and meaningful assertions. Never claim coverage through a title alone.',

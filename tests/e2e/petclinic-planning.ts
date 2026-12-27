@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import type { Round, TaskPlan } from '../../src/shared/studio.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,6 +10,38 @@ import { accents, criteria, edges, forms, git, hyphen, inspect, lines, lookup, m
 export const history = [...criteria, spaces, accents, ...forms, lookup, ...required, edges, hyphen, ...lines];
 export const keys = [1, 1, 1, 2, 3, 4, 4, 4, 2, 3, 3, 2, 3, 4, 4];
 export const controller = 'src/main/java/' + owner + 'PetController.java';
+
+const sorted = (files: string[]) => [...files].sort();
+// All other editable paths stay forbidden. Read-only domain references can
+// include the public sample's Pet and BaseEntity definitions, for example.
+const domainSource = /^src\/(main|test)\/java\/org\/springframework\/samples\/petclinic\/(owner|model)\/[A-Za-z]+\.java$/;
+export const testFile = (file: string) => file === tests || file === mvc;
+export const scope = (tasks: TaskPlan[]) => tasks.map(t => ({ worker: t.worker, files: t.files,
+  context: t.context ?? [], inputs: t.inputs ?? [], checks: t.checks ?? [] }));
+
+export function checkScope(tasks: TaskPlan[], files: string[], numbers: number[]) {
+  expect(sorted(tasks.flatMap(t => t.files))).toEqual(sorted(files));
+  expect(tasks.every(t => (t.worker === 'codex' || t.worker === 'pi') &&
+    (t.context ?? []).every(p => domainSource.test(p)) && (t.inputs ?? []).every(p => files.includes(p)))).toBe(true);
+  expect([...new Set(tasks.flatMap(t => t.checks ?? []))].sort((a, b) => a - b)).toEqual(numbers);
+}
+
+export function checkInputs(dev: Round) {
+  for (const task of dev.tasks) {
+    expect(task.status).toBe('done');
+    const dir = task.directory!;
+    if (!task.inputs?.length) expect(task.start).toBe(dev.parent);
+    else {
+      expect(git(dir, 'rev-parse', task.start + '^')).toBe(dev.parent);
+      expect(git(dir, 'diff', '--name-only', dev.parent, task.start!).split('\n')).toEqual(sorted(task.inputs));
+      for (const path of task.inputs) {
+        const producer = dev.tasks.find(t => t.files.includes(path))!;
+        expect(git(dir, 'rev-parse', task.start + ':' + path)).toBe(git(dir, 'rev-parse', producer.commit + ':' + path));
+      }
+    }
+    expect(git(dir, 'diff', '--name-only', task.start!, task.commit!).split('\n')).toEqual(sorted(task.files));
+  }
+}
 
 // Keep quoted text and individual tokens intact when wrapping long calls.
 const tokens = (s: string) => s.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w$]+|\S/g);
@@ -38,10 +71,10 @@ export function audit(repo: string) {
 
 // Keep these inputs on the requirement, shared by planner, implementer and
 // reviewer. The owner does not have to author separate task descriptions.
-const style = '遵守项目的 Spring Java Format。只改相关行，保留已有方法、注释和导入，制表符缩进，空行无空格。' +
+export const style = '遵守项目的 Spring Java Format。只改相关行，保留已有方法、注释和导入，制表符缩进，空行无空格。' +
   '新测试仅在对应测试类末尾追加，每条新增标准一个独立的 @Test void 方法，前缀取对应 javaMarkers，方法之间及类结束前留空行。' +
   '所有特殊字符用 Java 反斜线转义，包括全角字母、数字和短横线，例如全角小写 t 写成 \\uFF54。保留原断言。';
-const unit = '查询测试只用 Owner、Pet、new、setName、getName、addPet、getPet、assertEquals 和变量 owner、pet、other。';
+export const unit = '查询测试只用 Owner、Pet、new、setName、getName、addPet、getPet、assertEquals 和变量 owner、pet、other。';
 const form = '表单测试沿用已有 s004v1c14_ 新增和 s004v1c15_ 编辑的 MockMvc 请求、status 和 view 断言及换行缩进。' +
   '只按要求更换 id、name 和 attributeHasFieldErrorCode 的错误码。';
 

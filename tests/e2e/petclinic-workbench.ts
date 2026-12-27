@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TicketView, Worker } from '../../src/shared/studio.js';
-import { clonePetclinic, git, main, mvc, pin, source, tests, validator } from './petclinic-fixture.js';
+import { clonePetclinic, git, main, mvc, pin, source, tests, validator, type TrialDepth } from './petclinic-fixture.js';
+import type { StudioOptions } from '../../src/server/studio/agents.js';
 
 const format = '保留未涉及的每一行和已有注释。制表符缩进，空行无空格，方法之间及类结束前空一行。不增加注释、依赖或构建配置。';
 type Task = { worker: Worker; file: string; context: string[]; text: string };
 
 type Trial = {
-  from: string; depth: 2 | 5 | 7 | 10; port: number; initialRevision: 1 | 2; useSuggestions?: true;
+  from: string; depth: Exclude<TrialDepth, 1>; port: number; initialRevision: 1 | 2; useSuggestions?: true;
+  beforeMaven?: StudioOptions['beforeMaven'];
   audit: (repo: string, first: string) => void;
   inspect: (dir: string, base: string, file: string, ids: string[]) => void;
 };
@@ -119,7 +121,7 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     return item;
   };
   let calls = 0;
-  const deliver = async (id: number, target: string, retained: number, added: number, files: string[]) => {
+  const deliver = async (id: number, target: string, retained: number, added: number, files: string[], reviewed?: TicketView) => {
     const before = git(repo, 'rev-parse', 'HEAD');
     const report = async (item: TicketView) => {
       const r = item.rounds.find(r => r.target === target)!;
@@ -131,9 +133,12 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
       expect(r.evidence!.every(e => e.run === r.tests.length)).toBe(true);
       await capture(id + '-review');
     };
-    await expect(page.getByLabel('评审人 1')).toHaveValue('codex');
-    await expect(page.getByLabel('评审人 2')).toHaveValue('pi');
-    let item = await run('发起并行评审', 'review');
+    if (!reviewed) {
+      await expect(page.getByLabel('评审人 1')).toHaveValue('codex');
+      await expect(page.getByLabel('评审人 2')).toHaveValue('pi');
+    }
+    let item = reviewed ?? await run('发起并行评审', 'review');
+    expect(item.rounds.at(-1)!.review?.panel.map(r => r.worker)).toEqual(['codex', 'pi']);
     await report(item);
     if (item.rounds.at(-1)!.review?.state === 'disputed') {
       await page.getByLabel('补充讨论依据').fill('请按冻结标准和实际代码独立复查所有意见。已有标准已在当前提交重跑，需修改的问题仍请列出编号。');
@@ -186,16 +191,17 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     await button('查看来源 S-00' + id).click();
     await expect(button('发起后续变更')).toBeVisible();
   };
-  async function connect(first: string, previous: string[], keys: number[], units: number[], passed: number) {
+  async function connect(first: string, previous: string[], keys: number[], units: number[], passed: number,
+    files = [main, tests, validator, mvc]) {
     expect(keys).toHaveLength(previous.length);
     await page.getByLabel('需求标题').fill('核验已有宠物名查询与表单规则');
     await button('创建需求').click();
     await page.getByText('范围与限制', { exact: true }).click();
-    await page.getByLabel('范围与限制').fill('核验现有查找、新增和编辑行为。只核对本次指定的四个文件。');
+    await page.getByLabel('范围与限制').fill('核验现有查找、新增和编辑行为。只核对本次指定的文件。');
     await page.getByLabel('验收标准').fill(previous.join('\n'));
     await run('确认需求，进入开发', 'confirm');
     await button('核验已有功能').click();
-    for (const file of [main, tests, validator, mvc]) await add('核验文件', file);
+    for (const file of files) await add('核验文件', file);
     await run('准备测试', 'baseline');
     const baseline = (await verify(passed)).rounds[0];
     expect(baseline.target).toBe(first);
@@ -280,7 +286,7 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
 }
 
 export async function exercisePetclinic(page: Page, trial: Trial,
-  exercise: (fixture: ReturnType<typeof controls> & { first: string; repo: string }) => Promise<void>) {
+  exercise: (fixture: ReturnType<typeof controls> & { first: string; repo: string; restart: () => Promise<void> }) => Promise<void>) {
   page.setDefaultTimeout(30000);
   const upstream = await realpath(trial.from);
   const pkg = resolve(process.env.SPECMILL_TEST_PACKAGE_DIR ?? '.');
@@ -298,6 +304,22 @@ export async function exercisePetclinic(page: Page, trial: Trial,
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   let app: Awaited<ReturnType<typeof buildApp>> | undefined;
+  async function open() {
+    const launchToken = randomUUID();
+    app = await buildApp({ port, webDir: join(pkg, 'dist'), dataDir: join(root, 'data'),
+      studio: { beforeMaven: trial.beforeMaven }, ownerToken: randomUUID(), agentToken: randomUUID(), launchToken });
+    await app.listen({ host: '127.0.0.1', port });
+    await page.goto(origin + '/#start=' + launchToken);
+  }
+  async function restart() {
+    const url = page.url();
+    await page.goto('about:blank');
+    await app!.close();
+    app = undefined;
+    await open();
+    await expect(page.locator('.local .version')).toBeVisible();
+    await page.goto(url);
+  }
   try {
     ['SPECMILL_REAL_CODEX', 'SPECMILL_REAL_PI', 'SPECMILL_REAL_PI_MODEL'].forEach((key, i) => {
       if (process.env[key]) process.env[agents[i]] = process.env[key];
@@ -305,24 +327,20 @@ export async function exercisePetclinic(page: Page, trial: Trial,
     clonePetclinic(root, upstream, repo, trial.depth);
     const first = git(repo, 'rev-parse', 'HEAD');
     trial.audit(repo, first);
-    const launchToken = randomUUID();
-    app = await buildApp({ port, webDir: join(pkg, 'dist'), dataDir: join(root, 'data'),
-      ownerToken: randomUUID(), agentToken: randomUUID(), launchToken });
-    await app.listen({ host: '127.0.0.1', port });
     await page.setViewportSize({ width: 1440, height: 960 });
-    await page.goto(origin + '/#start=' + launchToken);
+    await open();
     await page.getByLabel('项目目录').fill(repo);
     await expect(page.getByLabel('项目名称')).toHaveValue('Spring Petclinic');
     await ui.button('创建项目').click();
     const { version } = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8'));
     await expect(page.locator('.local .version')).toHaveText('v' + version);
-    await exercise({ ...ui, first, repo });
+    await exercise({ ...ui, first, repo, restart });
     expect(git(repo, 'remote')).toBe('');
     expect(git(repo, 'status', '--porcelain')).toBe('');
     expect(git(upstream, 'rev-parse', 'HEAD')).toBe(first);
     expect(errors).toEqual([]);
     if (captures) {
-      const since = ({ 2: 'since-061', 5: 'since-070', 7: 'since-080', 10: 'since-090' } as const)[trial.depth];
+      const since = ({ 2: 'since-061', 5: 'since-070', 7: 'since-080', 10: 'since-090', 14: 'since-0100' } as const)[trial.depth];
       for (const [name, start] of [[since, first], ['complete', pin]]) await writeFile(join(captures, 'petclinic-' + name + '.patch'),
         git(repo, 'diff', '--no-ext-diff', '--full-index', start, 'HEAD') + '\n');
     }

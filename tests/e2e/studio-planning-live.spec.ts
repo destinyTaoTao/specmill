@@ -1,41 +1,13 @@
 import { expect, test } from '@playwright/test';
 import type { Round, TaskPlan } from '../../src/shared/studio.js';
 import { git, main, mvc, source, tests, validator } from './petclinic-fixture.js';
-import { audit, checkChange, controller, edit, formatTrial, history, keys, paste, tab, width } from './petclinic-planning.js';
+import {
+  audit, checkChange, checkInputs, checkScope, controller, edit, formatTrial, history, keys, paste, scope, tab, testFile, width,
+} from './petclinic-planning.js';
 import { exercisePetclinic } from './petclinic-workbench.js';
 
 const sorted = (files: string[]) => [...files].sort();
 const approved = [main, tests, validator, mvc, controller];
-// All other editable paths stay forbidden. Read-only domain references can
-// include the public sample's Pet and BaseEntity definitions, for example.
-const domainSource = /^src\/(main|test)\/java\/org\/springframework\/samples\/petclinic\/(owner|model)\/[A-Za-z]+\.java$/;
-const testFile = (file: string) => file === tests || file === mvc;
-const scope = (tasks: TaskPlan[]) => tasks.map(t => ({ worker: t.worker, files: t.files,
-  context: t.context ?? [], inputs: t.inputs ?? [], checks: t.checks ?? [] }));
-
-function checkScope(tasks: TaskPlan[], files: string[], numbers: number[]) {
-  expect(sorted(tasks.flatMap(t => t.files))).toEqual(sorted(files));
-  expect(tasks.every(t => (t.worker === 'codex' || t.worker === 'pi') &&
-    (t.context ?? []).every(p => domainSource.test(p)) && (t.inputs ?? []).every(p => files.includes(p)))).toBe(true);
-  expect([...new Set(tasks.flatMap(t => t.checks ?? []))].sort((a, b) => a - b)).toEqual(numbers);
-}
-
-function checkInputs(dev: Round) {
-  for (const task of dev.tasks) {
-    expect(task.status).toBe('done');
-    const dir = task.directory!;
-    if (!task.inputs?.length) expect(task.start).toBe(dev.parent);
-    else {
-      expect(git(dir, 'rev-parse', task.start + '^')).toBe(dev.parent);
-      expect(git(dir, 'diff', '--name-only', dev.parent, task.start!).split('\n')).toEqual(sorted(task.inputs));
-      for (const path of task.inputs) {
-        const producer = dev.tasks.find(t => t.files.includes(path))!;
-        expect(git(dir, 'rev-parse', task.start + ':' + path)).toBe(git(dir, 'rev-parse', producer.commit + ':' + path));
-      }
-    }
-    expect(git(dir, 'diff', '--name-only', task.start!, task.commit!).split('\n')).toEqual(sorted(task.files));
-  }
-}
 
 test('Petclinic: confirm local and agent plans, check file dependencies and repair a deferred rule', async ({ page }) => {
   test.skip(process.env.SPECMILL_REAL_PLANNING !== '1', 'Opt in to a public Petclinic checkout, Maven, Codex and Pi.');
