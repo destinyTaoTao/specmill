@@ -95,7 +95,7 @@ function Plan() {
     return (index % 2 === 0 && agents.codex) || (agents.codex && !agents.pi) ? 'codex' : agents.pi ? 'pi' : 'manual';
   }
   const blank = (i: number): TaskPlan => ({ title: i ? '' : ticket.title, instructions: '', files: [], context: [], worker: available(i) });
-  const draft = useDraft(ticket.id + ':plan:' + round.number, {
+  const draft = useDraft<{ tasks: TaskPlan[]; base?: string }>(ticket.id + ':plan:' + round.number, {
     tasks: ticket.suggestions?.length ? ticket.suggestions : [blank(0)],
   });
   const catalog = files.value;
@@ -106,7 +106,10 @@ function Plan() {
     return suggestSplit(catalog.paths, request, changes, available(0), available(1));
   }, [catalog, draft.dirty, round.reason, ticket, changes, agents.codex, agents.pi]);
   const items = local ?? draft.value.tasks;
-  const set = (tasks: TaskPlan[]) => draft.edit({ tasks });
+  const planBase = draft.value.base ?? round.planBase;
+  const set = (tasks: TaskPlan[]) => draft.edit({ tasks,
+    base: !round.planBase && tasks.some(t => t.files.length || t.context?.length || t.inputs?.length)
+      ? planBase ?? catalog?.base : undefined });
   const previous = ticket.rounds.at(-2);
   const repair = previous?.target && previous.target === round.parent && previous.revision === round.revision;
   const reuse = repair && !draft.dirty && !ticket.suggestions?.length && previous.tasks.length ? () => {
@@ -131,7 +134,7 @@ function Plan() {
   const [view, changeView] = useState<'edit' | 'preview'>();
   const showPlan = ok && !draft.conflict && !!files.value &&
     (view ? view === 'preview' : !!local || (!!round.planBase && items.length > 1 && !draft.dirty));
-  const moved = !!round.planBase && !!files.value && files.value.base !== round.planBase;
+  const moved = !!planBase && !!catalog && catalog.base !== planBase;
   const unavailable = missingAgent(items, batch, agents);
   const manual = batch.length > 0 && batch.every(i => items[i].worker === 'manual');
   const label = manual ? '创建工作目录' : items.some(t => t.inputs?.length) ? '按分工开发' :
@@ -278,7 +281,7 @@ function Plan() {
     </section>)}
     {items.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...items, blank(items.length)])}>添加任务</Btn>}
     </fieldset>}
-    {moved && <Callout tone="warn">分工起点 {round.planBase!.slice(0, 9)} 已变化。请核对文件，确认后按 {files.value!.base.slice(0, 9)} 保存分工。</Callout>}
+    {moved && <Callout tone="warn">分工起点 {planBase.slice(0, 9)} 已变化。请核对文件，确认后按 {catalog.base.slice(0, 9)} 保存分工。</Callout>}
     {ticket.errorCode === 'BASE_MOVED' && !moved && <Btn small onClick={files.retry}>刷新项目提交</Btn>}
     <PlanImpact files={items.flatMap(item => item.files)} specs={specs}/>
     <div className="action-end">

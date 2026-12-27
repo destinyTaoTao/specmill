@@ -184,11 +184,16 @@ test('opens a local split without a planning call and keeps manual and baseline 
     await button('调整分工').click();
     await expect(page.getByLabel('任务名称 2')).toHaveValue(/tax.cjs/);
     await page.getByLabel('任务名称 2').fill('处理税额取整');
+    const original = git('rev-parse', 'HEAD');
+    await writeFile(join(repo, 'later.cjs'), 'unrelated');
+    git('add', '.'); git('commit', '-qm', 'new base before saving the draft');
     await page.reload();
     await expect(page.getByLabel('任务名称 2')).toHaveValue('处理税额取整');
     await button('预览计划').click();
     await expect(preview).toContainText('处理税额取整');
-    await button('保存分工').click();
+    await expect(button('按计划开始')).toBeDisabled();
+    await expect(page.getByText('分工起点 ' + original.slice(0, 9), { exact: false })).toBeVisible();
+    await button('确认新起点').click();
     await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
     await page.reload();
     await expect(preview).toContainText('处理税额取整');
