@@ -341,16 +341,22 @@ class Work {
     requireThat(this.input.base === undefined || this.input.base === base, 'BASE_MOVED',
       '开发起点已变化。未发送文件名，请刷新后重新拆分。');
     const confirmed = spec(this.initial);
+    const newCriteria = coverage(this.initial).filter(row => !row.regression).map(row => row.criterion);
     const files = planningFiles(paths, [confirmed.title, confirmed.brief, confirmed.goal, confirmed.scope,
       ...confirmed.criteria, ...confirmed.questions.map(q => q.answer), round.reason].join('\n'));
     const data = await this.agents.run('plan', worker, this.db.root, planPrompt, {
-      spec: confirmed, requiredFixes: round.reason, files, available: this.agents.status(),
-      newCriteria: coverage(this.initial).filter(row => !row.regression).map(row => row.criterion),
+      spec: confirmed, requiredFixes: round.reason, files, available: this.agents.status(), newCriteria,
     }, this.signal);
     const tasks = plans(data.tasks, this.initial.criteria.length);
-    if (!limited) for (const task of tasks) {
-      const missing = task.context?.find(path => !paths.includes(path));
-      requireThat(!missing, 'MISSING_REFERENCE', '计划中的只读文件不存在，请调整分工或重试。' + missing);
+    for (const task of tasks) {
+      // Models sometimes assign every retained check to an implementation.
+      // Filter the initial suggestion only. Repairs and owner edits may need them.
+      if (!round.reason && task.checks) {
+        task.checks = task.checks.filter(n => newCriteria.includes(n));
+        if (!task.checks.length) delete task.checks;
+      }
+      const missing = !limited && task.context?.find(path => !paths.includes(path));
+      if (missing) throw new StudioError('MISSING_REFERENCE', '计划中的只读文件不存在，请调整分工或重试。' + missing);
     }
     this.save(issue => {
       issue.suggestions = tasks;

@@ -128,7 +128,8 @@ function Plan() {
   const [planner, agent] = useState<Worker>(available(0));
   const locked = !!ticket.job || busy || draft.conflict;
   const edit = (index: number, change: Partial<TaskPlan>) => set(items.map((item, n) => n === index ? { ...item, ...change } : item));
-  const plan = previewPlan(items, changes.map(row => row.criterion));
+  const newCriteria = changes.map(row => row.criterion);
+  const plan = previewPlan(items, newCriteria);
   const { batch, problem } = plan;
   const ok = !problem && items.every(t => t.files.length && t.title.trim());
   const [view, changeView] = useState<'edit' | 'preview'>();
@@ -266,7 +267,7 @@ function Plan() {
           <FileField files={task.context ?? []} set={context => edit(i, { context })} paths={paths} n={i} readOnly limited={files.value?.limited}/>
         </details>
         <PeerFiles tasks={items} index={i} set={inputs => edit(i, { inputs })}/>
-        <CheckChoices task={task} index={i} criteria={ticket.criteria} set={checks => edit(i, { checks })}/>
+        <CheckChoices task={task} index={i} criteria={ticket.criteria} newCriteria={newCriteria} set={checks => edit(i, { checks })}/>
       </div>
       {!!task.inputs?.length && <div className="chips">
         {taskInputs(items, task).map(({ from, path }) => <span key={path} className="file-tag peer-tag">

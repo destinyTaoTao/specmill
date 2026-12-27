@@ -197,6 +197,16 @@ it('verifies an existing feature on the selected commit without manufacturing a 
   const follow = actionsFor('/issues/' + next.id);
   await follow.act('confirm', { goal: '支持负数', scope: '', questions: [], criteria: ['1 + 2 = 3', '1 + 2 = 3'] }, 400);
   await follow.act('confirm', { goal: '支持负数', scope: '', questions: [], criteria: ['负数求和', '1 + 2 = 3'] });
+  ask = async ({ prompt }) => {
+    const data = JSON.parse(prompt.split('\nDATA\n').at(-1)!);
+    expect(data).toMatchObject({ newCriteria: [1], spec: { regressionCriteria: [2] } });
+    return JSON.stringify({ tasks: [{ ...plans[0], checks: [2, 1] }, { ...plans[1], checks: [2] }] });
+  };
+  const plan = await follow.run('plan', { worker: 'codex', base, includePaths: true });
+  expect(plan.suggestions?.map(t => t.checks)).toEqual([[1], undefined]);
+  expect(plan.rounds[0].tasks).toEqual([]);
+  const assigned = await follow.act('savePlan', { base, tasks: [{ ...plans[0], checks: [2] }] });
+  expect(assigned.suggestions?.[0].checks).toEqual([2]);
   await server.close(); await boot();
   expect((await call(follow.path)).previous).toEqual(next.previous);
   expect((await call(follow.path)).documents['NEXT.md']).toContain('本轮需重跑');

@@ -97,6 +97,10 @@
 .plan-preview .plan-owner { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
 .plan-preview .plan-timing { font-size: 12.5px; color: var(--accent-strong); }
 .plan-preview .plan-path { font-size: 13px; margin-top: 3px; color: var(--text); }
+@media (max-width: 540px) {
+  .plan-preview .plan-path { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; }
+  .plan-preview .plan-path code { font-size: 12px; word-break: break-all; }
+}
 .plan-preview details { font-size: 13px; margin-top: 5px; }
 .plan-preview details p { margin-top: 4px; white-space: pre-wrap; }
 .plan-preview .plan-gaps summary { color: var(--warn); }

@@ -4,18 +4,25 @@ import type { previewPlan } from '../../shared/studio-inputs';
 import type { Catalog } from './api';
 import { Avatar, Btn } from './ui';
 
-export function CheckChoices({ task, index, criteria, set }: {
-  task: TaskPlan; index: number; criteria: string[]; set: (checks: number[]) => void;
+export function CheckChoices({ task, index, criteria, newCriteria, set }: {
+  task: TaskPlan; index: number; criteria: string[]; newCriteria: number[]; set: (checks: number[]) => void;
 }) {
   const selected = task.checks ?? [];
+  const retained = criteria.map((_, n) => n + 1).filter(n => !newCriteria.includes(n));
+  const option = (n: number) => <label key={n}>
+    <input type="checkbox" aria-label={'任务 ' + (index + 1) + ' 负责标准 ' + n} checked={selected.includes(n)}
+      onChange={e => set(e.target.checked ? [...selected, n].sort((a, b) => a - b) : selected.filter(k => k !== n))}/>
+    <span>{n}. {criteria[n - 1]}</span>
+  </label>;
   return <details className="plan-checks">
     <summary>负责标准{selected.length ? ' · ' + selected.join('、') : ''}</summary>
     <p className="hint">同一标准可以分给实现和测试。分工后仍须验证。</p>
-    {criteria.map((text, n) => <label key={n}>
-      <input type="checkbox" aria-label={'任务 ' + (index + 1) + ' 负责标准 ' + (n + 1)} checked={selected.includes(n + 1)}
-        onChange={e => set(e.target.checked ? [...selected, n + 1].sort((a, b) => a - b) : selected.filter(k => k !== n + 1))}/>
-      <span>{n + 1}. {text}</span>
-    </label>)}
+    {newCriteria.map(option)}
+    {!!retained.length && <details>
+      <summary>沿用的 {retained.length} 条标准</summary>
+      <p className="hint">测试时会逐条核对。只需勾选本次要改的部分。</p>
+      {retained.map(option)}
+    </details>}
   </details>;
 }
 

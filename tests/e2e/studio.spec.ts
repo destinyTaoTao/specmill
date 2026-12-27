@@ -405,6 +405,14 @@ test('reuses a delivered requirement from the board and blocks a green run that 
     await page.getByLabel('验收标准').fill('空输入返回零\n起始金额为零');
     await expect(page.getByText(/沿用 1 条.*新增 1 条/)).toBeVisible();
     await button('确认需求，进入开发').click();
+    await page.locator('.plan-checks > summary').click();
+    await expect(page.getByLabel('任务 1 负责标准 1')).toBeVisible();
+    const retained = page.getByLabel('任务 1 负责标准 2');
+    await expect(retained).toBeHidden();
+    await page.getByText('沿用的 1 条标准', { exact: true }).click();
+    await retained.check();
+    await expect(page.locator('.plan-checks > summary')).toContainText('负责标准 · 2');
+    await page.locator('.plan-checks > summary').click();
     await page.getByLabel('执行者 1').selectOption('manual');
     await add('要修改的文件 1', 'sum.test.cjs');
     await button('创建工作目录').click();
