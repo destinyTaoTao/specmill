@@ -1,6 +1,40 @@
 import { expect, it } from 'vitest';
 import type { DevelopmentTask, Worker } from '../../src/shared/studio.js';
 import { developmentBatch, inputProblem } from '../../src/shared/studio-inputs.js';
+import { suggestPair, pairTasks, focusedRepair } from '../../src/shared/studio-assignment.js';
+
+it('proposes one current implementation and test without sending files or carrying old instructions', () => {
+  const owner = 'src/main/java/a/Owner.java', tests = 'src/test/java/a/OwnerTests.java';
+  const old = ['src/main/java/a/PetValidator.java', 'src/test/java/a/PetControllerTests.java'];
+  const paths = [owner, tests, ...old, 'other/a/OwnerTests.java'];
+  expect(suggestPair(paths, old, '')).toEqual({ code: old[0], test: old[1], source: 'delivery' });
+  const pair = suggestPair(paths, old, 'Owner.getPet 查询')!;
+  expect(pair).toEqual({ code: owner, test: tests, source: 'name' });
+  expect(suggestPair(paths, old, '', owner)).toEqual(pair);
+  expect(suggestPair(paths, [owner, tests, ...old], '')).toBeUndefined();
+  expect(suggestPair(paths.slice(0, 3), old, '')).toBeUndefined();
+  expect(suggestPair(paths, old, 'Owner.getPet 和 PetValidator')).toBeUndefined();
+  expect(suggestPair(paths, [owner, tests], 'PetValidator.java 和 PetControllerTests.java')).toEqual({
+    code: old[0], test: old[1], source: 'request',
+  });
+  expect(suggestPair(paths, [owner, tests], 'PetControllerTests.java')).toBeUndefined();
+  expect(suggestPair([...paths, 'src/test/java/a/OwnerTest.java'], [], '', owner)).toBeUndefined();
+  expect(suggestPair(['sum.cjs', 'sum.test.cjs'], [], '', 'sum.cjs')?.test).toBe('sum.test.cjs');
+  expect(suggestPair(['sum.py', 'tests/test_sum.py'], [], '', 'sum.py')?.test).toBe('tests/test_sum.py');
+  expect(suggestPair(['sum.py', 'test_sum.py', 'tests/test_sum.py'], [], '', 'sum.py')).toBeUndefined();
+  const tasks = pairTasks(pair, { title: '保持这个标题', worker: 'manual', instructions: '保留本次输入', files: [owner] }, 'pi');
+  expect(tasks).toMatchObject([
+    { title: '保持这个标题', worker: 'manual', instructions: '保留本次输入', files: [owner], context: [tests] },
+    { worker: 'pi', files: [tests], context: [owner] },
+  ]);
+  expect(inputProblem(tasks)).toBeUndefined();
+  expect(focusedRepair(tasks, paths, 'code')).toEqual({
+    title: '修正实现', worker: 'manual', files: [owner], context: [tests], instructions: '',
+  });
+  expect(focusedRepair(tasks, paths, 'test')).toMatchObject({ worker: 'pi', files: [tests], context: [owner] });
+  expect(focusedRepair(tasks, [owner], 'test')).toBeUndefined();
+  expect(focusedRepair([{ ...tasks[0], files: [owner, 'other.java'] }, tasks[1]], paths, 'test')).toBeUndefined();
+});
 
 const states: [Worker, DevelopmentTask['status'], string?][] = [
   ['codex', 'waiting'], ['manual', 'waiting'], ['pi', 'running'], ['pi', 'error'],

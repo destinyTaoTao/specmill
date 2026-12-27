@@ -18,8 +18,8 @@ export function useSpecs(optional = false) {
   return useData<SpecBook>(optional && !edition ? '' : '/projects/' + project.id + '/specs?edition=' + edition);
 }
 
-export function PlanImpact({ files }: { files: string[] }) {
-  const { value, error, retry } = useSpecs(true);
+export function PlanImpact({ files, specs }: { files: string[]; specs: ReturnType<typeof useSpecs> }) {
+  const { value, error, retry } = specs;
   if (error) return <Callout tone="warn">暂时无法核对关联规则。<Btn small onClick={retry}>重试</Btn></Callout>;
   return value && <ImpactList planned items={affectedSpecs(value, files)}/>;
 }

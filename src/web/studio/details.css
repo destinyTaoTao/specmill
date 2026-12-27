@@ -73,6 +73,8 @@
 .assistant-strip b { display: flex; align-items: center; gap: 7px; font-size: 13.5px; color: #433da4; }
 .assistant-strip p { font-size: 12.5px; margin-top: 4px; }
 .assistant-strip .spread { flex-wrap: wrap; gap: 11px; }
+.assignment-tip { font-size: 13px; line-height: 1.6; padding: 2px 0; overflow-wrap: anywhere; }
+.assignment-tip p { color: var(--muted); font-size: 12.5px; }
 .privacy, .privacy .check { color: var(--muted); font-size: 12px; }
 .privacy { margin-top: 11px; flex-wrap: wrap; gap: 4px; }
 .privacy input[type="checkbox"] { height: 13px; width: 13px; }

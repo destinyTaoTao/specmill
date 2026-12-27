@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { filename, focusedRepair, pairTasks, suggestPair } from '../../shared/studio-assignment';
+import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputProblem, inputsReady, overlappingFile, taskInputs } from '../../shared/studio-inputs';
 import { agreedItems, canVerifyExisting, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
@@ -8,7 +10,7 @@ import { Icon } from './icons';
 import { Avatar, Btn, Callout, CopyPath, Dialog, Loading, WorkerSelect, useData, useStudio } from './ui';
 import { ReviewResult } from './review';
 import { useDraft } from './drafts';
-import { PlanImpact, ImpactList } from './specifications';
+import { PlanImpact, ImpactList, useSpecs } from './specifications';
 
 function FileField({ files, set, paths, n, readOnly = false, limited }: {
   files: string[]; set: (files: string[]) => void; paths: string[]; n?: number; readOnly?: boolean; limited?: boolean;
@@ -124,6 +126,23 @@ function Plan() {
     items.length === 1 ? '开始开发' : '开始并行开发';
   const paths = files.value?.paths ?? [];
   const catalog = files.value;
+  const specs = useSpecs(true);
+  const prior = specs.value && precedingSpec(specs.value, ticket);
+  const first = items[0];
+  const canPair = catalog && !catalog.limited && !repair && items.length === 1 && !ticket.suggestions?.length &&
+    first.files.length <= 1 && !first.inputs?.length && !first.context?.length;
+  const selected = first.files[0];
+  const request = ticket.title + ' ' + ticket.brief;
+  const pair = useMemo(() => canPair && suggestPair(catalog.paths, prior?.files ?? [], request, selected),
+    [canPair, catalog, prior, request, selected]);
+  const part = previous?.tests.at(-1)?.report?.failed ? 'code' :
+    previous?.comparisons?.at(-1)?.cases.some(c => c.status === 'same') ? 'test' : undefined;
+  const fix = reuse && previous && part && !catalog?.limited && focusedRepair(previous.tasks, paths, part);
+  const [preview, remember] = useState<{ before: TaskPlan[]; after: TaskPlan[] }>();
+  const fill = (tasks: TaskPlan[]) => {
+    remember({ before: items, after: tasks });
+    set(tasks);
+  };
   const canVerify = canVerifyExisting(ticket);
   if (canVerify && baseline && catalog) return <div className="vertical plan">
     <div className="row spread"><h2>核验已有功能</h2>
@@ -165,12 +184,27 @@ function Plan() {
   return <div className="vertical plan">
     <div><div className="row spread">
       <h2>{round.reason && !canVerify ? '安排下一轮开发' : '分配开发任务'}</h2>
-      {(agents.codex || agents.pi) && <Btn icon="spark" small kind="soft" disabled={locked || !files.value} onClick={() => ask(true)}>帮我分工</Btn>}
+      {(agents.codex || agents.pi) && <Btn icon="spark" small kind={pair || fix ? 'link' : 'soft'} disabled={locked || !files.value}
+        onClick={() => ask(true)}>{pair || fix ? '请 Agent 分工' : '帮我分工'}</Btn>}
     </div>
-      <p>{repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
+      <p>{repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : !pair && '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
         {canVerify && <Btn small kind="link" disabled={locked || !catalog} onClick={() => select([])}>核验已有功能</Btn>}
         {reuse && <Btn small kind="link" disabled={locked || !files.value} onClick={reuse}>沿用上轮分工</Btn>}
       </p></div>
+    {pair && <div className="row spread assignment-tip">
+      <div><b>{filename(pair.code)} + {filename(pair.test)}</b>
+        <p>{{ delivery: '上次交付', name: '同名文件', request: '需求中提到的文件' }[pair.source]} · {workerNames[first.worker]} 实现，{workerNames[available(1)]} 测试，互相只读参考起点文件。</p></div>
+      <Btn small kind="soft" disabled={locked} onClick={() => fill(pairTasks(pair, first, available(1)))}>带入分工</Btn>
+    </div>}
+    {fix && <div className="row spread assignment-tip">
+      <div><b>{workerNames[fix.worker]} · {filename(fix.files[0])}</b>
+        <p>只读参考 {filename(fix.context![0])}，保留另一项的改动。</p></div>
+      <Btn small kind="soft" disabled={locked} onClick={() => fill([fix])}>{part === 'code' ? '只修实现' : '只补测试'}</Btn>
+    </div>}
+    {preview?.after === items && <div className="row spread">
+      <span className="hint">分工已带入，可调整后再开始。</span>
+      <Btn small kind="link" disabled={locked} onClick={() => set(preview.before)}>撤销带入</Btn>
+    </div>}
     {planning && <Dialog title="拆分开发任务" onClose={() => ask(false)}>
       <div className="vertical">
         <p>将需求、返修意见和最多 600 个项目文件名发给所选 Agent。生成的建议会替换下方分工，等你确认后才开始开发。</p>
@@ -219,7 +253,7 @@ function Plan() {
     </section>)}
     {items.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...items, blank(items.length)])}>添加任务</Btn>}
     </fieldset>
-    <PlanImpact files={items.flatMap(item => item.files)}/>
+    <PlanImpact files={items.flatMap(item => item.files)} specs={specs}/>
     <div className="action-end">
       {problem || unavailable ? <p role="alert" className="field-error">{problem || unavailable + '请更换执行者或手动接手。'}</p> : <p className="hint">
         {batchSummary(items, batch)}{(round.parent || files.value?.base) && <> · 起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}
