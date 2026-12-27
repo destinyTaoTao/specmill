@@ -94,7 +94,7 @@
 .plan-preview li + li { border-top: 1px solid var(--line); }
 .plan-preview li .row { gap: 4px 12px; }
 .plan-preview h3 { min-width: 0; }
-.plan-preview .plan-owner { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.plan-preview .plan-owner { display: inline-flex; flex: none; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
 .plan-preview .plan-timing { font-size: 12.5px; color: var(--accent-strong); }
 .plan-preview .plan-path { font-size: 13px; margin-top: 3px; color: var(--text); }
 @media (max-width: 540px) {

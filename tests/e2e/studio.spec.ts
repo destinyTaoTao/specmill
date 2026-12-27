@@ -20,8 +20,8 @@ async function start(page: Page, review: 'approve' | 'dispute' | 'repair' | 'spl
   const app = await buildApp({ dataDir: join(root, 'data'), port: 43418, ownerToken: 'test-only', agentToken: 'test-cli',
     launchToken: 'temporary-login', webDir: resolve('dist'), studio: { ask: async ({ purpose, worker, prompt }) => {
       if (purpose === 'plan' && review === 'split') return JSON.stringify({ tasks: [
-        { title: '检验订单价格', worker: 'pi', files: ['sum.test.cjs'], inputs: ['sum.cjs'], checks: [1], instructions: '断言加法的结果' },
-        { title: '计算实付金额', worker: 'codex', files: ['sum.cjs'], checks: [1], instructions: '直接导出加法函数' },
+        { title: '检验两件商品的价格合计是否正确', worker: 'pi', files: ['sum.test.cjs'], inputs: ['sum.cjs'], checks: [1], instructions: '断言加法的结果' },
+        { title: '计算实付金额并导出订单合计函数', worker: 'codex', files: ['sum.cjs'], checks: [1], instructions: '直接导出加法函数' },
         { title: '更新示例', worker: 'manual', files: ['README.md'], instructions: '补充实际用法' },
       ] });
       if (purpose === 'refine') return JSON.stringify({ goal: '计算两项价格之和', scope: '按分计算',
@@ -117,6 +117,13 @@ test('previews a proposed plan, checks dependencies and starts exactly the edite
     expect(proposed.rounds[0].tasks).toHaveLength(0);
     await screenshot('plan-split');
     await page.setViewportSize({ width: 320, height: 805 });
+    const names = preview.locator('.plan-owner');
+    await expect(names).toHaveCount(3);
+    expect(await names.evaluateAll(labels => labels.map(label => {
+      const range = document.createRange();
+      range.selectNodeContents(label.lastChild!);
+      return range.getClientRects().length;
+    }))).toEqual([1, 1, 1]);
     await preview.getByText('说明与参考文件').first().click();
     await expect(preview.getByText('直接导出加法函数')).toBeVisible();
     await expect(preview.getByText('标准 2 尚未分配')).toBeInViewport();
