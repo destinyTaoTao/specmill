@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { filename, focusedRepair, pairTasks, suggestPair } from '../../shared/studio-assignment';
 import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
-import { batchSummary, developmentBatch, inputProblem, inputsReady, overlappingFile, taskInputs } from '../../shared/studio-inputs';
+import { batchSummary, developmentBatch, inputsReady, previewPlan, taskInputs } from '../../shared/studio-inputs';
+import { coverage } from '../../shared/studio-checks';
 import { agreedItems, canVerifyExisting, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
@@ -11,6 +12,7 @@ import { Avatar, Btn, Callout, CopyPath, Dialog, Loading, WorkerSelect, useData,
 import { ReviewResult } from './review';
 import { useDraft } from './drafts';
 import { PlanImpact, ImpactList, useSpecs } from './specifications';
+import { CheckChoices, PlanPreview } from './plan-preview';
 
 function FileField({ files, set, paths, n, readOnly = false, limited }: {
   files: string[]; set: (files: string[]) => void; paths: string[]; n?: number; readOnly?: boolean; limited?: boolean;
@@ -103,8 +105,8 @@ function Plan() {
   const reuse = repair && !draft.dirty && !ticket.suggestions?.length && previous.tasks.length ? () => {
     // Copy only the editable assignment. Never reuse directories, job state
     // or a prior authorization, even if the same files are involved.
-    set(previous.tasks.map(({ title, files, context, inputs, instructions, worker }) => ({
-      title, files, context, inputs, instructions, worker,
+    set(previous.tasks.map(({ title, files, context, inputs, instructions, worker, checks }) => ({
+      title, files, context, inputs, instructions, worker, checks,
     })));
   } : undefined;
   const submit = async (kind: 'savePlan' | 'develop') => {
@@ -116,10 +118,14 @@ function Plan() {
   const [planner, agent] = useState<Worker>(available(0));
   const locked = !!ticket.job || busy || draft.conflict;
   const edit = (index: number, change: Partial<TaskPlan>) => set(items.map((item, n) => n === index ? { ...item, ...change } : item));
-  const overlap = overlappingFile(items);
-  const problem = overlap ? overlap + ' 与其他文件的修改范围重叠，请只交给一个任务。' : inputProblem(items);
+  const newCriteria = coverage(ticket).filter(row => !row.regression).map(row => row.criterion);
+  const plan = previewPlan(items, newCriteria);
+  const { batch, problem } = plan;
   const ok = !problem && items.every(t => t.files.length && t.title.trim());
-  const batch = developmentBatch(items.map(t => ({ ...t, status: 'waiting' })));
+  const [view, changeView] = useState<'edit' | 'preview'>();
+  const showPlan = ok && !draft.conflict && !!files.value &&
+    (view ? view === 'preview' : !!round.planBase && items.length > 1 && !draft.dirty);
+  const moved = !!round.planBase && !!files.value && files.value.base !== round.planBase;
   const unavailable = missingAgent(items, batch, agents);
   const manual = batch.length > 0 && batch.every(i => items[i].worker === 'manual');
   const label = manual ? '创建工作目录' : items.some(t => t.inputs?.length) ? '按分工开发' :
@@ -144,6 +150,12 @@ function Plan() {
     set(tasks);
   };
   const canVerify = canVerifyExisting(ticket);
+  const direct = !round.reason && !pair && !fix && !ticket.suggestions?.length && !draft.dirty && (agents.codex || agents.pi);
+  const propose = async () => {
+    if (await act('plan', { worker: planner, includePaths: true, base: files.value?.base })) ask(false);
+  };
+  const plannerSelect = <WorkerSelect name="负责分工的 Agent" manual={false} value={planner} set={agent}/>;
+  const sharing = '调用一次 Agent，发送需求、返修意见和最多 600 个文件名，不读取文件内容。';
   if (canVerify && baseline && catalog) return <div className="vertical plan">
     <div className="row spread"><h2>核验已有功能</h2>
       <Btn kind="link" small disabled={locked} onClick={() => select(undefined)}>返回开发分工</Btn></div>
@@ -182,12 +194,14 @@ function Plan() {
     </div>;
   }
   return <div className="vertical plan">
-    <div><div className="row spread">
+    {!showPlan && <><div><div className="row spread">
       <h2>{round.reason && !canVerify ? '安排下一轮开发' : '分配开发任务'}</h2>
-      {(agents.codex || agents.pi) && <Btn icon="spark" small kind={pair || fix ? 'link' : 'soft'} disabled={locked || !files.value}
+      {direct ? <div className="buttons">{plannerSelect}
+        <Btn icon="spark" kind="soft" disabled={locked || !files.value} onClick={propose}>生成计划</Btn>
+      </div> : (agents.codex || agents.pi) && <Btn icon="spark" small kind={pair || fix ? 'link' : 'soft'} disabled={locked || !files.value}
         onClick={() => ask(true)}>{pair || fix ? '请 Agent 分工' : '帮我分工'}</Btn>}
     </div>
-      <p>{repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : !pair && '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
+      <p>{direct ? sharing : repair ? '从上轮合并的代码继续，只保留需要返修的任务。' : !pair && '每个任务使用独立的工作目录。同一文件只交给一个任务修改。'}
         {canVerify && <Btn small kind="link" disabled={locked || !catalog} onClick={() => select([])}>核验已有功能</Btn>}
         {reuse && <Btn small kind="link" disabled={locked || !files.value} onClick={reuse}>沿用上轮分工</Btn>}
       </p></div>
@@ -207,18 +221,21 @@ function Plan() {
     </div>}
     {planning && <Dialog title="拆分开发任务" onClose={() => ask(false)}>
       <div className="vertical">
-        <p>将需求、返修意见和最多 600 个项目文件名发给所选 Agent。生成的建议会替换下方分工，等你确认后才开始开发。</p>
-        <WorkerSelect name="负责分工的 Agent" manual={false} value={planner} set={agent}/>
-        <div className="buttons"><Btn onClick={() => ask(false)}>取消</Btn><Btn kind="primary" disabled={locked}
-          onClick={async () => { if (await act('plan', { worker: planner, includePaths: true, base: files.value?.base })) { draft.reset(); ask(false); } }}>生成分工</Btn></div>
+        <p>{sharing}生成后先看计划，确认才开始开发。</p>
+        {draft.dirty && <p>当前修改仍会保留，可以在生成后选择使用新计划。</p>}
+        {plannerSelect}
+        <div className="buttons"><Btn onClick={() => ask(false)}>取消</Btn><Btn kind="primary" disabled={locked || !files.value}
+          onClick={propose}>生成分工</Btn></div>
       </div>
     </Dialog>}
-    {draft.conflict && <Callout tone="warn">另一处已更新分工。请复制需要保留的内容，再加载最新记录。
-      <Btn small kind="link" onClick={draft.reset}>使用已保存的版本</Btn></Callout>}
+    {draft.conflict && <Callout tone="warn">已保存的分工有更新。请先复制需要保留的修改。
+      <Btn small kind="link" onClick={draft.reset}>使用已保存的版本</Btn></Callout>}</>}
     {draft.ephemeral && <Callout tone="warn">浏览器无法保留临时输入，请在刷新前保存分工。</Callout>}
     {files.error && <Callout tone="warn">{files.error} <Btn small onClick={files.retry}>重试</Btn></Callout>}
     {files.value?.dirty && !ticket.base && <Callout tone="warn">项目有未提交的改动。本次只使用最近一次提交，未提交的内容会留在原处。</Callout>}
     {files.value?.limited && <Callout>只列出前 10,000 个文件。也可以输入完整的仓库相对路径。</Callout>}
+    {showPlan ? <PlanPreview tasks={items} criteria={ticket.criteria} plan={plan} catalog={files.value!}
+      disabled={locked} retained={ticket.criteria.length - newCriteria.length} edit={() => changeView('edit')}/> :
     <fieldset className="vertical" disabled={locked || !files.value}>
     {items.map((task, i) => <section className="task-editor" key={i}>
       <div className="row spread">
@@ -238,6 +255,7 @@ function Plan() {
           <FileField files={task.context ?? []} set={context => edit(i, { context })} paths={paths} n={i} readOnly limited={files.value?.limited}/>
         </details>
         <PeerFiles tasks={items} index={i} set={inputs => edit(i, { inputs })}/>
+        <CheckChoices task={task} index={i} criteria={ticket.criteria} set={checks => edit(i, { checks })}/>
       </div>
       {!!task.inputs?.length && <div className="chips">
         {taskInputs(items, task).map(({ from, path }) => <span key={path} className="file-tag peer-tag">
@@ -252,17 +270,22 @@ function Plan() {
       </div>}
     </section>)}
     {items.length < 4 && <Btn className="dashed" icon="plus" onClick={() => set([...items, blank(items.length)])}>添加任务</Btn>}
-    </fieldset>
+    </fieldset>}
+    {moved && <Callout tone="warn">分工起点 {round.planBase!.slice(0, 9)} 已变化。请核对文件，确认后按 {files.value!.base.slice(0, 9)} 保存分工。</Callout>}
+    {ticket.errorCode === 'BASE_MOVED' && !moved && <Btn small onClick={files.retry}>刷新项目提交</Btn>}
     <PlanImpact files={items.flatMap(item => item.files)} specs={specs}/>
     <div className="action-end">
       {problem || unavailable ? <p role="alert" className="field-error">{problem || unavailable + '请更换执行者或手动接手。'}</p> : <p className="hint">
-        {batchSummary(items, batch)}{(round.parent || files.value?.base) && <> · 起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}
+        {!showPlan && batchSummary(items, batch)}{(round.parent || files.value?.base) && <>{!showPlan && ' · '}起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}
         <br/>{manual ? batch.length < items.length ? '收集改动后，由你确认是否继续。' : '供你或其他 Agent 接手。' :
           '会发送需求、分工和所选文件，可能产生费用。'}
       </p>}
       <div className="buttons">
-      <Btn kind="quiet" disabled={locked || !ok} onClick={() => submit('savePlan')}>保存分工</Btn>
-      <Btn kind="primary" icon="play" disabled={locked || !ok || !!unavailable || !files.value} onClick={() => submit('develop')}>{label}</Btn>
+      {!showPlan && ok && <Btn disabled={locked || !files.value} onClick={() => changeView('preview')}>预览计划</Btn>}
+      {(!showPlan || draft.dirty || moved) && <Btn kind={moved ? 'soft' : 'quiet'} disabled={locked || !ok || !files.value}
+        onClick={() => submit('savePlan')}>{moved ? '确认新起点' : '保存分工'}</Btn>}
+      <Btn kind="primary" icon="play" disabled={locked || !ok || moved || !!unavailable || !files.value}
+        onClick={() => submit('develop')}>{showPlan ? '按计划开始' : label}</Btn>
       </div>
     </div>
   </div>;
@@ -289,6 +312,7 @@ function Assigned({ task, index }: {task: DevelopmentTask; index: number}) {
         <span className="tag">{external ? '等待接手' : ready ? '已就绪' : waiting ? '等待任务 ' + pending.join('、') : '需要处理'}</span>}
     </div>
     <div className="chips">{task.files.map(file => <span className="file-tag" key={file}>{file}</span>)}</div>
+    {!!task.checks?.length && <p className="hint">负责标准 {task.checks.join('、')}</p>}
     {!!refs.length && <p className="hint">只读参考 {refs.map(({ from, path }) => '任务 ' + (from + 1) + ' 的 ' + path).join('、')}</p>}
     {!!task.context?.length && <p className="hint">起点参考 {task.context.join('、')}</p>}
     {task.summary && <p>{task.summary}</p>}

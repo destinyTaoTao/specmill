@@ -55,6 +55,20 @@ export function developmentBatch(tasks: DevelopmentTask[]) {
   }
 }
 
+// A preview grants no permission. Use the execution batch for the call limit,
+// but show independent starters together, even with out-of-order dependencies.
+export function previewPlan(tasks: TaskPlan[], newCriteria: number[]) {
+  const overlap = overlappingFile(tasks);
+  const problem = overlap ? overlap + ' 与其他文件的修改范围重叠，请只交给一个任务。' : inputProblem(tasks);
+  const batch = problem ? [] : developmentBatch(tasks.map(t => ({ ...t, status: 'waiting' })));
+  const later = tasks.map((_, i) => i).filter(i => !batch.includes(i));
+  const steps = problem ? [] : [...batch, ...later].map(index => ({
+    index, after: [...new Set(taskInputs(tasks, tasks[index]).map(ref => ref.from))], authorized: batch.includes(index),
+  })).sort((a, b) => Number(!!a.after.length) - Number(!!b.after.length));
+  const unassigned = newCriteria.filter(n => !tasks.some(t => t.checks?.includes(n)));
+  return { problem, batch, steps, unassigned };
+}
+
 export function batchSummary(tasks: TaskPlan[], indexes: number[]) {
   const calls = indexes.filter(i => tasks[i].worker !== 'manual').length;
   return '任务 ' + indexes.map(i => i + 1).join('、') + ' · ' +

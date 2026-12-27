@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { DevelopmentTask, Worker } from '../../src/shared/studio.js';
-import { developmentBatch, inputProblem } from '../../src/shared/studio-inputs.js';
+import { developmentBatch, inputProblem, previewPlan } from '../../src/shared/studio-inputs.js';
 import { suggestPair, pairTasks, focusedRepair } from '../../src/shared/studio-assignment.js';
 
 it('proposes one current implementation and test without sending files or carrying old instructions', () => {
@@ -34,6 +34,28 @@ it('proposes one current implementation and test without sending files or carryi
   expect(focusedRepair(tasks, paths, 'test')).toMatchObject({ worker: 'pi', files: [tests], context: [owner] });
   expect(focusedRepair(tasks, [owner], 'test')).toBeUndefined();
   expect(focusedRepair([{ ...tasks[0], files: [owner, 'other.java'] }, tasks[1]], paths, 'test')).toBeUndefined();
+});
+
+it('previews immediate work, exact prerequisites and the manual stop without inventing a global barrier', () => {
+  const tasks = [
+    { title: '表单测试', worker: 'pi', files: ['form.test.js'], inputs: ['form.js', 'price.js', 'fee.js'], checks: [2] },
+    { title: '价格', worker: 'codex', files: ['price.js', 'fee.js'], checks: [2] },
+    { title: '价格测试', worker: 'pi', files: ['price.test.js'], inputs: ['price.js'], checks: [2] },
+    { title: '表单', worker: 'manual', files: ['form.js'] },
+  ].map(t => ({ ...t, worker: t.worker as Worker, instructions: '' }));
+  const plan = previewPlan(tasks, [2, 3]);
+  expect(plan.batch).toEqual([1, 2, 3]);
+  expect(plan.steps).toEqual([
+    { index: 1, after: [], authorized: true }, { index: 3, after: [], authorized: true },
+    { index: 2, after: [1], authorized: true }, { index: 0, after: [3, 1], authorized: false },
+  ]);
+  expect(plan.unassigned).toEqual([3]);
+  tasks[3].worker = 'codex';
+  expect(previewPlan(tasks, [2]).steps.at(-1)).toEqual({ index: 0, after: [3, 1], authorized: true });
+  tasks[1].inputs = ['form.test.js'];
+  expect(previewPlan(tasks, [2]).problem).toContain('互相等待');
+  expect(previewPlan(tasks, [2]).steps).toEqual([]);
+  expect(previewPlan(tasks, [2]).batch).toEqual([]);
 });
 
 const states: [Worker, DevelopmentTask['status'], string?][] = [

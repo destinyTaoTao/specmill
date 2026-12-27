@@ -88,10 +88,12 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     const criteria = ['用 node:test 验证正数和零相加的结果', '用 node:test 验证负数相加，包含第二个参数为负数'];
     await page.getByLabel('验收标准').fill(criteria.join('\n'));
     await run('确认需求，进入开发', 'confirm');
-    await button('帮我分工').click();
+    const inline = await button('生成计划').isVisible();
+    if (!inline) await button('帮我分工').click();
     await page.getByLabel('负责分工的 Agent').selectOption('codex');
-    const plan = await run('生成分工', 'plan');
+    const plan = await run(inline ? '生成计划' : '生成分工', 'plan');
     expect(plan.suggestions?.length).toBeGreaterThan(0);
+    if (plan.suggestions!.length > 1) await button('调整分工').click();
     const editors = page.locator('.task-editor');
     await expect(page.getByLabel('任务名称 1')).toHaveValue(plan.suggestions![0].title, { timeout: 15000 });
     await expect(page.getByLabel('任务名称 1')).toBeEnabled();

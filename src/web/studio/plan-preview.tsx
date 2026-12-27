@@ -1,0 +1,67 @@
+import type { TaskPlan } from '../../shared/studio';
+import { workerNames } from '../../shared/studio';
+import type { previewPlan } from '../../shared/studio-inputs';
+import type { Catalog } from './api';
+import { Avatar, Btn } from './ui';
+
+export function CheckChoices({ task, index, criteria, set }: {
+  task: TaskPlan; index: number; criteria: string[]; set: (checks: number[]) => void;
+}) {
+  const selected = task.checks ?? [];
+  return <details className="plan-checks">
+    <summary>负责标准{selected.length ? ' · ' + selected.join('、') : ''}</summary>
+    <p className="hint">同一标准可以分给实现和测试。分工后仍须验证。</p>
+    {criteria.map((text, n) => <label key={n}>
+      <input type="checkbox" aria-label={'任务 ' + (index + 1) + ' 负责标准 ' + (n + 1)} checked={selected.includes(n + 1)}
+        onChange={e => set(e.target.checked ? [...selected, n + 1].sort((a, b) => a - b) : selected.filter(k => k !== n + 1))}/>
+      <span>{n + 1}. {text}</span>
+    </label>)}
+  </details>;
+}
+
+export function PlanPreview({ tasks, plan, criteria, retained, catalog, edit, disabled }: {
+  tasks: TaskPlan[]; plan: ReturnType<typeof previewPlan>; criteria: string[]; retained: number;
+  catalog: Catalog; edit: () => void; disabled: boolean;
+}) {
+  const first = plan.steps.filter(s => !s.after.length).length;
+  const calls = plan.batch.filter(i => tasks[i].worker !== 'manual').length;
+  return <section className="plan-preview" aria-label="执行计划">
+    <div className="row spread">
+      <h2>执行计划</h2>
+      <Btn small disabled={disabled} onClick={edit}>调整分工</Btn>
+    </div>
+    <p>{tasks.length} 项任务{first > 1 && ' · ' + first + ' 项可同时开始'} · {calls ? '最多调用 Agent ' + calls + ' 次' : '仅创建手动目录'}</p>
+    {!!retained && <p className="hint">另有 {retained} 条沿用标准，测试时核对原用例。</p>}
+    {!!plan.unassigned.length && <details className="plan-gaps">
+      <summary>{plan.unassigned.length === 1 ? '标准 ' + plan.unassigned[0] : plan.unassigned.length + ' 条标准'} 尚未分配</summary>
+      {plan.unassigned.map(n => <p key={n}>{n}. {criteria[n - 1]}</p>)}
+      <p>可在「调整分工」中指定负责的任务。验收时仍需逐条核对。</p>
+    </details>}
+    <ol>
+      {plan.steps.map(({ index, after, authorized }) => {
+        const t = tasks[index];
+        const wait = after.length ? '等任务 ' + after.map(i => i + 1).join('、') + ' 完成' : '先开始';
+        return <li key={index} value={index + 1}>
+          <span className="task-index">{index + 1}</span>
+          <div>
+            <div className="row spread"><h3>{t.title}</h3>
+              <span className="plan-owner"><Avatar worker={t.worker} size={19}/>{workerNames[t.worker]}</span>
+            </div>
+            <p className="plan-timing">{wait}{!authorized && '，需再次确认'}{!!t.checks?.length && ' · 标准 ' + t.checks.join('、')}</p>
+            {t.files.map(path => <p key={path} className="plan-path">
+              {catalog.paths.includes(path) ? '修改' : catalog.limited ? '写入' : '新建'} <code>{path}</code>
+            </p>)}
+            <details>
+              <summary>说明与参考文件</summary>
+              {t.instructions && <p>{t.instructions}</p>}
+              {t.checks?.map(n => <p key={n}>标准 {n} · {criteria[n - 1]}</p>)}
+              {t.context?.map(path => <p key={path}>只读起点 · <code>{path}</code></p>)}
+              {t.inputs?.map(path => <p key={path}>只读本轮结果 · <code>{path}</code></p>)}
+              {!t.context?.length && !t.inputs?.length && <p>无额外参考文件。</p>}
+            </details>
+          </div>
+        </li>;
+      })}
+    </ol>
+  </section>;
+}

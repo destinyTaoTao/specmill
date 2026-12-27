@@ -7,7 +7,7 @@ import { buildApp } from '../../src/server/app.js';
 import type { TicketView } from '../../src/shared/studio.js';
 import { rm } from './cleanup.js';
 
-async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'approve') {
+async function start(page: Page, review: 'approve' | 'dispute' | 'repair' | 'split' = 'approve') {
   const dispute = review === 'dispute';
   page.setDefaultTimeout(9000);
   const root = await mkdtemp(join(tmpdir(), 'specmill-console-'));
@@ -19,6 +19,11 @@ async function start(page: Page, review: 'approve' | 'dispute' | 'repair' = 'app
   git('add', '.'); git('commit', '-qm', 'initial');
   const app = await buildApp({ dataDir: join(root, 'data'), port: 43418, ownerToken: 'test-only', agentToken: 'test-cli',
     launchToken: 'temporary-login', webDir: resolve('dist'), studio: { ask: async ({ purpose, worker, prompt }) => {
+      if (purpose === 'plan' && review === 'split') return JSON.stringify({ tasks: [
+        { title: '检验订单价格', worker: 'pi', files: ['sum.test.cjs'], inputs: ['sum.cjs'], checks: [1], instructions: '断言加法的结果' },
+        { title: '计算实付金额', worker: 'codex', files: ['sum.cjs'], checks: [1], instructions: '直接导出加法函数' },
+        { title: '更新示例', worker: 'manual', files: ['README.md'], instructions: '补充实际用法' },
+      ] });
       if (purpose === 'refine') return JSON.stringify({ goal: '计算两项价格之和', scope: '按分计算',
         criteria: ['10 加 20 等于 30'], questions: ['需要小数吗？'], tasks: [
           { title: '实现加法', files: ['sum.cjs'], worker: 'codex' }, { title: '补上自动化用例', files: ['sum.test.cjs'], worker: 'pi' },
@@ -81,6 +86,72 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await button('确认需求，进入开发').click();
   await expect(button('开始并行开发')).toBeEnabled();
 }
+
+test('previews a proposed plan, checks dependencies and starts exactly the edited work', async ({ page }) => {
+  const { repo, git, origin, screenshot, finish } = await start(page, 'split');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目名称').fill('价格');
+    await page.getByLabel('项目目录').fill(repo);
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('计算价格并更新使用示例');
+    await button('创建需求').click();
+    await page.getByLabel('验收标准').fill('10 加 20 得到 30\n示例可以复现');
+    await button('确认需求，进入开发').click();
+    await expect(page.getByText(/最多 600 个文件名/)).toBeVisible();
+    await expect(page.getByLabel('负责分工的 Agent')).toHaveValue('codex');
+    await button('生成计划').click();
+    const preview = page.getByRole('region', { name: '执行计划' });
+    await expect(preview).toBeVisible();
+    await expect(page.locator('.task-editor')).toHaveCount(0);
+    await expect(preview).toContainText('2 项可同时开始');
+    await expect(preview).toContainText('最多调用 Agent 2 次');
+    await expect(preview).toContainText('等任务 2 完成');
+    await expect(preview).toContainText('标准 2 尚未分配');
+    await expect(preview).toContainText('新建 sum.test.cjs');
+    await expect(preview.getByRole('listitem').first()).toContainText('计算实付金额');
+    const id = new URL(page.url()).hash.split('/')[2];
+    const read = async (): Promise<TicketView> => (await page.request.get(origin + 'api/v1/studio/issues/' + id)).json();
+    const proposed = await read();
+    expect(proposed.rounds[0].tasks).toHaveLength(0);
+    await screenshot('plan-split');
+    await page.setViewportSize({ width: 320, height: 805 });
+    await preview.getByText('说明与参考文件').first().click();
+    await expect(preview.getByText('直接导出加法函数')).toBeVisible();
+    await expect(preview.getByText('标准 2 尚未分配')).toBeInViewport();
+    await preview.getByText('标准 2 尚未分配').click();
+    await expect(preview.getByText('2. 示例可以复现')).toBeVisible();
+    await preview.getByText('标准 2 尚未分配').click();
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 320);
+    await screenshot('plan-split-mobile');
+    await button('调整分工').click();
+    await page.locator('.task-editor').nth(2).getByText('负责标准', { exact: true }).click();
+    await page.getByLabel('任务 3 负责标准 2').check();
+    await button('预览计划').click();
+    await expect(preview).not.toContainText('尚未分配');
+    expect((await read()).version).toBe(proposed.version);
+    await button('保存分工').click();
+    await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
+    await writeFile(join(repo, 'later.cjs'), 'unrelated');
+    git('add', '.'); git('commit', '-qm', 'new base');
+    await page.reload();
+    await expect(button('按计划开始')).toBeDisabled();
+    await expect(preview).toContainText('标准 2');
+    await button('确认新起点').click();
+    await expect(button('按计划开始')).toBeEnabled();
+    await button('按计划开始').click();
+    await expect(button('收集改动')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByText('已完成', { exact: true }).first()).toBeVisible({ timeout: 20000 });
+    await expect.poll(async () => (await read()).rounds[0].tasks.map(t => t.status), { timeout: 25000 })
+      .toEqual(['done', 'done', 'manual']);
+    const result = await read();
+    expect(result.rounds[0].tasks.map(t => t.checks)).toEqual([[1], [1], [2]]);
+    expect(result.base).toBe(git('rev-parse', 'HEAD'));
+    expect(result.rounds[0].tests).toEqual([]);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
 
 test('can verify existing code after assisted planning without losing a draft when switching back', async ({ page }) => {
   const { repo, git, origin, finish } = await start(page);
