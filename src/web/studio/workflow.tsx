@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { criteriaLimit, jobNames, workerNames, type Engine } from '../../shared/studio';
+import { canContinueFlow, criteriaLimit, jobNames, workerNames, type Engine } from '../../shared/studio';
 import { coverage, flowRetests, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
@@ -349,7 +349,7 @@ export function Workflow({ back }: { back: () => void }) {
       <p className="hint">可离开本页。保持本机服务运行即可。</p>
     </div>;
   }
-  const paused = ticket.pausedFlow && !job && !['DIRTY', 'INVALID_WORKTREE', 'BASE_MOVED'].includes(ticket.errorCode ?? '');
+  const paused = canContinueFlow(ticket);
   if (paused && manualVersion !== ticket.version) return <div className="workflow">
     <ResumeFlow manual={() => setManual(ticket.version)}/>
   </div>;

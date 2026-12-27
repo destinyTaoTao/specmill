@@ -131,7 +131,7 @@ export function canVerifyExisting(ticket: Ticket) {
 export function nextStep(ticket: Ticket) {
   if (ticket.archived) return '已归档';
   if (ticket.job) return jobNames[ticket.job.kind];
-  if (ticket.pausedFlow) return ticket.stage === 'test' && nextTestAction(ticket) === 'confirm' ? '核对补测' : '继续执行';
+  if (canContinueFlow(ticket)) return ticket.stage === 'test' && nextTestAction(ticket) === 'confirm' ? '核对补测' : '继续执行';
   if (ticket.error) return '需要处理';
   const round = ticket.rounds.at(-1);
   switch (ticket.stage) {
@@ -178,6 +178,9 @@ export function sharedVotes(review: Review) {
   return review.state === 'discussing' ? review.votes.slice(0, -1) : review.votes;
 }
 
+export function canContinueFlow(ticket: Ticket) {
+  return !!ticket.pausedFlow && !ticket.job && !['DIRTY', 'INVALID_WORKTREE', 'BASE_MOVED'].includes(ticket.errorCode ?? '');
+}
 export function attentionFor(ticket: Ticket): Attention | undefined {
   if (ticket.archived || ticket.job) return;
   const round = ticket.rounds.at(-1);

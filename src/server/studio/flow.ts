@@ -65,6 +65,17 @@ export function formatFiles(round: Round) {
 }
 
 type Step = { kind: JobKind; data?: Input };
+// A crash can leave the running marker after the result was committed.
+// Probe a copy, since choosing a repair creates a round and spends its allowance.
+export function recoverableFlow(issue: Ticket): Flow | undefined {
+  const flow = issue.job?.flow;
+  if (!flow || !['develop', 'test', 'review'].includes(issue.stage)) return;
+  const probe = structuredClone(issue);
+  probe.pausedFlow = probe.job!.flow!;
+  const next = nextFlowStep(probe, probe.pausedFlow);
+  if (typeof next !== 'string' || flowRetests(issue, flow).length) return flow;
+}
+
 export function nextFlowStep(issue: Ticket, flow: Flow): Step | string {
   const round = issue.rounds.at(-1)!;
   const resume = !!issue.pausedFlow;

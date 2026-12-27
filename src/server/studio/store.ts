@@ -9,6 +9,7 @@ import { currentSpecs, ticketImpacts, type ProjectComparison, type SpecBook } fr
 import { publications, ruleDocument } from './specifications.js';
 import { directory, documentStamp, regular, writeDocument } from './paths.js';
 import { field, requireThat, type Input } from './validation.js';
+import { recoverableFlow } from './flow.js';
 
 export function event(issue: Ticket, title: string, detail = '', actor = '我', run?: AgentRun) {
   issue.version++;
@@ -20,8 +21,7 @@ export function interrupt(issue: Ticket, reason: string, run?: AgentRun) {
   for (const task of issue.rounds.at(-1)?.tasks ?? []) {
     if (task.status === 'running') { task.status = 'error'; task.error = reason; }
   }
-  const unfinishedFormat = issue.job?.kind === 'format' && !issue.rounds.at(-1)?.formatted;
-  if (issue.job?.flow && !unfinishedFormat && ['develop', 'test', 'review'].includes(issue.stage)) issue.pausedFlow = issue.job.flow;
+  issue.pausedFlow = recoverableFlow(issue);
   delete issue.job;
   issue.error = reason;
   event(issue, '任务已停止', reason, '系统', run);

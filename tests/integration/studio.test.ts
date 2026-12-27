@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, link, unlink, rename, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, link, unlink, rename, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Ask, StudioOptions } from '../../src/server/studio/agents.js';
@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../src/server/app.js';
 import * as runners from '../../src/server/studio/testing.js';
+import { event, StudioStore } from '../../src/server/studio/store.js';
 
 let root: string;
 let server: Awaited<ReturnType<typeof buildApp>>;
@@ -1764,6 +1765,36 @@ it.each(['unapproved', 'extra file', 'mutated assertion', 'repeated', 'formatter
       expect(await act('format', { trusted: true, format: true }, 409)).toMatchObject({ code: 'FORMAT_NOT_ALLOWED' });
     } finally { runner.mockRestore(); format.mockRestore(); }
   }, 50000);
+
+it('reopens a crash between a saved Maven result and its decision without consuming a repair or offering a dead end', async () => {
+  const { act, path, wait, fields, calls } = await javaFlow();
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (_dir, target) => javaReport(target, false));
+  try {
+    const start = await act('startFlow', fields);
+    const failed = await wait();
+    expect(failed.rounds[0].tests[0].report?.failed).toBe(1);
+    for (const repair of [undefined, 'available'] as const) {
+      await server.close();
+      // Recreate just the durable boundary after the runner saved the
+      // result, before Jobs could choose or record the next action.
+      const db = new StudioStore(await realpath(join(root, 'data')), 43408);
+      try {
+        const saved = db.read(failed.id);
+        saved.job = { ...start.job!, kind: 'test', flow: { ...start.job!.flow!, repair } };
+        event(saved, '测试失败', 'mvn test', '本机测试');
+        db.save(saved);
+      } finally { db.close(); }
+      await boot();
+      const recovered: TicketView = await call(path);
+      expect(recovered.job).toBeUndefined();
+      expect(recovered.rounds).toHaveLength(1);
+      expect(recovered.rounds[0].tests).toEqual(failed.rounds[0].tests);
+      if (repair) expect(recovered.pausedFlow?.repair).toBe('available');
+      else expect(recovered.pausedFlow).toBeUndefined();
+      expect(calls).toHaveLength(2);
+    }
+  } finally { runner.mockRestore(); }
+}, 45000);
 
 async function comparisonProject() {
   const project = await javaProject();
