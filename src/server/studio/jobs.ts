@@ -152,10 +152,12 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   }
   delete issue.error;
   delete issue.errorCode;
+  delete issue.pausedFlow;
   issue.job = { id: operation?.id ?? randomUUID(), kind, startedAt: new Date().toISOString(), taskIndexes, flow: operation?.flow };
   const batch = taskIndexes && kind === 'develop' ? batchSummary(round!.tasks, taskIndexes) : '';
-  const start = data.kind === 'startFlow' && operation?.flow;
-  event(issue, start ? '开始连续执行' : jobNames[kind], start ? flowSummary(start) + '\n' + batch : batch,
+  const start = (data.kind === 'startFlow' || data.kind === 'resumeFlow') && operation?.flow;
+  event(issue, start ? data.kind === 'startFlow' ? '开始连续执行' : '继续执行' : jobNames[kind],
+    start ? flowSummary(start) + '\n' + (batch || jobNames[kind]) : batch,
     operation && !start ? '系统' : '我');
 }
 type Running = { id: string; abort: AbortController; done: Promise<void>; kind: JobKind };
@@ -169,25 +171,28 @@ export class Jobs {
   }
   prepare(issue: Ticket, input: Input) {
     const source = this.db.project(issue.projectId).repo;
-    if (input.kind === 'startFlow') {
+    if (input.kind === 'startFlow' || input.kind === 'resumeFlow') {
       checkVersion(issue, input);
       const flow = approveFlow(issue, input);
       this.agents.check('codex');
       this.agents.check('pi');
-      const data = { kind: input.kind, expectedVersion: issue.version, tasks: input.tasks };
-      validateJob(issue, 'develop', data, this.agents, source, { id: randomUUID(), flow });
+      const step = input.kind === 'resumeFlow' ? nextFlowStep(issue, flow)
+        : { kind: 'develop' as const, data: { base: flow.base, tasks: input.tasks } };
+      if (typeof step === 'string') throw new StudioError('FLOW_PAUSED', step);
+      const data = { ...step.data, kind: input.kind, expectedVersion: issue.version };
+      validateJob(issue, step.kind, data, this.agents, source, { id: randomUUID(), flow });
       requireThat(issue.rounds.at(-1)!.tasks.every(t => t.worker !== 'manual'),
         'MANUAL_TASK', '有手动分工，请分步执行。', 400);
-      return true;
+      return data;
     }
-    if (typeof input.kind !== 'string' || !Object.hasOwn(jobNames, input.kind)) return false;
+    if (typeof input.kind !== 'string' || !Object.hasOwn(jobNames, input.kind)) return;
     const kind = input.kind as JobKind;
     if (kind === 'apply') {
       requireThat(!this.db.list().some(other => other.job?.kind === 'apply' && this.db.project(other.projectId).repo === source),
         'APPLY_ACTIVE', '当前仓库正在应用其他改动，请稍后再试。');
     }
     validateJob(issue, kind, input, this.agents, source);
-    return true;
+    return input;
   }
   cancel(id: string, jobId: unknown) {
     const active = this.running.get(id);
@@ -312,7 +317,8 @@ class Work {
       }, true);
     } else if (kind === 'test') {
       await this.repo.checkTarget(round);
-      const fresh = this.input.runner === 'maven' && await this.repo.hasMavenOutput(round.directory!, this.signal);
+      const fresh = (this.input.runner === 'maven' && await this.repo.hasMavenOutput(round.directory!, this.signal)) ||
+        this.input.kind === 'resumeFlow';
       const checkout = fresh ? await this.freshCheckout(round) : round;
       const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal);
       await this.repo.checkTarget(checkout);
@@ -347,7 +353,8 @@ class Work {
     await this.repo.checkTarget(checkout);
     this.save(issue => {
       issue.rounds.at(-1)!.directory = directory;
-      const title = manual ? '已从同一提交新建验证目录' : '检测到 Maven 构建产物，已从同一提交新建验证目录';
+      const title = manual ? '已从同一提交新建验证目录' : this.input.kind === 'resumeFlow' ?
+        '测试中断，从同一提交新建验证目录' : '检测到 Maven 构建产物，已从同一提交新建验证目录';
       event(issue, title, '原目录保留在 ' + round.directory + '\n新目录 ' + directory, 'Git');
     }, manual);
     return checkout;
@@ -424,6 +431,14 @@ class Work {
     // Collecting and retrying authorize exactly one task. A fresh batch can
     // start a consumer as soon as its own producers have saved their commits.
     const batch = this.initial.job!.taskIndexes!;
+    if (this.input.kind === 'resumeFlow') {
+      // A reply may have reached disk before a crash, or the owner might have
+      // taken over. Inspect every interrupted directory before any paid call.
+      for (const index of batch) {
+        const { directory, start } = round.tasks[index];
+        if (directory) await this.repo.checkTarget({ directory, target: start ?? round.parent });
+      }
+    }
     const running = new Map<number, Promise<void>>();
     for (const index of batch) {
       const upstream = taskInputs(round.tasks, round.tasks[index]).map(ref => running.get(ref.from));

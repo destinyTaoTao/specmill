@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, nextTestAction, recommendedTest, regressionGaps, repeatCommand } from '../../shared/studio-checks';
+import { coverage, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
@@ -273,10 +273,40 @@ function Delivery({ back }: {back: () => void}) {
     </Dialog>}
   </div>;
 }
+function ResumeFlow({ manual }: { manual: () => void }) {
+  const { ticket, act, busy } = useStudio();
+  const { base, runner } = ticket.pausedFlow!;
+  const round = ticket.rounds.at(-1)!;
+  const review = round.review;
+  const saved = round.tasks.filter(task => task.status === 'done').length;
+  const done = review?.state === 'discussing' ? review.votes.at(-1) : review?.opinions;
+  return <div className="vertical">
+    <div>
+      <h2>连续执行已暂停</h2>
+      {ticket.error && !ticket.error.startsWith('已停止。') && <p>{ticket.error}</p>}
+    </div>
+    <div>
+      <b>第 {round.number} 轮 · {saved}/{round.tasks.length} 项开发完成</b>
+      <p>{done ? '已保存 ' + done.filter(Boolean).length + '/' + done.length +
+        (review?.state === 'discussing' ? ' 份核对结果' : ' 份独立意见') + '，只补缺少的回复。' :
+        ticket.stage === 'review' ? '保留本轮测试结果，继续对照和评审。' :
+        <>只继续未完成的工作。允许在本机运行 <code>{testCommands[runner]}</code>
+          {runner === 'maven' && ' 及旧版对照'}。</>}</p>
+      <p className="hint">仍由 Codex 和 Pi 评审。中断和重试都可能计费。</p>
+    </div>
+    <div className="buttons">
+      <Btn kind="primary" icon="play" disabled={busy}
+        onClick={() => act('resumeFlow', { base, runner, trusted: true, review: true })}>继续执行</Btn>
+      <Btn kind="link" disabled={busy} onClick={manual}>分步处理</Btn>
+    </div>
+  </div>;
+}
+
 export function Workflow({ back }: { back: () => void }) {
   const { ticket, act, busy } = useStudio();
   const { job, stage } = ticket;
   const last = ticket.events.at(-1);
+  const [manualVersion, setManual] = useState<number>();
   if (job?.flow) {
     const round = ticket.rounds.at(-1)!;
     return <div className="workflow">
@@ -290,7 +320,12 @@ export function Workflow({ back }: { back: () => void }) {
       <p className="hint">可离开本页。保持本机服务运行即可。</p>
     </div>;
   }
+  const paused = ticket.pausedFlow && !job && !['DIRTY', 'INVALID_WORKTREE', 'BASE_MOVED'].includes(ticket.errorCode ?? '');
+  if (paused && manualVersion !== ticket.version) return <div className="workflow">
+    <ResumeFlow manual={() => setManual(ticket.version)}/>
+  </div>;
   return <div className="workflow">
+    {paused && <Btn kind="link" onClick={() => setManual(undefined)}>返回连续执行</Btn>}
     {last?.title === '连续执行暂停' && <Callout tone="warn">{last.detail}</Callout>}
     {job && <div className="running">
       <Loading text={jobNames[job.kind]}/>{job.kind !== 'apply' && <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>}

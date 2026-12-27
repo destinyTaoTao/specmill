@@ -93,6 +93,8 @@ export type Ticket = Requirement & {
   stage: Stage; version: number; createdAt: string; updatedAt: string;
   revision: number; base: string; rounds: Round[]; events: Activity[];
   job?: { id: string; kind: JobKind; startedAt: string; taskIndexes?: number[]; flow?: Flow };
+  /** Recovery context only. A new owner request is required after interruption. */
+  pausedFlow?: Flow;
   error?: string; errorCode?: string; applied?: boolean; archived?: boolean;
 };
 export type DocumentMap = Record<string, string>;
@@ -122,6 +124,7 @@ export function canVerifyExisting(ticket: Ticket) {
 export function nextStep(ticket: Ticket) {
   if (ticket.archived) return '已归档';
   if (ticket.job) return jobNames[ticket.job.kind];
+  if (ticket.pausedFlow) return '继续执行';
   if (ticket.error) return '需要处理';
   const round = ticket.rounds.at(-1);
   switch (ticket.stage) {

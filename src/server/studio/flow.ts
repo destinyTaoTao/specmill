@@ -4,12 +4,21 @@ import type { Flow, JobKind, Ticket } from '../../shared/studio.js';
 import { atStage, field, requireThat, type Input } from './validation.js';
 
 export function approveFlow(issue: Ticket, data: Input): Flow {
-  atStage(issue, 'develop');
   const base = field(data.base, '计划起点', 64);
   const runner = data.runner;
   requireThat(typeof runner === 'string' && Object.hasOwn(testCommands, runner) && data.trusted === true,
     'NEED_TRUST', '连续执行需要明确允许在本机运行选定的测试。', 400);
   requireThat(data.review === true, 'NEED_REVIEWERS', '请确认由 Codex 和 Pi 共同评审。', 400);
+  if (data.kind === 'resumeFlow') {
+    const flow = issue.pausedFlow;
+    const first = flow && issue.rounds[flow.startRound - 1];
+    requireThat(flow && first && flow.base === base && (!first.parent || first.parent === base) &&
+      flow.runner === runner && flow.revision === issue.revision && first.revision === issue.revision,
+      'STALE_FLOW', '请刷新后核对中断时的执行计划。');
+    requireThat(data.tasks === undefined, 'PLAN_LOCKED', '续做不能更换分工，请重新分配任务。', 400);
+    return flow;
+  }
+  atStage(issue, 'develop');
   const round = issue.rounds.at(-1)!;
   requireThat(!round.tasks.length, 'PLAN_LOCKED', '请从尚未开始的分工发起连续执行。');
   return { base, revision: issue.revision, startRound: round.number, runner: runner as Flow['runner'] };
@@ -23,9 +32,14 @@ export function flowSummary(flow: Flow) {
 type Step = { kind: JobKind; data?: Input };
 export function nextFlowStep(issue: Ticket, flow: Flow): Step | string {
   const round = issue.rounds.at(-1)!;
+  const resume = !!issue.pausedFlow;
   const { runner } = flow;
   if (issue.stage === 'develop') {
     if (round.tasks.length && round.tasks.every(t => t.status === 'done')) return { kind: 'integrate' };
+    if (resume && round.tasks.length && round.tasks.every(t => t.worker !== 'manual')) {
+      for (const task of round.tasks) if (task.status === 'error') task.status = 'waiting';
+      return { kind: 'develop', data: { base: round.parent || flow.base, resume: true } };
+    }
     return '请核对返修要求和分工。';
   }
   if (issue.stage === 'test') {
@@ -36,7 +50,7 @@ export function nextFlowStep(issue: Ticket, flow: Flow): Step | string {
   if (issue.stage === 'review') {
     if (!testsReady(issue) || coverage(issue).some(item => !item.proof)) return '请先核对缺少的测试依据。';
     const { current, pending } = comparisonState(issue);
-    if (runner === 'maven' && !current && !round.review) {
+    if (runner === 'maven' && (!current || (resume && !current.checkout)) && !round.review) {
       const plan = comparisonPlan(issue);
       if (plan.cases.length) return { kind: 'compare', data: { target: round.target, base: issue.base, run: plan.run, trusted: true } };
     }
@@ -44,6 +58,8 @@ export function nextFlowStep(issue: Ticket, flow: Flow): Step | string {
     if (!round.review) return { kind: 'review', data: { panel: [
       { worker: 'codex', role: '实现正确性' }, { worker: 'pi', role: '边界与测试' },
     ] } };
+    if (resume && round.review.state === 'collecting') return { kind: 'review' };
+    if (resume && round.review.state === 'discussing') return { kind: 'discuss' };
     return '评审尚未达成一致，请核对意见。';
   }
   return '请核对验收依据并确认交付。';

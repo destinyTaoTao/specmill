@@ -46,6 +46,7 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
     event(issue, '补充进展', field(data.message, '进展'), fromCli ? '外部 Agent' : '我');
     return;
   }
+  if (kind !== 'priority') delete issue.pausedFlow;
   if (!['priority', 'archive', 'restore'].includes(kind)) {
     delete issue.error;
     delete issue.errorCode;

@@ -11,7 +11,7 @@ import { catalog, compareProject, head, matchesDelivery, Repository } from './gi
 import type { Ticket } from '../../shared/studio.js';
 import { inside } from './paths.js';
 import { StudioStore } from './store.js';
-import { checkVersion, field, object, requireThat, StudioError } from './validation.js';
+import { checkVersion, field, object, requireThat, StudioError, type Input } from './validation.js';
 
 async function validateRepo(dataDir: string, repo: string) {
   if (!repo) return '';
@@ -182,7 +182,7 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
           }
         }
       }
-      let launch = false;
+      let launch: Input | undefined;
       db().change('issue/' + id + suffix, input, () => {
         const issue = db().read(id);
         if (!suffix && (starting || input.kind === 'plan') &&
@@ -191,11 +191,11 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
             '请先核对上次交付与项目提交，然后选择开发起点。');
         }
         requireThat(!stalePlan, 'BASE_MOVED', '开发起点已变化。请刷新后核对新提交，再保存分工或重新拆分。');
-        launch = !suffix && jobs().prepare(issue, input);
+        if (!suffix) launch = jobs().prepare(issue, input);
         if (!launch) update(issue, input, db(), !!suffix);
         return db().save(issue);
       });
-      if (launch) jobs().launch(id, input);
+      if (launch) jobs().launch(id, launch);
       return db().view(id);
     });
   }

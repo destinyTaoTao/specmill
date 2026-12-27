@@ -137,6 +137,112 @@ function flowAgent(calls: string[]): Ask {
 }
 
 describe('continuous delivery preparation', () => {
+  it('protects uncollected work and retires recovery when the owner changes the plan', async () => {
+    const { base, act, path, wait } = await repoTicket();
+    const permit = { runner: 'node', trusted: true, review: true, base };
+    const calls: string[] = [];
+    const agent = flowAgent(calls);
+    ask = async (input, signal) => input.worker === 'pi' ? 'invalid' : agent(input, signal);
+    await act('startFlow', { ...permit, tasks: plans });
+    const paused = await wait();
+    const dir = paused.rounds[0].tasks[1].directory!;
+    const local = join(dir, 'sum.test.cjs');
+    await writeFile(local, '// someone is working here\n');
+    ask = agent;
+    await act('resumeFlow', permit);
+    const blocked = await wait();
+    expect(blocked.errorCode).toBe('DIRTY');
+    expect(calls).toEqual(['develop:codex']);
+    expect(blocked.rounds[0].tasks[1].directory).toBe(dir);
+    expect(await readFile(local, 'utf8')).toContain('someone');
+    await act('replan', { reason: '改为手动处理' });
+    expect((await call(path)).pausedFlow).toBeUndefined();
+    await act('resumeFlow', permit, 409);
+  }, 45000);
+
+  it.each(['review', 'discuss'])('recovers a partial %s wave without repeating saved replies or the tests', async phase => {
+    const { base, act, path, wait } = await repoTicket();
+    const permit = { runner: 'node', trusted: true, review: true, base };
+    const calls: string[] = [];
+    const agent = flowAgent(calls);
+    ask = async (input, signal) => {
+      if (input.worker === 'pi' && input.purpose === phase) {
+        calls.push(phase + ':pi');
+        return 'not JSON';
+      }
+      return agent(input, signal);
+    };
+    await act('startFlow', { ...permit, tasks: plans });
+    const partial = await wait();
+    expect(partial.errorCode).toBe('BAD_AGENT_REPLY');
+    const panel = partial.rounds[0].review!;
+    expect(phase === 'review' ? panel.opinions[0]?.withheld : panel.votes[0][0]?.withheld).toBe(true);
+    await server.close(); await boot();
+    const saved = await call(path);
+    expect(saved.rounds[0].review).toEqual(panel);
+    expect(saved.job).toBeUndefined();
+    ask = agent;
+    await act('resumeFlow', permit);
+    const done = await wait();
+    expect(done.error).toBeUndefined();
+    expect(done.stage).toBe('accept');
+    expect(done.rounds[0].tests).toEqual(partial.rounds[0].tests);
+    expect(done.rounds[0].review!.votes).toHaveLength(1);
+    expect(calls.filter(x => x === phase + ':codex')).toHaveLength(1);
+    expect(calls.filter(x => x === phase + ':pi')).toHaveLength(2);
+    expect(calls).toHaveLength(7);
+  }, 45000);
+
+  it('leaves completed commits intact and resumes only an interrupted branch after a restart', async () => {
+    const { base, path, act, wait } = await repoTicket();
+    const calls: string[] = [];
+    const agent = flowAgent(calls);
+    let arrived!: () => void;
+    const ready = new Promise<void>(resolve => { arrived = resolve; });
+    ask = async (input, signal) => {
+      if (input.worker === 'pi') {
+        arrived();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      return agent(input, signal);
+    };
+    const permit = { runner: 'node', trusted: true, review: true, base };
+    const start = await act('startFlow', { ...permit, tasks: [plans[0], { ...plans[1], inputs: ['sum.cjs'] }] });
+    await ready;
+    await act('cancel', { jobId: start.job!.id });
+    await server.close();
+    ask = agent;
+    await boot();
+    const stopped: TicketView = await call(path);
+    expect(stopped.job).toBeUndefined();
+    expect(stopped.pausedFlow).toMatchObject({ runner: 'node', base, revision: 1 });
+    const [saved, interrupted] = stopped.rounds[0].tasks;
+    expect(saved.commit).toBeTruthy();
+    expect(interrupted.status).toBe('error');
+    expect(interrupted.commit).toBeUndefined();
+    expect(calls).toEqual(['develop:codex', 'develop:pi']);
+    await act('resumeFlow', { ...permit, base: '0'.repeat(40) }, 409);
+    await act('resumeFlow', { ...permit, runner: 'npm' }, 409);
+    await act('resumeFlow', { ...permit, trusted: false }, 400);
+    await act('resumeFlow', { ...permit, tasks: plans }, 400);
+    const resume = { ...permit, kind: 'resumeFlow', expectedVersion: stopped.version, requestId: randomUUID() };
+    await call(path, resume, 403, true);
+    const next = await call(path, resume);
+    expect(next.job.id).not.toBe(start.job!.id);
+    expect((await call(path, resume)).job.id).toBe(next.job.id);
+    await act('cancel', { jobId: start.job!.id }, 409);
+    const end = await wait();
+    expect(end.error).toBeUndefined();
+    expect(end.pausedFlow).toBeUndefined();
+    expect(end.stage).toBe('accept');
+    expect(end.rounds[0].tasks[0].commit).toBe(saved.commit);
+    expect(end.rounds[0].tasks[1].directory).not.toBe(interrupted.directory);
+    expect(end.rounds[0].tests).toHaveLength(1);
+    expect(calls.slice(0, 3)).toEqual(['develop:codex', 'develop:pi', 'develop:pi']);
+    expect(calls).toHaveLength(7);
+    await act('resumeFlow', permit, 409);
+  }, 60000);
+
   it('ties consent to one visible plan, retains a readable checkpoint per event, and never accepts CLI approval', async () => {
     const { base, repo, path, act, wait } = await repoTicket();
     const fields = { tasks: plans, base, runner: 'node', trusted: true, review: true };
@@ -1364,6 +1470,45 @@ it.each([true, false])('only continues to review after a conclusive Maven compar
     expect(calls).toHaveLength(oldFails ? 6 : 2);
   } finally { runner.mockRestore(); }
 }, 45000);
+
+it.each(['test', 'compare'])('resumes an interrupted Maven %s in another checkout and never reuses a partial report', async step => {
+  const { act, path, wait, fields, calls } = await javaFlow();
+  let arrived!: () => void;
+  const ready = new Promise<void>(resolve => { arrived = resolve; });
+  const directories: string[] = [];
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target, _data, signal) => {
+    directories.push(dir);
+    const current = await readFile(join(dir, javaCode), 'utf8') === 'fixed\n';
+    if (directories.length === (step === 'test' ? 1 : 2)) {
+      arrived();
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    }
+    return javaReport(target, current);
+  });
+  try {
+    const started = await act('startFlow', fields);
+    await ready;
+    expect((await call(path)).job).toMatchObject({ kind: step, id: started.job!.id });
+    await server.close(); await boot();
+    const paused: TicketView = await call(path);
+    expect(paused.job).toBeUndefined();
+    expect(paused.rounds[0].tests).toHaveLength(step === 'test' ? 0 : 1);
+    expect(paused.rounds[0].comparisons?.[0]?.checkout).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    await act('resumeFlow', { base: fields.base, runner: 'maven', review: true, trusted: true });
+    const final = await wait();
+    expect(final.error).toBeUndefined();
+    expect(final.stage).toBe('accept');
+    const round = final.rounds[0];
+    expect(round.target).toBe(paused.rounds[0].target);
+    expect(round.tests).toHaveLength(1);
+    expect(round.comparisons).toHaveLength(step === 'test' ? 1 : 2);
+    expect(round.comparisons!.at(-1)!.cases).toMatchObject([{ status: 'assertion' }]);
+    expect(directories).toHaveLength(3);
+    expect(new Set(directories).size).toBe(3);
+    expect(calls).toHaveLength(6);
+  } finally { runner.mockRestore(); }
+}, 60000);
 
 async function comparisonProject() {
   const project = await javaProject();
