@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { filename, focusedRepair, pairTasks, suggestPair, suggestSplit } from '../../shared/studio-assignment';
+import { failedImplementation, filename, focusedRepair, pairTasks, suggestPair, suggestSplit } from '../../shared/studio-assignment';
 import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputsReady, previewPlan, taskInputs } from '../../shared/studio-inputs';
@@ -148,7 +148,8 @@ function Plan() {
     [canPair, catalog, prior, request, selected]);
   const part = previous?.tests.at(-1)?.report?.failed ? 'code' :
     previous?.comparisons?.at(-1)?.cases.some(c => c.status === 'same') ? 'test' : undefined;
-  const fix = reuse && previous && part && !catalog?.limited && focusedRepair(previous.tasks, paths, part);
+  const fix = reuse && previous && part && !catalog?.limited && (focusedRepair(previous.tasks, paths, part) ??
+    (part === 'code' && failedImplementation(ticket, paths)));
   const [preview, remember] = useState<{ before: TaskPlan[]; after: TaskPlan[] }>();
   const fill = (tasks: TaskPlan[]) => {
     remember({ before: items, after: tasks });
@@ -217,7 +218,7 @@ function Plan() {
     </div>}
     {fix && <div className="row spread assignment-tip">
       <div><b>{workerNames[fix.worker]} · {filename(fix.files[0])}</b>
-        <p>只读参考 {filename(fix.context![0])}，保留另一项的改动。</p></div>
+        <p>{fix.checks && '标准 ' + fix.checks[0] + ' 未通过。'}只读参考 {filename(fix.context![0])}，保留其他任务的改动。</p></div>
       <Btn small kind="soft" disabled={locked} onClick={() => fill([fix])}>{part === 'code' ? '只修实现' : '只补测试'}</Btn>
     </div>}
     {preview?.after === items && <div className="row spread">

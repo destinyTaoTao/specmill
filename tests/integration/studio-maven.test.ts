@@ -7,6 +7,7 @@ import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { comparisonState } from '../../src/shared/studio-comparison.js';
+import { failedImplementation } from '../../src/shared/studio-assignment.js';
 import { finishComparison, startComparison } from '../../src/server/studio/comparison.js';
 import { checkTestSelection, javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
 import { attentionFor, nextStep, type TestCase, type TestResult, type Ticket } from '../../src/shared/studio.js';
@@ -132,6 +133,41 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('offers a narrow repair only for one numbered assertion tied to a unique upstream change', () => {
+  const issue = ticket(), round = issue.rounds[0];
+  const code = 'orders/src/main/java/example/Stock.java', test = 'orders/src/test/java/example/StockTests.java';
+  const audit = 'orders/src/test/java/example/StockAuditTests.java';
+  const paths = [code, test, audit];
+  const failed = { ...example, status: 'failed', failureKind: 'assertion' } as const;
+  round.tests = [result([failed], false)];
+  const task = { title: '库存', worker: 'codex', status: 'done', instructions: '仅第一轮', directory: 'old' } as const;
+  round.tasks = [{ ...task, files: [code], checks: [1, 2] },
+    { ...task, files: [audit], inputs: [code], worker: 'pi', checks: [2] },
+    { ...task, files: [test], inputs: [code], worker: 'pi', checks: [1] }];
+  issue.rounds.push({ number: 2, revision: 2, parent: 'commit', reason: '修复库存', tasks: [], tests: [] });
+  expect(failedImplementation(issue, paths)).toEqual({
+    title: '修正实现', worker: 'codex', files: [code], checks: [1], context: [test], instructions: '',
+  });
+  expect(failedImplementation(issue, [code, audit])).toBeUndefined();
+  for (const list of [[failed, failed], [{ ...failed, failureKind: 'error' } as const],
+    [{ ...failed, suite: 'other:example.StockTests' }], [{ ...failed, name: 's007v2c2_other' }]]) {
+    round.tests = [result(list, false)];
+    expect(failedImplementation(issue, paths)).toBeUndefined();
+  }
+  round.tests = [result([failed], false)];
+  round.tests[0].preexisting = [failed.name];
+  expect(failedImplementation(issue, paths)).toBeUndefined();
+  round.tests[0].preexisting = [];
+  round.tasks[2].inputs = [code, audit];
+  expect(failedImplementation(issue, paths)).toBeUndefined();
+  round.tasks[2].inputs = [code];
+  round.tasks[0].checks = [2];
+  expect(failedImplementation(issue, paths)).toBeUndefined();
+  round.tasks[0].checks = [1, 2];
+  issue.rounds[1].parent = 'different';
+  expect(failedImplementation(issue, paths)).toBeUndefined();
+});
+
 it('only credits a unique old assertion in the matching module and never forwards local comparison details', () => {
   const failed = { ...example, status: 'failed', failureKind: 'assertion' } as const;
   const other = { ...failed, suite: 'another:example.StockTests' };

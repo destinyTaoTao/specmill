@@ -1,4 +1,5 @@
-import type { TaskPlan, Worker } from './studio.js';
+import type { TaskPlan, Ticket, Worker } from './studio.js';
+import { isMaven, javaMarkers, matchingCases } from './studio-checks.js';
 
 export const filename = (path: string) => path.split('/').at(-1)!;
 const extension = (path: string) => path.match(/\.(java|py|[cm]?[jt]sx?)$/)?.[1];
@@ -110,4 +111,27 @@ export function focusedRepair(tasks: TaskPlan[], paths: string[], part: 'code' |
   if (task.inputs?.length || task.context?.some(path => path !== other)) return;
   return { title: part === 'code' ? '修正实现' : '补强测试', worker: task.worker,
     files: [pair[part]], context: [other], instructions: '' };
+}
+
+// Narrow a multi-task repair only when the failing suite, numbered check and
+// actual dependency agree. The owner still chooses whether to use the draft.
+export function failedImplementation(ticket: Ticket, paths: string[]): TaskPlan | undefined {
+  const previous = ticket.rounds.at(-2), current = ticket.rounds.at(-1);
+  if (!previous?.target || previous.target !== current?.parent || previous.revision !== current.revision ||
+    previous.tasks.length < 3) return;
+  const run = previous.tests.at(-1);
+  if (!run || run.target !== previous.target || !isMaven(run) || run.passed || run.report?.failed !== 1) return;
+  const failures = run.report.cases?.filter(c => c.status === 'failed');
+  if (failures?.length !== 1 || failures[0].failureKind !== 'assertion') return;
+  const [failed] = failures;
+  const n = javaMarkers(ticket).findIndex(prefix => failed.name.startsWith(prefix)) + 1;
+  if (!n || !failed.suite || !matchingCases(ticket, run, n).includes(failed)) return;
+  const [module, suite] = failed.suite.includes(':') ? failed.suite.split(':') : ['', failed.suite];
+  const file = (module ? module + '/' : '') + 'src/test/java/' + suite.replaceAll('.', '/') + '.java';
+  const test = previous.tasks.find(t => t.files.includes(file));
+  if (test?.inputs?.length !== 1 || !test.checks?.includes(n)) return;
+  const code = previous.tasks.find(t => t.files.includes(test.inputs![0]));
+  if (!code?.checks?.includes(n) || isTest(code.files[0])) return;
+  const fix = focusedRepair([code, test], paths, 'code');
+  if (fix) return { ...fix, checks: [n] };
 }
