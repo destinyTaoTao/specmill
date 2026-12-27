@@ -69,7 +69,7 @@ export const edges = '查询名和存储名两端忽略 U+2060。保留内部 U+
 export const hyphen = '仅在比较宠物名时将不换行连字符 U+2011 与普通连字符等同，双向匹配，不删除连字符，不改存储原文。';
 export const lines = ['新增宠物时，正常名字中间含 LF 换行应报 name.invalid，留在表单。',
   '编辑宠物时，正常名字中间含 U+2028 行分隔符应报 name.invalid，留在表单。'];
-export const source = (dir: string, rev: string, file: string) => git(dir, 'show', rev + ':' + file).replaceAll('\r\n', '\n');
+export const source = (dir: string, rev: string, file: string) => git(dir, 'cat-file', 'blob', rev + ':' + file).replaceAll('\r\n', '\n');
 const method = 'public Pet getPet(String name, boolean ignoreNew) {';
 
 // Narrow allowlist for this public fixture only. Inspect each integrated

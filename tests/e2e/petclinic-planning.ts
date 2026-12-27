@@ -105,6 +105,22 @@ export function pasteStep(before: string, after: string) {
   if (isDeepStrictEqual(actual, tokens(before.replace(end, complete)))) return 'complete';
 }
 
+// Inspect literal arguments after the existing Java source allowlist. A wide
+// character in a method name or in a getName assertion alone proves nothing.
+export function widthExamples(code: string, kind: 'alphanumeric' | 'hyphen') {
+  const names: string[] = [], queries: string[] = [];
+  for (const [, method, raw] of code.matchAll(/\.(setName|getPet)\s*\(\s*"((?:[^"\\\r\n]|\\u[\da-fA-F]{4})+)"\s*\)/g)) {
+    const value = raw.replace(/\\u([fF]{2}[\da-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    (method === 'setName' ? names : queries).push(value.toLowerCase());
+  }
+  const paired = (wide: string[], plain: string[]) => wide.some(value => {
+    if (kind === 'hyphen') return value.includes('－') && plain.includes(value.replaceAll('－', '-'));
+    return /[ａ-ｚ]/.test(value) && /[０-９]/.test(value) &&
+      plain.includes(value.replace(/[ａ-ｚ０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)));
+  });
+  return paired(names, queries) && paired(queries, names);
+}
+
 // Compare against inspected code before authorizing the Maven build. Ignore
 // formatting at this gate only. Petclinic's own formatter still runs in Maven.
 export function checkChange(dir: string, base: string, file: string, ids: string[]) {
@@ -115,7 +131,7 @@ export function checkChange(dir: string, base: string, file: string, ids: string
     const fresh = after.slice(before.lastIndexOf('}'));
     if (file === tests) {
       expect(fresh.match(/assertEquals\(/g)!.length).toBeGreaterThanOrEqual(4);
-      expect(fresh).toMatch(ids[0].startsWith('s002') ? /\\uff[1-5]/i : /\\uff0d/i);
+      expect(widthExamples(fresh, ids[0].startsWith('s002') ? 'alphanumeric' : 'hyphen')).toBe(true);
     } else {
       const code = ids[0].startsWith('s002') || ids[0].startsWith('s003') ? 'duplicate' : 'invalid';
       expect(fresh.match(/attributeHasFieldErrorCode\("pet", "name", "(duplicate|invalid)"\)/g)).toEqual(
