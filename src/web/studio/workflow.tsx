@@ -276,7 +276,22 @@ function Delivery({ back }: {back: () => void}) {
 export function Workflow({ back }: { back: () => void }) {
   const { ticket, act, busy } = useStudio();
   const { job, stage } = ticket;
+  const last = ticket.events.at(-1);
+  if (job?.flow) {
+    const round = ticket.rounds.at(-1)!;
+    return <div className="workflow">
+      <div className="running">
+        <Loading text={jobNames[job.kind]}/>
+        <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>
+      </div>
+      <h2>连续执行中</h2>
+      <p>第 {round.number} 轮 · {round.tasks.filter(task => task.status === 'done').length}/{round.tasks.length} 项开发完成</p>
+      {last && last.title !== jobNames[job.kind] && last.actor !== '我' && <p>{last.title}</p>}
+      <p className="hint">可离开本页。保持本机服务运行即可。</p>
+    </div>;
+  }
   return <div className="workflow">
+    {last?.title === '连续执行暂停' && <Callout tone="warn">{last.detail}</Callout>}
     {job && <div className="running">
       <Loading text={jobNames[job.kind]}/>{job.kind !== 'apply' && <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>}
     </div>}

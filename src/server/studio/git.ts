@@ -148,11 +148,20 @@ async function patch(repo: string, base: string, target: string) {
   requireThat(Buffer.byteLength(diff) <= 256 * 1024, 'DIFF_SIZE', '整体差异超过 256 KiB，请分成更小的需求。');
   return diff;
 }
-export async function catalog(repo: string, pinned?: string) {
+async function runnerAt(repo: string, commit: string, paths: Set<string>, focus: string[]) {
+  return detectRunner(paths, focus, async path => {
+    const object = oid(commit) + ':' + path;
+    if (Number(await git(repo, ['cat-file', '-s', object])) > 128 * 1024) return '';
+    return git(repo, ['cat-file', 'blob', object]);
+  });
+}
+
+export async function catalog(repo: string, pinned?: string, suggest = false) {
   const base = pinned ? oid(pinned) : await head(repo);
   const entries = split(await git(repo, ['ls-tree', '-r', '-z', base]));
   const paths = entries.filter(x => x.startsWith('100')).map(x => x.slice(x.indexOf('\t') + 1)).filter(safePath);
   return { base, paths: paths.slice(0, 10000), limited: paths.length > 10000,
+    suggestedRunner: suggest ? await runnerAt(repo, base, new Set(paths), []) : undefined,
     dirty: !pinned && !!await git(repo, ['status', '--porcelain=v1', '--untracked-files=normal'], undefined, undefined, await sourceEol(repo)) };
 }
 
@@ -208,7 +217,7 @@ export class Repository {
     const actual = (await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
     requireThat(pathKey(await realpath(actual)) === pathKey(join(this.repo, '.git')), 'INVALID_WORKTREE', '工作目录不属于当前需求。');
   }
-  files(parent: string) { return catalog(this.repo, parent); }
+  files(parent: string, suggest = false) { return catalog(this.repo, parent, suggest); }
   async checkTarget(round: Pick<Round, 'directory' | 'target'>) {
     const dir = round.directory!;
     await this.verify(dir);
@@ -374,11 +383,7 @@ export class Repository {
   private async snapshot(dir: string, target: string, files: string[], inheritedFiles?: string[]) {
     const tracked = new Set<string>();
     const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target, tracked));
-    const suggestedRunner = await detectRunner(tracked, files, async path => {
-      const object = oid(target) + ':' + path;
-      if (Number(await git(this.repo, ['cat-file', '-s', object])) > 128 * 1024) return '';
-      return git(this.repo, ['cat-file', 'blob', object]);
-    });
+    const suggestedRunner = await runnerAt(this.repo, target, tracked, files);
     return { target, directory: dir, files, inheritedFiles, fileStates, suggestedRunner };
   }
   async diff(issue: Ticket, target: string) {

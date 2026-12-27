@@ -124,6 +124,72 @@ async function practice() {
   return { ...ops, directory: directory!, target: target! };
 }
 
+function flowAgent(calls: string[]): Ask {
+  return async ({ purpose, worker }) => {
+    calls.push(purpose + ':' + worker);
+    if (purpose === 'develop') return JSON.stringify({ summary: '已完成', edits: [worker === 'codex'
+      ? { path: 'sum.cjs', content: 'module.exports = (a,b) => a+b;\n' }
+      : { path: 'sum.test.cjs', content: testCode.replace("'sum'", "'[S-001.V1.C1] sum'") }] });
+    if (purpose === 'review') return JSON.stringify({ summary: '独立检查', findings: [] });
+    if (purpose === 'discuss') return JSON.stringify({ reasoning: '核对完成', fix: [] });
+    throw new Error('unexpected call');
+  };
+}
+
+describe('continuous delivery preparation', () => {
+  it('ties consent to one visible plan, retains a readable checkpoint per event, and never accepts CLI approval', async () => {
+    const { base, repo, path, act, wait } = await repoTicket();
+    const fields = { tasks: plans, base, runner: 'node', trusted: true, review: true };
+    const calls: string[] = [];
+    ask = flowAgent(calls);
+    await call(path, { ...fields, kind: 'startFlow', expectedVersion: 2 }, 403, true);
+    for (const invalid of [{ trusted: false }, { review: false }, { runner: 'manual' }, { runner: 'shell' },
+      { tasks: [{ ...plans[0], worker: 'manual' }] }]) {
+      await act('startFlow', { ...fields, ...invalid }, 400);
+    }
+    await writeFile(join(repo, 'README.md'), 'new\n');
+    git(repo, 'commit', '-qam', 'changed');
+    expect((await call(path, { ...fields, expectedVersion: 2, kind: 'startFlow' }, 409)).code).toBe('BASE_MOVED');
+    expect(calls).toEqual([]);
+    expect((await call(path)).rounds[0].tasks).toEqual([]);
+    const { job } = await act('startFlow', { ...fields, runner: 'npm', base: git(repo, 'rev-parse', 'HEAD') });
+    expect(job?.flow?.runner).toBe('npm');
+    const paused = await wait();
+    expect(paused.stage).toBe('test');
+    expect(paused.rounds[0].tests).toEqual([]);
+    expect(paused.events.at(-1)?.detail).toContain('测试方式');
+    expect(calls).toHaveLength(2);
+    for (const e of paused.events) {
+      expect((await call(path + '/history/' + e.version)).markdown).toContain('两个数求和');
+    }
+  }, 45000);
+
+  it('runs the explicitly approved plan, tests and two review waves under one operation and stops at acceptance', async () => {
+    const { repo, path, base, wait } = await repoTicket();
+    const calls: string[] = [];
+    ask = flowAgent(calls);
+    const input = { kind: 'startFlow', requestId: randomUUID(), expectedVersion: 2, base,
+      tasks: plans, runner: 'node', trusted: true, review: true };
+    const started = await call(path, input);
+    expect(started.job.kind).toBe('develop');
+    expect((await call(path, input)).job.id).toBe(started.job.id);
+    const ready = await wait();
+    expect(ready.error).toBeUndefined();
+    expect(ready.stage).toBe('accept');
+    expect(ready.rounds).toHaveLength(1);
+    const round = ready.rounds[0];
+    expect(round.tests).toMatchObject([{ command: 'node --test', passed: true, target: round.target }]);
+    expect(round.evidence).toMatchObject([{ criterion: 1, via: 'case' }]);
+    expect(round.review).toMatchObject({ target: round.target, state: 'approved' });
+    expect(round.deliveredAt).toBeUndefined();
+    expect(ready.applied).toBeUndefined();
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(git(repo, 'rev-parse', 'HEAD')).toBe(base);
+    expect((await call(path, input)).version).toBe(ready.version);
+    expect(calls.sort()).toEqual(['develop:codex', 'develop:pi', 'discuss:codex', 'discuss:pi', 'review:codex', 'review:pi']);
+  }, 45000);
+});
+
 describe('test recommendations', () => {
   it.each([
     ['npm', { 'package.json': JSON.stringify({ scripts: { test: 'node --test --test-name-pattern=private-value' } }) }, 'sum.cjs'],
@@ -1236,16 +1302,72 @@ async function mavenProject(tracked = false) {
 const javaCode = 'billing/src/main/java/shop/Add.java';
 const javaTest = 'billing/src/test/java/shop/AddTest.java';
 const addCase = { suite: 'billing:shop.AddTest', name: 's001v1c1_addsTwoNumbers' };
-async function comparisonProject() {
+async function javaProject() {
   const project = await repoTicket();
-  const { repo, run } = project;
+  const { repo } = project;
   for (const source of ['main', 'test']) await mkdir(join(repo, 'billing/src', source, 'java/shop'), { recursive: true });
   for (const pom of ['pom.xml', 'billing/pom.xml']) await writeFile(join(repo, pom), '<project/>');
   await writeFile(join(repo, '.gitignore'), 'target/\n');
   await writeFile(join(repo, javaCode), 'original\n');
   await writeFile(join(repo, javaTest), 'void s001v1c1_fromAnotherWorkbench() {}\n');
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'Maven baseline');
-  const base = git(repo, 'rev-parse', 'HEAD');
+  return { ...project, base: git(repo, 'rev-parse', 'HEAD') };
+}
+
+async function javaFlow() {
+  const project = await javaProject();
+  const tasks = [
+    { ...plans[0], files: [javaCode], checks: [1] },
+    { ...plans[1], files: [javaTest], checks: [1], inputs: [javaCode] },
+  ];
+  const calls: string[] = [];
+  const review = flowAgent(calls);
+  const agent: Ask = async (input, signal) => {
+    if (input.purpose !== 'develop') return review(input, signal);
+    calls.push('develop:' + input.worker);
+    return JSON.stringify({ summary: '完成', edits: [input.worker === 'codex' ?
+      { path: javaCode, content: 'fixed\n' } : { path: javaTest, content: 'new test\n' }] });
+  };
+  ask = agent;
+  return { ...project, agent, calls, fields: { tasks, base: project.base, runner: 'maven', trusted: true, review: true } };
+}
+
+function javaReport(target: string, passed: boolean) {
+  return { source: 'runner' as const, target, command: 'mvn test', at: 'now', output: 'private output', passed,
+    report: { passed: +passed, failed: +!passed, skipped: 0, expected: 0, todo: 0, cases: [
+      { ...addCase, status: passed ? 'passed' as const : 'failed' as const, failureKind: passed ? undefined : 'assertion' as const },
+    ] } };
+}
+
+it.each([true, false])('only continues to review after a conclusive Maven comparison (old fails: %s)', async oldFails => {
+  const { act, wait, fields, calls } = await javaFlow();
+  const targets: string[] = [];
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target) => {
+    targets.push(target);
+    if (targets.length === 2) {
+      expect(git(dir, 'rev-parse', 'HEAD^')).toBe(fields.base);
+      expect(git(dir, 'diff', '--name-only', fields.base, target)).toBe(javaTest);
+    }
+    return javaReport(target, targets.length === 1 || !oldFails);
+  });
+  try {
+    await act('startFlow', fields);
+    const result = await wait();
+    const round = result.rounds[0];
+    expect(result.error).toBeUndefined();
+    expect(targets).toHaveLength(2);
+    expect(targets[0]).toBe(round.target);
+    expect(round.comparisons).toMatchObject([{ base: fields.base, checkout: targets[1], target: targets[0],
+      cases: [{ criterion: 1, status: oldFails ? 'assertion' : 'same' }] }]);
+    expect(round.comparisons![0].decision).toBeUndefined();
+    expect(result.stage).toBe(oldFails ? 'accept' : 'review');
+    expect(calls).toHaveLength(oldFails ? 6 : 2);
+  } finally { runner.mockRestore(); }
+}, 45000);
+
+async function comparisonProject() {
+  const project = await javaProject();
+  const { run, base } = project;
   const task = await run('develop', { tasks: [{ ...plans[0], files: [javaCode, javaTest, 'README.md'], worker: 'manual' }] });
   const directory = task.rounds[0].tasks[0].directory!;
   await writeFile(join(directory, javaCode), 'fixed\n');

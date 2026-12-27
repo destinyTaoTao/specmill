@@ -7,7 +7,7 @@ import { buildApp } from '../../src/server/app.js';
 import type { TicketView } from '../../src/shared/studio.js';
 import { rm } from './cleanup.js';
 
-async function start(page: Page, review: 'approve' | 'dispute' | 'repair' | 'split' = 'approve') {
+async function start(page: Page, review: 'approve' | 'dispute' | 'repair' | 'split' | 'continuous' = 'approve') {
   const dispute = review === 'dispute';
   page.setDefaultTimeout(9000);
   const root = await mkdtemp(join(tmpdir(), 'specmill-console-'));
@@ -36,7 +36,8 @@ async function start(page: Page, review: 'approve' | 'dispute' | 'repair' | 'spl
       }
       if (purpose === 'develop') return JSON.stringify({ summary: '已完成', edits: [worker === 'codex' ?
         { path: 'sum.cjs', content: 'module.exports = (a,b) => a+b;\n' } :
-        { path: 'sum.test.cjs', content: "require('node:test')('sum',()=>require('node:assert').equal(require('./sum.cjs')(10,20),30));\n" }] });
+        { path: 'sum.test.cjs', content: "require('node:test')('" + (review === 'continuous' ? '[S-001.V1.C1] ' : '') +
+          "sum',()=>require('node:assert').equal(require('./sum.cjs')(10,20),30));\n" }] });
       if (review === 'repair' && purpose === 'review') return JSON.stringify({
         summary: '需要补齐边界测试', findings: ['检查优惠后的实付金额\n保留多行重现步骤。', '检查门槛含等号', '补充零元订单', '验证满减后差一分'],
       });
@@ -86,6 +87,44 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await button('确认需求，进入开发').click();
   await expect(button('开始并行开发')).toBeEnabled();
 }
+
+test('opts into a continuous run on the exact preview and leaves delivery to the owner', async ({ page }) => {
+  const { repo, git, origin, screenshot, finish } = await start(page, 'continuous');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await writeFile(join(repo, 'sum.test.cjs'), '// initial\n');
+    git('add', '.'); git('commit', '-qm', 'node tests');
+    await openPlan(page, origin, repo);
+    await button('预览计划').click();
+    const option = page.getByRole('checkbox', { name: '连续执行到待交付' });
+    await expect(option).toBeVisible();
+    await expect(option).not.toBeChecked();
+    await option.check();
+    await expect(page.locator('.workflow')).toContainText('node --test');
+    await expect(page.locator('.workflow')).toContainText('Codex 和 Pi');
+    await button('调整分工').click();
+    await button('预览计划').click();
+    await expect(option).not.toBeChecked();
+    await option.check();
+    await screenshot('flow-authorize');
+    await page.setViewportSize({ width: 350, height: 820 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
+    await screenshot('flow-mobile');
+    await button('连续执行').click();
+    await expect(button('停止')).toBeEnabled();
+    await expect(button('停止')).toBeInViewport({ ratio: 1, timeout: 3000 });
+    await screenshot('flow-running');
+    await page.reload();
+    const id = new URL(page.url()).hash.split('/')[2];
+    const read = async (): Promise<TicketView> => (await page.request.get(origin + 'api/v1/studio/issues/' + id)).json();
+    await expect.poll(async () => (await read()).stage, { timeout: 30000 }).toBe('accept');
+    await expect(page.getByText('请核对验收标准和测试结果，再确认交付。')).toBeVisible();
+    const issue = await read();
+    expect(issue.rounds[0].review?.state).toBe('approved');
+    expect(issue.rounds[0].deliveredAt).toBeUndefined();
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
 
 test('previews a proposed plan, checks dependencies and starts exactly the edited work', async ({ page }) => {
   const { repo, git, origin, screenshot, finish } = await start(page, 'split');
@@ -181,7 +220,7 @@ test('opens a local split without a planning call and keeps manual and baseline 
     await button('确认需求，进入开发').click();
     const preview = page.getByRole('region', { name: '执行计划' });
     await expect(preview).toContainText('本机拆分');
-    await expect(preview).toContainText('4 项任务 · 2 项可同时开始 · 最多调用 Agent 4 次');
+    await expect(preview).toContainText('4 项任务 · 2 项可同时开始 · 开发最多调用 Agent 4 次');
     await expect(preview.getByRole('listitem').last()).toContainText('等任务 2 完成 · 标准 2');
     await expect(preview).not.toContainText('尚未分配');
     await screenshot('plan-local');

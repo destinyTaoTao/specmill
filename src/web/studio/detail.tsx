@@ -266,9 +266,11 @@ export function Detail() {
   const locked = busy || !!ticket.job;
   const current: Stage = ticket.stage;
   const tab = route.tab;
+  const flowId = tab === 'work' && ticket.job?.flow ? ticket.job.id : undefined;
   useEffect(() => {
     document.querySelector('.main-scroll')?.scrollTo(0, 0);
-  }, [current, tab, ticket.rounds.length]);
+    if (flowId) document.querySelector('.workflow .running')?.scrollIntoView({ block: 'nearest' });
+  }, [current, tab, ticket.rounds.length, flowId]);
   return <div className={'detail tab-' + tab}>
     <div className="detail-title">
       <h1>{ticket.title}</h1>

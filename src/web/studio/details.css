@@ -28,6 +28,9 @@
 .workflow .action-end { gap: 20px; padding: 16px 0; border-top: 1px solid var(--line); position: sticky; bottom: 0; z-index: 3; background: #fff; box-shadow: 0 -12px 16px -14px #262c430d; }
 .workflow .action-end .btn.primary { min-height: 39px; }
 .running { background: #f5f4ff; align-items: center; justify-content: space-between; }
+.flow-option { border-left: 3px solid var(--line); padding: 2px 0 2px 13px; }
+.flow-option:has(:checked) { border-color: var(--accent); }
+.flow-option .hint { margin: 4px 0 0 22px; }
 .overview { padding-left: clamp(20px, 2.2vw, 33px); border-left: 1px solid var(--line); }
 .overview h2 { font-size: 14px; letter-spacing: 0; }
 .overview dl { display: grid; grid-template-columns: 82px minmax(0,1fr); row-gap: 14px; font-size: 13px; margin-top: 20px; }

@@ -3,7 +3,7 @@ import { failedImplementation, filename, focusedRepair, formattingRepair, pairTa
 import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputsReady, previewPlan, taskInputs } from '../../shared/studio-inputs';
-import { coverage } from '../../shared/studio-checks';
+import { coverage, testCommands } from '../../shared/studio-checks';
 import { agreedItems, canVerifyExisting, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
@@ -124,8 +124,9 @@ function Plan() {
       title, files, context, inputs, instructions, worker, checks,
     })));
   } : undefined;
-  const submit = async (kind: 'savePlan' | 'develop') => {
-    if (await act(kind, { tasks: items, base: round.parent || files.value?.base },
+  const submit = async (kind: 'savePlan' | 'develop' | 'startFlow') => {
+    const approval = kind === 'startFlow' ? { runner, trusted: true, review: true } : {};
+    if (await act(kind, { tasks: items, base: round.parent || files.value?.base, ...approval },
       kind === 'savePlan' ? '分工已保存到开发文档' : undefined)) draft.reset();
   };
   const [planning, ask] = useState(false);
@@ -141,6 +142,11 @@ function Plan() {
   const showPlan = ok && !draft.conflict && !!files.value &&
     (view ? view === 'preview' : !!local || (!!round.planBase && items.length > 1 && !draft.dirty));
   const moved = !!planBase && !!catalog && catalog.base !== planBase;
+  const runner = catalog?.suggestedRunner;
+  const offer = showPlan && !moved && runner && agents.codex && agents.pi && items.every(item => item.worker !== 'manual');
+  const [approved, approve] = useState<string>();
+  const permission = [ticket.id, ticket.version, catalog?.base, runner].join(':');
+  const continuous = offer && approved === permission;
   const unavailable = missingAgent(items, batch, agents);
   const manual = batch.length > 0 && batch.every(i => items[i].worker === 'manual');
   const label = manual ? '创建工作目录' : items.some(t => t.inputs?.length) ? '按分工开发' :
@@ -252,7 +258,7 @@ function Plan() {
     {files.value?.limited && <Callout>只列出前 10,000 个文件。也可以输入完整的仓库相对路径。</Callout>}
     {showPlan ? <PlanPreview tasks={items} criteria={ticket.criteria} plan={plan} catalog={files.value!}
       disabled={locked} local={!!local} retained={ticket.criteria.length - changes.length}
-      baseline={canVerify ? () => select([]) : undefined} edit={() => changeView('edit')}/> :
+      baseline={canVerify ? () => select([]) : undefined} edit={() => { approve(undefined); changeView('edit'); }}/> :
     <fieldset className="vertical" disabled={locked || !files.value}>
     {items.map((task, i) => <section className="task-editor" key={i}>
       <div className="row spread">
@@ -291,6 +297,16 @@ function Plan() {
     {moved && <Callout tone="warn">分工起点 {planBase.slice(0, 9)} 已变化。请核对文件，确认后按 {catalog.base.slice(0, 9)} 保存分工。</Callout>}
     {ticket.errorCode === 'BASE_MOVED' && !moved && <Btn small onClick={files.retry}>刷新项目提交</Btn>}
     <PlanImpact files={items.flatMap(item => item.files)} specs={specs}/>
+    {offer && runner && <div className="flow-option">
+      <label className="check">
+        <input type="checkbox" aria-describedby="flow-scope" disabled={locked} checked={!!continuous}
+          onChange={e => approve(e.target.checked ? permission : undefined)}/>
+        <b>连续执行到待交付</b>
+      </label>
+      <p className="hint" id="flow-scope">允许在独立副本合并并运行 <code>{testCommands[runner]}</code>
+        {runner === 'maven' && '，用旧版验证新增用例'}，再将需求、差异和测试摘要交给 Codex 和 Pi 评审。</p>
+      {continuous && <p className="hint">会执行项目代码，可能下载依赖。含开发和评审共最多调用 {items.length + 4} 次。交付与写回由你确认。</p>}
+    </div>}
     <div className="action-end">
       {problem || unavailable ? <p role="alert" className="field-error">{problem || unavailable + '请更换执行者或手动接手。'}</p> : <p className="hint">
         {!showPlan && batchSummary(items, batch)}{(round.parent || files.value?.base) && <>{!showPlan && ' · '}起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}
@@ -302,7 +318,7 @@ function Plan() {
       {(!showPlan || local || draft.dirty || moved) && <Btn kind={moved ? 'soft' : 'quiet'} disabled={locked || !ok || !files.value}
         onClick={() => submit('savePlan')}>{moved ? '确认新起点' : '保存分工'}</Btn>}
       <Btn kind="primary" icon="play" disabled={locked || !ok || moved || !!unavailable || !files.value}
-        onClick={() => submit('develop')}>{showPlan ? '按计划开始' : label}</Btn>
+        onClick={() => submit(continuous ? 'startFlow' : 'develop')}>{continuous ? '连续执行' : showPlan ? '按计划开始' : label}</Btn>
       </div>
     </div>
   </div>;

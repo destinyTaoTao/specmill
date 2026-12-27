@@ -95,8 +95,8 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
     const project = db().project(issue.projectId);
     requireThat(project.repo, 'NEED_REPO', '请先关联本机仓库。');
     const parent = issue.rounds.at(-1)?.parent;
-    if (parent) return new Repository(dir, issue).files(parent);
-    const files = await catalog(project.repo);
+    if (parent) return new Repository(dir, issue).files(parent, true);
+    const files = await catalog(project.repo, undefined, true);
     return { ...files, continuation: await continuation(issue, project.repo, files.base) };
   });
   app.get<{Params: { id: string }; Querystring: { round?: string }}>(api + '/issues/:id/diff', async request => {
@@ -163,28 +163,29 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
       }
       let verifiedStart: string | undefined;
       let stalePlan = false;
-      if (!suffix && (input.kind === 'develop' || input.kind === 'plan' || input.kind === 'savePlan')) {
+      const starting = input.kind === 'develop' || input.kind === 'startFlow';
+      if (!suffix && (starting || input.kind === 'plan' || input.kind === 'savePlan')) {
         const current = db().read(id);
         const round = current.rounds.at(-1);
         if (current.version === input.expectedVersion && current.stage === 'develop' && round && !round.tasks.length) {
           const source = db().project(current.projectId).repo;
           const follow = current.previous && !current.base && input.kind !== 'savePlan';
           const checkPlan = (input.kind === 'savePlan' && input.base !== undefined) ||
-            (input.kind === 'develop' && (input.base !== undefined || round.planBase));
+            (starting && (input.base !== undefined || round.planBase));
           if (follow || checkPlan) {
             const commit = round.parent || (source && await head(source));
             if (follow && await continuation(current, source, commit) === 'included') verifiedStart = commit;
             // Do not lock editable tasks on a known stale preview. prepare()
             // still checks the selected commit when opening the private clone.
             stalePlan = !!checkPlan && (!commit || (input.base !== undefined && input.base !== commit) ||
-              (input.kind === 'develop' && !!round.planBase && round.planBase !== commit));
+              (starting && !!round.planBase && round.planBase !== commit));
           }
         }
       }
       let launch = false;
       db().change('issue/' + id + suffix, input, () => {
         const issue = db().read(id);
-        if (!suffix && (input.kind === 'develop' || input.kind === 'plan') &&
+        if (!suffix && (starting || input.kind === 'plan') &&
             issue.previous && !issue.base && issue.version === input.expectedVersion) {
           requireThat(verifiedStart && verifiedStart === input.base, 'CHOOSE_START',
             '请先核对上次交付与项目提交，然后选择开发起点。');

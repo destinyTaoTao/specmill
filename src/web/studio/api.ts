@@ -1,4 +1,5 @@
 import type { Board, TicketView } from '../../shared/studio';
+import type { TestRunner } from '../../shared/studio-checks';
 
 export type Fields = Record<string, unknown>;
 export class ApiError extends Error {
@@ -33,6 +34,7 @@ export const describe = (e: unknown) => e instanceof Error ? e.message : '操作
 export type Diff = { diff: string; target: string; base: string; files: string[] };
 export type Catalog = {
   base: string; paths: string[]; dirty: boolean; limited: boolean;
+  suggestedRunner?: TestRunner;
   continuation?: 'included' | 'different' | 'unavailable';
 };
 export function download(name: string, text: string) {

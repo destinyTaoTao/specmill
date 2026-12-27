@@ -82,6 +82,7 @@ export type AgentRun = { executor: Engine; durationMs: number; model?: string; u
 } };
 export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
 export type TicketLink = { id: string; number: number; title: string };
+export type Flow = { base: string; revision: number; startRound: number; runner: TestRunner };
 export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number; checks?: PriorCheck[] }; followUps?: TicketLink[];
@@ -91,7 +92,7 @@ export type Ticket = Requirement & {
   id: string; projectId: string; number: number; title: string; brief: string; priority: Priority;
   stage: Stage; version: number; createdAt: string; updatedAt: string;
   revision: number; base: string; rounds: Round[]; events: Activity[];
-  job?: { id: string; kind: JobKind; startedAt: string; taskIndexes?: number[] };
+  job?: { id: string; kind: JobKind; startedAt: string; taskIndexes?: number[]; flow?: Flow };
   error?: string; errorCode?: string; applied?: boolean; archived?: boolean;
 };
 export type DocumentMap = Record<string, string>;

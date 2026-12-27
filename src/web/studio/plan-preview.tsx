@@ -37,7 +37,7 @@ export function PlanPreview({ tasks, plan, criteria, retained, catalog, edit, di
       <h2>执行计划{local && <span className="hint"> · 本机拆分</span>}</h2>
       <Btn small disabled={disabled} onClick={edit}>调整分工</Btn>
     </div>
-    <p>{tasks.length} 项任务{first > 1 && ' · ' + first + ' 项可同时开始'} · {calls ? '最多调用 Agent ' + calls + ' 次' : '仅创建手动目录'}</p>
+    <p>{tasks.length} 项任务{first > 1 && ' · ' + first + ' 项可同时开始'} · {calls ? '开发最多调用 Agent ' + calls + ' 次' : '仅创建手动目录'}</p>
     {!!retained && <p className="hint">另有 {retained} 条沿用标准，测试时核对原用例。</p>}
     {!!plan.unassigned.length && <details className="plan-gaps">
       <summary>{plan.unassigned.length === 1 ? '标准 ' + plan.unassigned[0] : plan.unassigned.length + ' 条标准'} 尚未分配</summary>

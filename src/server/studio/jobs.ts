@@ -12,6 +12,7 @@ import { catalog, Repository } from './git.js';
 import { beginDiscussion, openReview, opinion, resolveReview, vote } from './review.js';
 import { event, interrupt, StudioStore } from './store.js';
 import { testCode, testConfig } from './testing.js';
+import { approveFlow, flowSummary, nextFlowStep } from './flow.js';
 import { atStage, checkVersion, engine, field, list, messageOf, requirement, requireThat, StudioError, worker, type Input } from './validation.js';
 
 function selectedTask(issue: Ticket, input: Input) {
@@ -21,7 +22,8 @@ function selectedTask(issue: Ticket, input: Input) {
   requireThat(task, 'INVALID_INPUT', '未找到分配的任务。', 400);
   return { task, index };
 }
-function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, source: string) {
+type Operation = Pick<NonNullable<Ticket['job']>, 'id' | 'flow'>;
+function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, source: string, operation?: Operation) {
   checkVersion(issue, data);
   requireThat(!issue.archived, 'ARCHIVED', '请先恢复需求。');
   requireThat(!issue.job, 'JOB_ACTIVE', '任务正在运行中。');
@@ -150,8 +152,11 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   }
   delete issue.error;
   delete issue.errorCode;
-  issue.job = { id: randomUUID(), kind, startedAt: new Date().toISOString(), taskIndexes };
-  event(issue, jobNames[kind], taskIndexes && kind === 'develop' ? batchSummary(round!.tasks, taskIndexes) : '');
+  issue.job = { id: operation?.id ?? randomUUID(), kind, startedAt: new Date().toISOString(), taskIndexes, flow: operation?.flow };
+  const batch = taskIndexes && kind === 'develop' ? batchSummary(round!.tasks, taskIndexes) : '';
+  const start = data.kind === 'startFlow' && operation?.flow;
+  event(issue, start ? '开始连续执行' : jobNames[kind], start ? flowSummary(start) + '\n' + batch : batch,
+    operation && !start ? '系统' : '我');
 }
 type Running = { id: string; abort: AbortController; done: Promise<void>; kind: JobKind };
 export class Jobs {
@@ -163,9 +168,20 @@ export class Jobs {
     await Promise.allSettled([...this.running.values()].map(j => j.done));
   }
   prepare(issue: Ticket, input: Input) {
+    const source = this.db.project(issue.projectId).repo;
+    if (input.kind === 'startFlow') {
+      checkVersion(issue, input);
+      const flow = approveFlow(issue, input);
+      this.agents.check('codex');
+      this.agents.check('pi');
+      const data = { kind: input.kind, expectedVersion: issue.version, tasks: input.tasks };
+      validateJob(issue, 'develop', data, this.agents, source, { id: randomUUID(), flow });
+      requireThat(issue.rounds.at(-1)!.tasks.every(t => t.worker !== 'manual'),
+        'MANUAL_TASK', '有手动分工，请分步执行。', 400);
+      return true;
+    }
     if (typeof input.kind !== 'string' || !Object.hasOwn(jobNames, input.kind)) return false;
     const kind = input.kind as JobKind;
-    const source = this.db.project(issue.projectId).repo;
     if (kind === 'apply') {
       requireThat(!this.db.list().some(other => other.job?.kind === 'apply' && this.db.project(other.projectId).repo === source),
         'APPLY_ACTIVE', '当前仓库正在应用其他改动，请稍后再试。');
@@ -182,8 +198,32 @@ export class Jobs {
     const ticket = this.db.read(id);
     const job = ticket.job!;
     const abort = new AbortController();
-    const work = new Work(this.db, this.agents, ticket, input, abort.signal);
-    const done = work.start().catch(error => {
+    let work = new Work(this.db, this.agents, ticket, input, abort.signal);
+    const execute = async () => {
+      for (;;) {
+        await work.start();
+        if (!job.flow) return;
+        abort.signal.throwIfAborted();
+        // Keep the same operation and cancellation handle across steps. A
+        // step commits its results before we consult the latest saved state.
+        const issue = this.db.read(id);
+        requireThat(issue.job?.id === job.id && issue.job.flow, 'OBSOLETE_JOB', '连续执行已结束。');
+        const flow = issue.job.flow;
+        const next = nextFlowStep(issue, flow);
+        delete issue.job;
+        if (typeof next === 'string') {
+          event(issue, issue.stage === 'accept' ? '连续执行完成' : '连续执行暂停', next, '系统');
+        } else {
+          const data = { ...next.data, expectedVersion: issue.version };
+          validateJob(issue, next.kind, data, this.agents, this.db.project(issue.projectId).repo, { id: job.id, flow });
+          work = new Work(this.db, this.agents, issue, data, abort.signal);
+        }
+        this.db.save(issue);
+        this.db.view(id);
+        if (!issue.job) return;
+      }
+    };
+    const done = execute().catch(error => {
       const issue = this.db.read(id);
       if (issue.job?.id !== job.id) return;
       interrupt(issue, abort.signal.aborted ? '已停止。完成的工作已保留，可继续未完成的任务。' : messageOf(error), work.planReceipt);
@@ -216,7 +256,7 @@ class Work {
   private save(mutate: (issue: Ticket) => void, finish = false) {
     const issue = this.read();
     mutate(issue);
-    if (finish) delete issue.job;
+    if (finish && !issue.job!.flow) delete issue.job;
     this.db.save(issue);
     this.db.view(issue.id);
   }
