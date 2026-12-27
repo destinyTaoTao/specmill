@@ -125,7 +125,7 @@ function Plan() {
     })));
   } : undefined;
   const submit = async (kind: 'savePlan' | 'develop' | 'startFlow') => {
-    const approval = kind === 'startFlow' ? { runner, trusted: true, review: true } : {};
+    const approval = kind === 'startFlow' ? { runner, trusted: true, review: true, retryInvalid: true } : {};
     if (await act(kind, { tasks: items, base: round.parent || files.value?.base, ...approval },
       kind === 'savePlan' ? '分工已保存到开发文档' : undefined)) draft.reset();
   };
@@ -305,7 +305,7 @@ function Plan() {
       </label>
       <p className="hint" id="flow-scope">允许在独立副本合并并运行 <code>{testCommands[runner]}</code>
         {runner === 'maven' && '，用旧版验证新增用例'}，再将需求、差异和测试摘要交给 Codex 和 Pi 评审。</p>
-      {continuous && <p className="hint">会执行项目代码，可能下载依赖。含开发和评审共最多调用 {items.length + 4} 次。交付与写回由你确认。</p>}
+      {continuous && <p className="hint">会执行项目代码，可能下载依赖。含一次无效回复重试，最多调用 {items.length + 5} 次。交付与写回由你确认。</p>}
     </div>}
     <div className="action-end">
       {problem || unavailable ? <p role="alert" className="field-error">{problem || unavailable + '请更换执行者或手动接手。'}</p> : <p className="hint">

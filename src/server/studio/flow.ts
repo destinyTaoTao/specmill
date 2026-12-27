@@ -13,6 +13,7 @@ export function approveFlow(issue: Ticket, data: Input): Flow {
     const flow = issue.pausedFlow;
     const first = flow && issue.rounds[flow.startRound - 1];
     requireThat(flow && first && flow.base === base && (!first.parent || first.parent === base) &&
+      (flow.retry === 'available') === (data.retryInvalid === true) &&
       flow.runner === runner && flow.revision === issue.revision && first.revision === issue.revision,
       'STALE_FLOW', '请刷新后核对中断时的执行计划。');
     requireThat(data.tasks === undefined, 'PLAN_LOCKED', '续做不能更换分工，请重新分配任务。', 400);
@@ -21,12 +22,13 @@ export function approveFlow(issue: Ticket, data: Input): Flow {
   atStage(issue, 'develop');
   const round = issue.rounds.at(-1)!;
   requireThat(!round.tasks.length, 'PLAN_LOCKED', '请从尚未开始的分工发起连续执行。');
-  return { base, revision: issue.revision, startRound: round.number, runner: runner as Flow['runner'] };
+  return { base, revision: issue.revision, startRound: round.number, runner: runner as Flow['runner'],
+    retry: data.retryInvalid === true ? 'available' : undefined };
 }
 
 export function flowSummary(flow: Flow) {
   return ['连续执行至待交付', testCommands[flow.runner], flow.runner === 'maven' && '有新增用例时对照旧版',
-    'Codex 和 Pi 共同评审', '起点 ' + flow.base].filter(Boolean).join(' · ');
+    'Codex 和 Pi 共同评审', flow.retry === 'available' && '无效回复最多重试一次', '起点 ' + flow.base].filter(Boolean).join(' · ');
 }
 
 type Step = { kind: JobKind; data?: Input };

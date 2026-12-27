@@ -137,6 +137,76 @@ function flowAgent(calls: string[]): Ask {
 }
 
 describe('continuous delivery preparation', () => {
+  it('shares a single retry across concurrent tasks and never replenishes it on resume', async () => {
+    const { act, wait, base } = await repoTicket();
+    const permit = { base, runner: 'node', trusted: true, review: true };
+    let calls = 0;
+    ask = async () => { calls++; return 'bad'; };
+    await act('startFlow', { ...permit, tasks: plans, retryInvalid: true });
+    const blocked = await wait();
+    expect(calls).toBe(3);
+    expect(blocked.pausedFlow?.retry).toBe('used');
+    expect(blocked.rounds[0].tasks.map(t => t.status)).toEqual(['error', 'error']);
+    await act('resumeFlow', { ...permit, retryInvalid: true }, 409);
+    await act('resumeFlow', permit);
+    const retried = await wait();
+    expect(calls).toBe(5);
+    expect(retried.events.filter(e => e.title.includes('自动重试'))).toHaveLength(1);
+  }, 45000);
+
+  it.each(['unknown', 'scope', 'edited'])('does not autonomously repeat a call after %s', async kind => {
+    const { act, wait, base } = await repoTicket();
+    let calls = 0;
+    ask = async ({ repo }) => {
+      calls++;
+      if (kind === 'unknown') throw new Error('request may have been processed');
+      if (kind === 'scope') return JSON.stringify({ summary: 'wrong', edits: [{ path: 'README.md', content: 'bad' }] });
+      await writeFile(join(repo, 'sum.cjs'), 'local edit');
+      return 'not JSON';
+    };
+    await act('startFlow', { runner: 'node', base, trusted: true, review: true, retryInvalid: true, tasks: [plans[0]] });
+    const state = await wait();
+    expect(state.error).toBeTruthy();
+    if (kind !== 'unknown') expect(state.errorCode).toBe(kind === 'scope' ? 'OUT_OF_SCOPE' : 'DIRTY');
+    expect(state.rounds[0].tasks[0].commit).toBeUndefined();
+    expect(calls).toBe(1);
+    expect(state.events.filter(e => e.title.includes('自动重试'))).toHaveLength(0);
+  }, 30000);
+
+  it('retries one rejected reply with the same inputs, counts both receipts, and never stores the raw reply', async () => {
+    const { act, wait, base } = await repoTicket();
+    await server.close();
+    const pi = join(root, 'pi.js');
+    await writeFile(pi, '');
+    vi.stubEnv('SPECMILL_CODEX_BIN', process.execPath);
+    vi.stubEnv('SPECMILL_PI_BIN', pi);
+    vi.stubEnv('SPECMILL_PI_MODEL', 'test/local');
+    const received: string[] = [];
+    const agent = flowAgent([]);
+    const cli = vi.spyOn(executor, 'askAgent').mockImplementation(async ({ executor: worker, prompt, repo }) => {
+      if (!worker) throw Error('Missing executor');
+      const packet = prompt.split('\nDATA\n').at(-1)!;
+      const purpose = packet.includes('"opinions":') ? 'discuss' : packet.includes('"role":') ? 'review' : 'develop';
+      const invalid = worker === 'pi' && purpose === 'develop' && !received.length;
+      if (worker === 'pi' && purpose === 'develop') received.push(packet);
+      const output = invalid ? 'private invalid JSON' : await agent({ purpose, worker, prompt, repo }, new AbortController().signal);
+      return { output, evidence: { executor: worker, protocol: 1, durationMs: 120, usage: { inputTokens: 4, outputTokens: 5 } } };
+    });
+    try {
+      await boot({});
+      await act('startFlow', { runner: 'node', base, trusted: true, review: true, retryInvalid: true, tasks: plans });
+      const state = await wait();
+      expect(state.error).toBeUndefined();
+      expect(state.stage).toBe('accept');
+      expect(received).toHaveLength(2);
+      expect(received[0]).toBe(received[1]);
+      expect(cli).toHaveBeenCalledTimes(7);
+      expect(state.events.filter(e => e.run)).toHaveLength(7);
+      expect(state.events.filter(e => e.title.includes('自动重试'))).toHaveLength(1);
+      expect(JSON.stringify(state)).not.toContain('private invalid JSON');
+    } finally { cli.mockRestore(); vi.unstubAllEnvs(); }
+  }, 50000);
+
   it('protects uncollected work and retires recovery when the owner changes the plan', async () => {
     const { base, act, path, wait } = await repoTicket();
     const permit = { runner: 'node', trusted: true, review: true, base };

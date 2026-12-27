@@ -82,7 +82,7 @@ export type AgentRun = { executor: Engine; durationMs: number; model?: string; u
 } };
 export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
 export type TicketLink = { id: string; number: number; title: string };
-export type Flow = { base: string; revision: number; startRound: number; runner: TestRunner };
+export type Flow = { base: string; revision: number; startRound: number; runner: TestRunner; retry?: 'available' | 'used' };
 export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number; checks?: PriorCheck[] }; followUps?: TicketLink[];

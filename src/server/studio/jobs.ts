@@ -454,10 +454,43 @@ class Work {
     }, true);
   }
 
+  // One shared allowance per flow, even with parallel workers. A rejected
+  // structured response is different from a timeout with an unknown outcome.
+  private async checkedReply<T>(purpose: 'develop' | 'review' | 'discuss', worker: Engine, directory: string,
+    target: string, instruction: string, data: unknown, validate: (reply: Input) => T) {
+    let prompt = instruction;
+    for (;;) {
+      let run: AgentRun | undefined;
+      try {
+        const reply = await this.agents.run(purpose, worker, directory, prompt, data, this.signal, r => { run = r; });
+        this.read();
+        return { value: validate(reply), run };
+      } catch (error) {
+        this.signal.throwIfAborted();
+        const invalid = error instanceof StudioError && ['BAD_AGENT_REPLY', 'BAD_EDIT', 'INVALID_VOTE', 'INVALID_INPUT'].includes(error.code);
+        let failure = error;
+        if (invalid && this.read().job!.flow?.retry === 'available') {
+          try { await this.repo.checkTarget({ directory, target }); }
+          catch (changed) { failure = changed; }
+        }
+        // A peer may have consumed the allowance during the Git check.
+        const retry = invalid && failure === error && this.read().job!.flow?.retry === 'available';
+        if (run || retry) this.save(issue => {
+          if (retry) issue.job!.flow!.retry = 'used';
+          event(issue, retry ? '回复无效，自动重试一次' : '本次回复未采用', messageOf(error), workerNames[worker], run);
+        });
+        if (!retry) throw failure;
+        prompt = instruction + '\nThe previous reply failed validation (' + error.code +
+          '). Recheck the required JSON form, unique edit locations and allowed IDs. Return one corrected object.';
+      }
+    }
+  }
+
   private async developTask(index: number, collect: boolean) {
     const round = this.read().rounds.at(-1)!;
     const task = round.tasks[index];
     const label = workerNames[task.worker];
+    let run: AgentRun | undefined;
     try {
       if (task.status === 'waiting') this.save(issue => {
         issue.rounds.at(-1)!.tasks[index].status = 'running';
@@ -478,18 +511,19 @@ class Work {
         if (task.worker === 'manual') return;
       }
       let summary = '已从独立工作目录收集改动';
-      let run: AgentRun | undefined;
       if (!collect && task.worker !== 'manual') {
         const files = readSources(directory, task);
-        const response = await this.agents.run('develop', task.worker, directory, developPrompt, {
+        const response = await this.checkedReply('develop', task.worker, directory, start, developPrompt, {
           spec: spec(this.initial), title: task.title, instructions: task.instructions, requiredFixes: round.reason, files,
           inputs: task.inputs, checks: task.checks,
           parallelTasks: round.tasks.filter((_, i) => i !== index).map(t => ({ title: t.title, files: t.files })),
-        }, this.signal);
-        summary = field(response.summary, '开发说明', 3000);
-        run = response.evidence;
-        this.read();
-        applyEdits(directory, files, response.edits);
+        }, reply => {
+          const message = field(reply.summary, '开发说明', 3000);
+          applyEdits(directory, files, reply.edits);
+          return message;
+        });
+        summary = response.value;
+        run = response.run;
       }
       this.read();
       const commit = await this.repo.collect(directory, start, task.files, task.title);
@@ -500,7 +534,7 @@ class Work {
     } catch (error) {
       this.save(issue => {
         Object.assign(issue.rounds.at(-1)!.tasks[index], { status: 'error', error: messageOf(error) });
-        event(issue, task.title + ' 未完成', messageOf(error), label);
+        event(issue, task.title + ' 未完成', messageOf(error), label, run);
       });
       throw error;
     }
@@ -517,12 +551,11 @@ class Work {
     if (review.state === 'collecting') {
       await this.settle(review.panel.map(async (member, i) => {
         if (member.worker === 'manual' || review.opinions[i]) return;
-        const result = await this.agents.run('review', member.worker, round.directory!, reviewPrompt,
-          { ...data, role: member.role }, this.signal);
-        const report = opinion(member, result);
+        const { value: report, run } = await this.checkedReply('review', member.worker, round.directory!, review.target,
+          reviewPrompt, { ...data, role: member.role }, reply => opinion(member, reply));
         this.save(issue => {
           issue.rounds.at(-1)!.review!.opinions[i] = report;
-          event(issue, member.role + ' 完成独立评审', '', workerNames[member.worker], result.evidence);
+          event(issue, member.role + ' 完成独立评审', '', workerNames[member.worker], run);
         });
       }));
       if (!this.read().rounds.at(-1)!.review!.opinions.every(Boolean)) {
@@ -542,12 +575,11 @@ class Work {
       guidance: shared.guidance };
     await this.settle(shared.panel.map(async (member, i) => {
       if (member.worker === 'manual' || shared.votes.at(-1)![i]) return;
-      const response = await this.agents.run('discuss', member.worker, round.directory!, discussPrompt,
-        { ...packet, role: member.role }, this.signal);
-      const decision = vote(member, shared, response);
+      const { value: decision, run } = await this.checkedReply('discuss', member.worker, round.directory!, review.target,
+        discussPrompt, { ...packet, role: member.role }, reply => vote(member, shared, reply));
       this.save(issue => {
         issue.rounds.at(-1)!.review!.votes.at(-1)![i] = decision;
-        event(issue, member.role + ' 完成意见核对', '', workerNames[member.worker], response.evidence);
+        event(issue, member.role + ' 完成意见核对', '', workerNames[member.worker], run);
       });
     }));
     await this.repo.checkTarget(round);

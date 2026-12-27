@@ -275,7 +275,7 @@ function Delivery({ back }: {back: () => void}) {
 }
 function ResumeFlow({ manual }: { manual: () => void }) {
   const { ticket, act, busy } = useStudio();
-  const { base, runner } = ticket.pausedFlow!;
+  const { base, runner, retry } = ticket.pausedFlow!;
   const round = ticket.rounds.at(-1)!;
   const review = round.review;
   const saved = round.tasks.filter(task => task.status === 'done').length;
@@ -292,11 +292,11 @@ function ResumeFlow({ manual }: { manual: () => void }) {
         ticket.stage === 'review' ? '保留本轮测试结果，继续对照和评审。' :
         <>只继续未完成的工作。允许在本机运行 <code>{testCommands[runner]}</code>
           {runner === 'maven' && ' 及旧版对照'}。</>}</p>
-      <p className="hint">仍由 Codex 和 Pi 评审。中断和重试都可能计费。</p>
+      <p className="hint">仍由 Codex 和 Pi 评审。{retry === 'available' && '无效回复可重试一次。'}中断和重试都可能计费。</p>
     </div>
     <div className="buttons">
       <Btn kind="primary" icon="play" disabled={busy}
-        onClick={() => act('resumeFlow', { base, runner, trusted: true, review: true })}>继续执行</Btn>
+        onClick={() => act('resumeFlow', { base, runner, trusted: true, review: true, retryInvalid: retry === 'available' })}>继续执行</Btn>
       <Btn kind="link" disabled={busy} onClick={manual}>分步处理</Btn>
     </div>
   </div>;
