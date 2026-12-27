@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { jobNames, workerNames, type Engine } from '../../shared/studio';
+import { criteriaLimit, jobNames, workerNames, type Engine } from '../../shared/studio';
 import { coverage, flowRetests, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
@@ -34,7 +34,8 @@ function Clarify() {
   const append = intact && !editAll;
   const changes = prior && ruleChanges(prior.map(row => row.text), data.criteria);
   const missing = questions.filter(q => !q.answer.trim()).length;
-  const ready = !!goal.trim() && data.criteria.length && missing === 0 && !prompt.trim() && !!title.trim();
+  const left = criteriaLimit - data.criteria.length;
+  const ready = !!goal.trim() && data.criteria.length && left >= 0 && missing === 0 && !prompt.trim() && !!title.trim();
   const canEdit = !ticket.job && !busy && !draft.conflict;
   const save = async (kind: 'edit' | 'confirm' | 'refine') => {
     const extra = kind === 'refine' ? { worker, includePaths } : {};
@@ -43,7 +44,7 @@ function Clarify() {
   return <div className="vertical clarify">
     <div className="row spread">
       <h2>把需求说清楚</h2>
-      <Btn small kind="quiet" icon="check" disabled={!canEdit || !title.trim() || !!prompt.trim()}
+      <Btn small kind="quiet" icon="check" disabled={!canEdit || left < 0 || !title.trim() || !!prompt.trim()}
         onClick={() => save('edit')}>保存草案</Btn>
     </div>
     {draft.conflict && <Callout tone="warn">另一处已更新需求，当前输入仍保留。请先复制需要的内容，再加载已保存的版本。
@@ -61,7 +62,7 @@ function Clarify() {
         <div><b><Icon name="spark"/>让 Agent 提出草案</b><p>根据描述整理目标、验收标准和待确认的问题。</p></div>
         <div className="row">
           <WorkerSelect value={worker} set={w => choose(w as Engine)} name="梳理需求的 Agent" manual={false}/>
-          <Btn kind="soft" disabled={!canEdit || !!prompt.trim() || !title.trim()}
+          <Btn kind="soft" disabled={!canEdit || left <= 0 || !!prompt.trim() || !title.trim()}
             onClick={() => save('refine')}>帮我梳理</Btn>
         </div>
       </div>
@@ -113,6 +114,8 @@ function Clarify() {
           value={append ? criteria.slice(inherited.length + 1) : criteria} aria-label={append ? '新增验收标准' : '验收标准'}
           placeholder={append ? '本次需要额外验证什么？没有新增可留空' : '怎样才算完成？例如\n订单金额为 99 元时免运费\n低于 99 元时收取 6 元'}
           onChange={e => draft.edit({ criteria: append && e.target.value ? inherited + '\n' + e.target.value : append ? inherited : e.target.value })}/>
+        {left < 0 ? <p role="alert" className="field-error">最多 {criteriaLimit} 条，已超出 {-left} 条。请合并相近标准或拆分需求。</p> :
+          left === 0 && <p className="hint">已达 {criteriaLimit} 条标准，可以确认需求。继续添加前请先整理。</p>}
       </div>
     </fieldset>
     <div className="action-end">

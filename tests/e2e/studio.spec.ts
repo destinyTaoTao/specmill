@@ -88,6 +88,31 @@ async function openPlan(page: Page, origin: string, repo: string) {
   await expect(button('开始并行开发')).toBeEnabled();
 }
 
+test('warns before exceeding the criteria limit without discarding any input', async ({ page }) => {
+  const { origin, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目名称').fill('订单');
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('多轮回归');
+    await button('创建需求').click();
+    const input = page.getByLabel('验收标准', { exact: true });
+    const all = Array.from({ length: 61 }, (_, i) => '订单 ' + (i + 1));
+    await input.fill(all.join('\n'));
+    await expect(page.getByRole('alert')).toContainText('已超出 1 条');
+    for (const name of ['保存草案', '帮我梳理', '确认需求，进入开发']) await expect(button(name)).toBeDisabled();
+    await expect(input).toHaveValue(all.join('\n'));
+    await input.fill(all.slice(0, 60).join('\n'));
+    await expect(button('帮我梳理')).toBeDisabled();
+    await expect(button('确认需求，进入开发')).toBeEnabled();
+    await input.fill(all.slice(0, 31).join('\n'));
+    await expect(button('帮我梳理')).toBeEnabled();
+    await button('确认需求，进入开发').click();
+    await expect(page.getByText('目标与验收标准 · 31', { exact: true })).toBeVisible();
+  } finally { await finish(); }
+});
+
 test('opts into a continuous run on the exact preview and leaves delivery to the owner', async ({ page }) => {
   const { repo, git, origin, screenshot, finish } = await start(page, 'continuous');
   const button = (name: string) => page.getByRole('button', { name, exact: true });

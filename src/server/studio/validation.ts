@@ -1,5 +1,5 @@
 import type { Engine, Priority, Requirement, Stage, Ticket, Worker } from '../../shared/studio.js';
-import { priorities } from '../../shared/studio.js';
+import { criteriaLimit, priorities } from '../../shared/studio.js';
 
 export class StudioError extends Error {
   constructor(public code: string, message: string, public status = 409) { super(message); }
@@ -40,7 +40,7 @@ export function requirement(data: Input): Requirement {
   return {
     goal: field(data.goal, '目标', 6000, false),
     scope: field(data.scope, '范围', 6000, false),
-    criteria: list(data.criteria, '验收标准', 30).map(c => field(c, '验收标准', 1000)),
+    criteria: list(data.criteria, '验收标准', criteriaLimit).map(c => field(c, '验收标准', 1000)),
     questions: list(data.questions, '待澄清问题', 20).map(item => {
       const question = object(item);
       return { prompt: field(question.prompt, '问题', 1000), answer: field(question.answer, '回答', 2000, false) };

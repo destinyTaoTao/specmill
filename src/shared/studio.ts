@@ -3,6 +3,7 @@ import { comparisonState, type MavenComparison } from './studio-comparison.js';
 import { developmentBatch } from './studio-inputs.js';
 import type { ImpactRef, Publication, RuleImpact } from './studio-specs.js';
 
+export const criteriaLimit = 60;
 export const steps = {
   clarify: '需求澄清', develop: '开发', test: '测试', review: '评审', accept: '待交付', done: '已完成',
 } as const;

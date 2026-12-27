@@ -5,7 +5,7 @@ import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../s
 import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, javaMarkers, recordTest } from './evidence.js';
 import { finishComparison, startComparison } from './comparison.js';
-import { canVerifyExisting, findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
+import { canVerifyExisting, criteriaLimit, findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, paths, planningFiles, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
@@ -52,6 +52,8 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
       atStage(issue, 'clarify');
       agents.check(engine(data.worker));
       if (data.goal !== undefined) Object.assign(issue, requirement(data));
+      requireThat(issue.criteria.length < criteriaLimit, 'CRITERIA_FULL',
+        '已达 ' + criteriaLimit + ' 条验收标准，请先整理或拆分需求。', 400);
       if (data.title !== undefined) issue.title = field(data.title, '标题', 160);
       break;
     case 'plan':
@@ -242,7 +244,7 @@ export class Jobs {
     const done = execute().catch(error => {
       const issue = this.db.read(id);
       if (issue.job?.id !== job.id) return;
-      interrupt(issue, abort.signal.aborted ? '已停止。完成的工作已保留，可继续未完成的任务。' : messageOf(error), work.planReceipt);
+      interrupt(issue, abort.signal.aborted ? '已停止。完成的工作已保留，可继续未完成的任务。' : messageOf(error), work.draftReceipt);
       if (!abort.signal.aborted && error instanceof StudioError) issue.errorCode = error.code;
       this.db.save(issue);
       this.db.view(id);
@@ -255,8 +257,8 @@ export class Jobs {
 }
 
 class Work {
-  // Even malformed plans can incur costs. Only trust the CLI receipt.
-  planReceipt?: AgentRun;
+  // Even a rejected draft or plan can incur costs. Only trust the CLI receipt.
+  draftReceipt?: AgentRun;
   private source: string;
   private repo!: Repository;
   constructor(private db: StudioStore, private agents: Agents, private initial: Ticket,
@@ -385,8 +387,13 @@ class Work {
   private async refine(worker: Engine) {
     const ticket = this.initial;
     const files = this.source && this.input.includePaths === true ? (await catalog(this.source)).paths.slice(0, 400) : [];
-    const data = await this.agents.run('refine', worker, this.db.root, refinePrompt, { spec: spec(ticket), files }, this.signal);
+    const data = await this.agents.run('refine', worker, this.db.root, refinePrompt,
+      { spec: spec(ticket), files, remainingCriteria: criteriaLimit - ticket.criteria.length },
+      this.signal, receipt => { this.draftReceipt = receipt; });
     const criteria = list(data.criteria, '验收标准', 12, 1).map(item => field(item, '验收标准', 1000));
+    const combined = [...ticket.criteria, ...new Set(criteria.filter(item => !ticket.criteria.includes(item)))];
+    requireThat(combined.length <= criteriaLimit, 'CRITERIA_FULL',
+      '合计超过 ' + criteriaLimit + ' 条验收标准，已保留原稿。请合并相近标准或拆分需求。');
     const questions = list(data.questions, '问题', 8).map(q => field(q, '问题', 1000));
     let suggestions: TaskPlan[] = [];
     let rejected = '';
@@ -399,7 +406,7 @@ class Work {
     }
     this.save(issue => {
       issue.goal = field(data.goal, '目标'); issue.scope = field(data.scope, '范围', 6000, false);
-      issue.criteria = [...new Set([...issue.criteria, ...criteria])].slice(0, 30);
+      issue.criteria = combined;
       for (const prompt of questions) {
         if (issue.questions.length < 20 && !issue.questions.some(q => q.prompt === prompt)) issue.questions.push({ prompt, answer: '' });
       }
@@ -418,7 +425,7 @@ class Work {
       ...confirmed.criteria, ...confirmed.questions.map(q => q.answer), round.reason].join('\n'));
     const data = await this.agents.run('plan', worker, this.db.root, planPrompt, {
       spec: confirmed, requiredFixes: round.reason, files, available: this.agents.status(), newCriteria,
-    }, this.signal, receipt => { this.planReceipt = receipt; });
+    }, this.signal, receipt => { this.draftReceipt = receipt; });
     const tasks = plans(data.tasks, this.initial.criteria.length, 'planner');
     for (const task of tasks) {
       // Models sometimes assign every retained check to an implementation.

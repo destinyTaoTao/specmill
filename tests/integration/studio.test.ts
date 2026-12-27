@@ -67,6 +67,32 @@ describe('project console', () => {
   });
 });
 
+it('retains numbered requirements past thirty, reports overflow without truncating the draft and rejects more than sixty', async () => {
+  const project = await call('/projects', { name: '跟踪历史验收' }, 201);
+  const { id } = await call('/projects/' + project.id + '/issues', { title: '跨多轮表单校验' }, 201);
+  const { act, run, path } = actionsFor('/issues/' + id);
+  const criteria = Array.from({ length: 61 }, (_, i) => '表单验收 ' + (i + 1));
+  const fields = { goal: '保留旧规则', scope: '表单', questions: [] };
+  const received: number[] = [];
+  ask = async input => {
+    const { spec } = JSON.parse(input.prompt.split('\nDATA\n').at(-1)!);
+    received.push(spec.criteria.length);
+    return JSON.stringify({ ...fields, goal: '扩展校验', criteria: criteria.slice(spec.criteria.length, spec.criteria.length + 2) });
+  };
+  const ok = await run('refine', { ...fields, worker: 'pi', criteria: criteria.slice(0, 30) });
+  expect(ok.criteria).toEqual(criteria.slice(0, 32));
+  const full = await run('refine', { ...fields, worker: 'pi', criteria: criteria.slice(0, 59) }, true);
+  expect(full.error).toMatch(/60/);
+  expect(full.goal).toBe(fields.goal);
+  expect(full.criteria).toEqual(criteria.slice(0, 59));
+  await act('refine', { ...fields, worker: 'pi', criteria: criteria.slice(0, 60) }, 400);
+  await act('confirm', { ...fields, criteria }, 400);
+  expect((await call(path)).criteria).toEqual(full.criteria);
+  const frozen = await act('confirm', { ...fields, criteria: criteria.slice(0, 60) });
+  expect(frozen.revisions[0].criteria).toEqual(criteria.slice(0, 60));
+  expect(received).toEqual([30, 59]);
+});
+
 function git(dir: string, ...args: string[]) {
   return execFileSync('git', ['-C', dir, '-c', 'core.autocrlf=false', '-c', 'user.name=Test',
     '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=disabled', ...args],

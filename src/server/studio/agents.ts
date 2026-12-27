@@ -75,6 +75,7 @@ export class Agents {
   }
 }
 export const refinePrompt = [
+  'Keep any existing acceptance criteria. Suggest at most remainingCriteria new ones.',
   'As a product analyst, turn the request into one actionable goal, bounded scope, 1-6 measurable acceptance criteria, and 0-4 concise questions that actually need a decision. Do not invent user decisions or answer questions.',
   'Suggest 1-3 independent development tasks, each with a disjoint set of editable repository-relative paths. Keep suggestions small and match existing names where possible. No commands.',
   'Format: {"goal":"...","scope":"...","criteria":["..."],"questions":["..."],"tasks":[{"title":"...","instructions":"...","files":["..."],"worker":"codex"}]}. worker must be "codex" or "pi". If repository context is insufficient use tasks: [].',
