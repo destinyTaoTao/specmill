@@ -19,6 +19,16 @@ export function overlappingFile(tasks: TaskPlan[]) {
   }
 }
 
+function orderedSteps(edges: ReturnType<typeof taskInputs>[], first: number[] = []) {
+  const resolved = new Set(first);
+  while (resolved.size < edges.length) {
+    const next = edges.findIndex((refs, i) => !resolved.has(i) && refs.every(r => resolved.has(r.from)));
+    if (next < 0) break;
+    resolved.add(next);
+  }
+  return [...resolved];
+}
+
 export function inputProblem(tasks: TaskPlan[]) {
   const edges = tasks.map(task => taskInputs(tasks, task));
   for (const [index, inputs] of edges.entries()) {
@@ -38,12 +48,7 @@ export function inputProblem(tasks: TaskPlan[]) {
       seen.add(key);
     }
   }
-  const resolved = new Set<number>();
-  while (resolved.size < tasks.length) {
-    const next = edges.findIndex((refs, i) => !resolved.has(i) && refs.every(r => resolved.has(r.from)));
-    if (next < 0) return '任务之间在互相等待，请取消一处本轮结果的引用。';
-    resolved.add(next);
-  }
+  if (orderedSteps(edges).length !== tasks.length) return '任务之间在互相等待，请取消一处本轮结果的引用。';
 }
 
 // Topological order of work that can complete with this one authorization.
@@ -66,9 +71,9 @@ export function previewPlan(tasks: TaskPlan[], newCriteria: number[]) {
   const overlap = overlappingFile(tasks);
   const problem = overlap ? overlap + ' 与其他文件的修改范围重叠，请只交给一个任务。' : inputProblem(tasks);
   const batch = problem ? [] : developmentBatch(tasks.map(t => ({ ...t, status: 'waiting' })));
-  const later = tasks.map((_, i) => i).filter(i => !batch.includes(i));
-  const steps = problem ? [] : [...batch, ...later].map(index => ({
-    index, after: [...new Set(taskInputs(tasks, tasks[index]).map(ref => ref.from))], authorized: batch.includes(index),
+  const edges = tasks.map(task => taskInputs(tasks, task));
+  const steps = problem ? [] : orderedSteps(edges, batch).map(index => ({
+    index, after: [...new Set(edges[index].map(ref => ref.from))], authorized: batch.includes(index),
   })).sort((a, b) => Number(!!a.after.length) - Number(!!b.after.length));
   const unassigned = newCriteria.filter(n => !tasks.some(t => t.checks?.includes(n)));
   return { problem, batch, steps, unassigned };

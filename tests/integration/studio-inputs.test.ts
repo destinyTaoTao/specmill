@@ -96,6 +96,21 @@ it('previews immediate work, exact prerequisites and the manual stop without inv
   expect(previewPlan(tasks, [2]).batch).toEqual([]);
 });
 
+it('lists the producer first even when several tasks follow a manual handoff in reverse order', () => {
+  const tasks = [
+    { title: '测试', worker: 'pi', files: ['form.test.js'], inputs: ['form.js'] },
+    { title: '表单', worker: 'codex', files: ['form.js'], inputs: ['fees.js'] },
+    { title: '费用', worker: 'manual', files: ['fees.js'] },
+  ].map(t => ({ ...t, worker: t.worker as Worker, instructions: '' }));
+  const plan = previewPlan(tasks, []);
+  expect(plan.batch).toEqual([2]);
+  expect(plan.steps).toEqual([
+    { index: 2, after: [], authorized: true },
+    { index: 1, after: [2], authorized: false },
+    { index: 0, after: [1], authorized: false },
+  ]);
+});
+
 const states: [Worker, DevelopmentTask['status'], string?][] = [
   ['codex', 'waiting'], ['manual', 'waiting'], ['pi', 'running'], ['pi', 'error'],
   ['manual', 'manual'], ['codex', 'done', 'saved'], ['manual', 'done', 'saved'], ['pi', 'done'],
@@ -147,6 +162,16 @@ it('validates every dependency graph up to four tasks and every combination of e
       expect(!!inputProblem(tasks)).toBe(cyclic);
       if (cyclic) continue;
       valid++;
+      for (let manual = 0; manual < 1 << n; manual++) {
+        for (const i of ids) tasks[i].worker = manual & (1 << i) ? 'manual' : 'pi';
+        const { steps } = previewPlan(tasks, []);
+        const order = steps.map(step => step.index);
+        if (new Set(order).size !== n || steps.some(({ index: i, authorized }) =>
+          deps[i].some(j => order.indexOf(j) >= order.indexOf(i)) ||
+          authorized !== !ids.some(j => reach[i][j] && tasks[j].worker === 'manual'))) {
+          throw Error('Invalid preview: ' + JSON.stringify({ tasks, steps }));
+        }
+      }
       checkStates(tasks, deps);
     }
   }
