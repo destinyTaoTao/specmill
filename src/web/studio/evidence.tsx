@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { coverage, currentPasses, proofLabels, selectableCases } from '../../shared/studio-checks';
+import { coverage, currentPasses, numberedDraft, proofLabels, selectableCases } from '../../shared/studio-checks';
 import { stamp } from './api';
 import { Icon } from './icons';
 import { TestLog } from './test-results';
@@ -38,6 +38,7 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
   const matched = cases.filter(c => c.label.toLowerCase().includes(query.trim().toLowerCase()));
   const options = matched.slice(0, 100);
   const choosing = pair && cases.length > 0;
+  const suggestion = choosing && gaps.length === ticket.criteria.length && numberedDraft(round, run, ticket.criteria);
   const ids = choosing ? gaps.map(g => g.criterion).filter(id => picked[id]) : checks;
   return <Dialog title="核对已有测试" onClose={close}>
     <div className="vertical">
@@ -48,7 +49,11 @@ function LinkDialog({ gaps, close }: { gaps: Rows; close: () => void }) {
       </label>}
       <TestLog key={run + ':' + choosing} result={round.tests[run - 1]} open={!choosing}/>
       {choosing ? <>
-        <p>选择能证明每条标准的用例。以后沿用这条标准时，工作台会核对它是否重新通过。</p>
+        {suggestion ? <div>
+          <p>用例编号与标准序号一一对应，可能来自其他需求。请核对每一项后再保存。</p>
+          {ids.length ? <Btn small kind="link" onClick={() => pick({})}>清空选择</Btn> :
+            <Btn small kind="soft" onClick={() => { search(''); pick(suggestion); }}>按编号填入 {gaps.length} 项</Btn>}
+        </div> : <p>选择能证明每条标准的用例。以后沿用这条标准时，工作台会核对它是否重新通过。</p>}
         {cases.length > 8 && <input type="search" aria-label="筛选回归用例" placeholder="按类名或用例名筛选"
           value={query} onChange={e => search(e.target.value)}/>}
         {matched.length > options.length && <p className="hint">显示前 100 个匹配项，请输入关键词缩小范围。</p>}

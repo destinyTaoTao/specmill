@@ -367,6 +367,51 @@ test('a committed root POM suggests Maven without authorizing a run or resetting
   } finally { await finish(); }
 });
 
+test('keeps numbered existing tests as an editable draft until the owner saves the exact report positions', async ({ page }) => {
+  const { repo, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await openPlan(page, origin, repo);
+    const endpoint = origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
+    const issue: TicketView = await (await page.request.get(endpoint)).json();
+    const target = 'b'.repeat(40), at = new Date().toISOString();
+    issue.stage = 'review'; issue.base = target;
+    issue.criteria = issue.revisions[0].criteria = ['数量为零', '订单金额为整数'];
+    const cases = ['s004v1c2_integerTotal', 'extra', 's001v2c1_empty'].map(name => ({
+      name, status: 'passed' as const, suite: 'order.checkout.billing.TotalsTests',
+    }));
+    const round = issue.rounds[0];
+    round.baseline = true; round.parent = target; round.target = target; round.directory = repo;
+    round.files = ['src/test/java/TotalsTests.java'];
+    round.tests = [{ target, command: 'mvn test', source: 'runner', passed: true, output: 'current', at,
+      report: { passed: 3, failed: 0, expected: 0, skipped: 0, todo: 0, cases } }];
+    const actions: unknown[] = [];
+    await page.route(endpoint, async route => {
+      if (route.request().method() === 'POST') actions.push(route.request().postDataJSON());
+      await route.fulfill({ json: issue });
+    });
+    await page.reload();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await button('核对已有测试').click();
+    await expect(button('保存依据')).toBeDisabled();
+    await button('按编号填入 2 项').click();
+    const one = page.getByLabel('标准 1 的回归用例');
+    await expect(one).toHaveValue('3');
+    await expect(page.getByLabel('标准 2 的回归用例')).toHaveValue('1');
+    await screenshot('numbered-draft');
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await button('清空选择').click();
+    await expect(one).toHaveValue('');
+    await expect(button('保存依据')).toBeDisabled();
+    await button('按编号填入 2 项').click();
+    await one.selectOption('2');
+    expect(actions).toEqual([]);
+    await button('保存依据').click();
+    await expect.poll(() => actions.length).toBe(1);
+    expect(actions[0]).toMatchObject({ kind: 'linkEvidence', target, run: 1, checks: [1, 2], caseNumbers: [2, 1] });
+  } finally { await finish(); }
+});
+
 test('shows only the new criteria and asks before comparing old Java code or acknowledging both passes', async ({ page }) => {
   const { repo, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

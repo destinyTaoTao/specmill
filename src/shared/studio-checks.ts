@@ -99,6 +99,25 @@ export function selectableCases(test: TestResult) {
   return cases.flatMap((item, index) => item.status === 'passed' && seen.get(caseLabel(item)) === 1
     ? [{ number: index + 1, label: caseLabel(item), item }] : []);
 }
+
+// Imported JUnit identifiers can belong to a different workbench. Only offer
+// a complete, unambiguous draft. This never participates in matchingCases.
+export function numberedDraft(round: Round, run: number, criteria: string[]) {
+  if (!round.baseline || criteria.length < 2 || new Set(criteria).size !== criteria.length ||
+    !currentPasses(round).includes(run)) return;
+  const test = round.tests[run - 1];
+  if (!isMaven(test)) return;
+  const options = new Set(selectableCases(test).map(c => c.number));
+  const numbers: Record<number, number> = {};
+  for (const [index, item] of (test.report?.cases ?? []).entries()) {
+    const marker = /^s\d{3,}v[1-9]\d*c([1-9]\d*)_.+/.exec(item.name);
+    if (!marker) continue;
+    const key = Number(marker[1]);
+    if (!item.suite || key > criteria.length || numbers[key] || !options.has(index + 1)) return;
+    numbers[key] = index + 1;
+  }
+  if (Object.keys(numbers).length === criteria.length) return numbers;
+}
 export const caseId = (item: Pick<TestCase, 'suite' | 'name'>) => JSON.stringify([item.suite, item.name]);
 export function uniqueCases(test: TestResult) {
   const seen = new Map<string, TestCase | null>();

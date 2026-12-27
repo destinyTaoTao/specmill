@@ -4,6 +4,30 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { testCode } from '../../src/server/studio/testing.js';
 import { testReport } from '../../src/server/studio/test-reports.js';
+import { numberedDraft } from '../../src/shared/studio-checks.js';
+import type { Round, TestCase, TestResult } from '../../src/shared/studio.js';
+
+it('offers an editable draft only for a complete, unique set from a current baseline report', () => {
+  const a: TestCase = { name: 's001v2c1_lookup', status: 'passed', suite: 'Owners' };
+  const b: TestCase = { name: 's008v1c2_create', status: 'passed', suite: 'Pets' };
+  const report = (cases: TestCase[]): TestResult => ({
+    target: 'target', source: 'runner', command: 'mvn test', output: '', at: 'now', passed: true,
+    report: { passed: cases.length, failed: 0, skipped: 0, todo: 0, expected: 0, cases },
+  });
+  const base: Round = { number: 1, parent: 'target', target: 'target', reason: '', tasks: [], baseline: true,
+    tests: [report([b, { ...a, name: 'other' }, a])] };
+  const checks = ['lookup', 'creation'];
+  expect(numberedDraft(base, 1, checks)).toEqual({ 1: 3, 2: 1 });
+  expect(base.evidence).toBeUndefined();
+  expect(numberedDraft({ ...base, target: 'other' }, 1, checks)).toBeUndefined();
+  expect(numberedDraft({ ...base, baseline: undefined }, 1, checks)).toBeUndefined();
+  expect(numberedDraft(base, 1, ['same', 'same'])).toBeUndefined();
+  expect(numberedDraft({ ...base, tests: [...base.tests, report([a, b])] }, 1, checks)).toBeUndefined();
+  for (const cases of [[a], [a, b, a], [a, b, { ...a, suite: 'Other' }],
+    [a, { ...b, status: 'skipped' as const }], [a, b, { ...a, name: 's009v1c3_more' }]]) {
+    expect(numberedDraft({ ...base, tests: [report(cases)] }, 1, checks)).toBeUndefined();
+  }
+});
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'specmill-report-')); });
