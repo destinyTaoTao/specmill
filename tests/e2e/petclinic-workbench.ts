@@ -11,7 +11,7 @@ const format = '保留未涉及的每一行和已有注释。制表符缩进，�
 type Task = { worker: Worker; file: string; context: string[]; text: string };
 
 type Trial = {
-  from: string; depth: 2 | 5; port: number; initialRevision: 1 | 2;
+  from: string; depth: 2 | 5 | 7; port: number; initialRevision: 1 | 2; useSuggestions?: true;
   audit: (repo: string, first: string) => void;
   inspect: (dir: string, base: string, file: string, ids: string[]) => void;
 };
@@ -50,19 +50,37 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
       .getByRole('button', { name: '移除 ' + path, exact: true })).toBeVisible();
   };
   const merge = async (tasks: Task[], ids: string[], rename?: [string, string]) => {
+    if (trial.useSuggestions) {
+      const action = tasks.length > 1 ? '带入分工' : '只修实现';
+      await expect(button(action)).toBeEnabled();
+      await capture(ids[0] ? ids[0] + 'assignment' : 'repair-assignment');
+      await button(action).click();
+      await expect(page.locator('.task-editor')).toHaveCount(tasks.length);
+    }
     for (const [i, t] of tasks.entries()) {
-      if (i) await button('添加任务').click();
+      if (!trial.useSuggestions && i) await button('添加任务').click();
       const n = i + 1;
-      await page.getByLabel('执行者 ' + n).selectOption(t.worker);
-      await page.getByLabel('任务名称 ' + n).fill('核对并更新 ' + t.file.split('/').at(-1));
-      await add('要修改的文件 ' + n, t.file);
       const editor = page.locator('.task-editor').nth(i);
-      await editor.getByText('任务说明与参考文件', { exact: true }).click();
-      for (const path of t.context) await add('参考文件 ' + n, path);
+      if (trial.useSuggestions) {
+        await expect(page.getByLabel('执行者 ' + n)).toHaveValue(t.worker);
+        await expect(page.getByLabel('任务名称 ' + n)).not.toHaveValue('');
+        await editor.getByText(/^任务说明与参考文件/).click();
+        await expect(editor.locator('.file-tag')).toHaveCount(1 + t.context.length);
+        for (const path of [t.file, ...t.context]) {
+          await expect(editor.getByRole('button', { name: '移除 ' + path, exact: true })).toBeVisible();
+        }
+      } else {
+        await page.getByLabel('执行者 ' + n).selectOption(t.worker);
+        await page.getByLabel('任务名称 ' + n).fill('核对并更新 ' + t.file.split('/').at(-1));
+        await add('要修改的文件 ' + n, t.file);
+        await editor.getByText('任务说明与参考文件', { exact: true }).click();
+        for (const path of t.context) await add('参考文件 ' + n, path);
+      }
       await page.getByLabel('任务说明 ' + n).fill(t.text + format);
     }
     const item = await run(rename ? '创建工作目录' : tasks.length > 1 ? '开始并行开发' : '开始开发', 'develop');
     const dev = item.rounds.at(-1)!;
+    if (trial.useSuggestions) expect(dev.tasks).toMatchObject(tasks.map(t => ({ files: [t.file], worker: t.worker, context: t.context })));
     if (rename) {
       const path = join(dev.tasks[0].directory!, tests);
       const original = await readFile(path, 'utf8');
@@ -164,14 +182,24 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     await button('查看来源 S-00' + id).click();
     await expect(button('发起后续变更')).toBeVisible();
   };
-  const follow = async (id: number, title: string, scope: string, prior: string[], added: string[]) => {
-    if (id === 2) {
+  const follow = async (id: number, title: string, scope: string, prior: string[], added: string[], brief?: string) => {
+    if (trial.useSuggestions) {
+      await button('返回需求看板').click();
+      await button('新建需求').click();
+      const pick = 'S-' + String(id - 1).padStart(3, '0');
+      await page.getByLabel('需求标题').fill(title);
+      if (brief) await page.getByLabel('需求描述').fill(brief);
+      await expect(button('沿用 ' + pick)).toBeVisible();
+      await expect(page.getByLabel('沿用已交付需求')).toHaveValue('');
+      await capture(id + '-suggestion');
+      await button('沿用 ' + pick).click();
+    } else if (id === 2) {
       await button('返回需求看板').click();
       await button('新建需求').click();
       await page.getByLabel('沿用已交付需求').selectOption({ index: 1 });
       await capture('2-reuse');
     } else await button('发起后续变更').click();
-    await page.getByLabel('需求标题').fill(title);
+    if (!trial.useSuggestions) await page.getByLabel('需求标题').fill(title);
     await button('创建需求').click();
     await expect(page.getByLabel('新增验收标准')).toHaveValue('');
     await page.getByLabel('范围与限制').fill(scope);
@@ -181,6 +209,7 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     const item = await run('确认需求，进入开发', 'confirm');
     expect(item.criteria).toEqual([...prior, ...added]);
     expect(item.number).toBe(id);
+    expect(item.previous?.number).toBe(id - 1);
     expect(item.previous?.checks?.map(c => c.regression?.cases.length)).toEqual(prior.map(() => 1));
     expect(item.rounds[0]).toMatchObject({ tests: [], tasks: [] });
     expect(item.rounds[0].review).toBeUndefined();
@@ -234,7 +263,8 @@ export async function exercisePetclinic(page: Page, trial: Trial,
     expect(git(upstream, 'rev-parse', 'HEAD')).toBe(first);
     expect(errors).toEqual([]);
     if (captures) {
-      for (const [name, start] of [[trial.depth === 2 ? 'since-061' : 'since-070', first], ['complete', pin]]) await writeFile(join(captures, 'petclinic-' + name + '.patch'),
+      const since = trial.depth === 2 ? 'since-061' : trial.depth === 5 ? 'since-070' : 'since-080';
+      for (const [name, start] of [[since, first], ['complete', pin]]) await writeFile(join(captures, 'petclinic-' + name + '.patch'),
         git(repo, 'diff', '--no-ext-diff', '--full-index', start, 'HEAD') + '\n');
     }
     complete = true;

@@ -1,11 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { accents, checkEdit, criteria, forms, git, inspect, main, mvc, pin, source, spaces, tests, validator } from './petclinic-fixture.js';
+import { accents, checkEdit, criteria, forms, git, inspect, lookup, main, mvc, pin, required, source, spaces, tests, validator } from './petclinic-fixture.js';
 import { exercisePetclinic } from './petclinic-workbench.js';
 
 const prior = [...criteria, spaces, accents, ...forms];
-const lookup = '查询名和存储名两端也忽略零宽空格 U+200B 和 BOM U+FEFF。内部保留这两个字符，不改原名，去掉后为空则不匹配。';
-const required = ['新增宠物时，名字只含原有空白、U+200B 和 U+FEFF 时，报 name.required。',
-  '编辑宠物时也拒绝这种空名字，报 name.required。'];
 
 // Verify all four local commits against the original public tree. In
 // particular, don't run modified build files from a purported 0.7 checkout.

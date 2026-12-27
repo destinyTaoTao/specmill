@@ -18,7 +18,7 @@ export function git(dir: string, ...args: string[]) {
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' } }).trim();
 }
 
-export function clonePetclinic(root: string, upstream: string, repo: string, depth: 1 | 2 | 5) {
+export function clonePetclinic(root: string, upstream: string, repo: string, depth: 1 | 2 | 5 | 7) {
   git(root, 'clone', '-q', '--no-local', '--no-tags', '--template=', '--depth=' + depth, '--', upstream, repo);
   // Git 2.45 can leave origin/HEAD pointing at a deleted tracking branch.
   git(repo, 'remote', 'set-head', 'origin', '--delete');
@@ -62,6 +62,9 @@ export const spaces = '边缘空白还包含不换行空格、数字空格、窄
 export const accents = '比较前对两边做 Unicode NFC 规范化。组合和分解形式的重音字母等价，不删除重音，不改写原名。';
 export const forms = ['新增时仅有普通与不换行空白的名字报 name.required。', '编辑时同样拒绝这类空名字，报 name.required。',
   '新增时已有名字 petty 前后含不换行空白且大小写不同时，按原查重规则报 name.duplicate。'];
+export const lookup = '查询名和存储名两端也忽略零宽空格 U+200B 和 BOM U+FEFF。内部保留这两个字符，不改原名，去掉后为空则不匹配。';
+export const required = ['新增宠物时，名字只含原有空白、U+200B 和 U+FEFF 时，报 name.required。',
+  '编辑宠物时也拒绝这种空名字，报 name.required。'];
 export const source = (dir: string, rev: string, file: string) => git(dir, 'show', rev + ':' + file).replaceAll('\r\n', '\n');
 const method = 'public Pet getPet(String name, boolean ignoreNew) {';
 
@@ -92,7 +95,7 @@ export function inspect(dir: string, base: string, file: string, ids: string[], 
     fresh = code.slice(prefix.length, -suffix.length).replace('// name validation', '');
   }
   expect(fresh.length).toBeLessThan(5000);
-  const safe = fresh.replace(/\\u(?:00[aA]0|2007|202[fF]|3000|0301|00[eEcC]9|200[bB]|[fF][eE][fF]{2})/g, 'x');
+  const safe = fresh.replace(/\\u(?:00[aA]0|2007|202[fF]|3000|0301|00[eEcC]9|200[bB]|[fF][eE][fF]{2}|2060|2011|2028|2029)/g, 'x');
   expect(safe).not.toMatch(/\\u|\/\*|\/\//);
   const plain = safe.replace(/"(?:[^"\\\r\n]|\\[tnr"])*"/g, '');
   expect(plain).not.toMatch(/[^\sA-Za-z0-9_.@{}(),;:<>+\-!=&|?]/);
