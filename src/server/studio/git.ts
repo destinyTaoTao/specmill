@@ -9,6 +9,7 @@ import { currentSpecs, deliveryFiles, type ProjectComparison, type SpecBook } fr
 import { pathKey } from '../workspace/git.js';
 import { checkedPath, safePath } from './files.js';
 import { detectRunner } from './test-detection.js';
+import { sameJavaTokens } from './java-format.js';
 import { directory, existingDirectory, inside, regular } from './paths.js';
 import { requireThat, StudioError } from './validation.js';
 
@@ -372,9 +373,29 @@ export class Repository {
       await git(dir, ['apply', '--index', '--whitespace=nowarn', '-'], changes, signal);
     }
     await git(dir, ['commit', '-qm', 'S-' + issue.number + ' ' + issue.title + ' (' + round.number + ')']);
-    const target = await head(dir);
-    const files = await changedFiles(this.repo, issue.base, target);
-    await patch(this.repo, issue.base, target);
+    return this.integrationSnapshot(dir, issue.base, await head(dir), prior);
+  }
+  async collectFormatting(issue: Ticket, dir: string, paths: string[], signal: AbortSignal) {
+    const prior = issue.rounds.at(-1)!;
+    const parent = prior.target!;
+    await this.verify(dir);
+    requireThat(await head(dir) === parent, 'DIRTY', '格式化目录已更换提交，请分步处理。');
+    const target = await this.collect(dir, parent, paths, 'SpecMill Spring Java Format');
+    const formatted = await changedFiles(this.repo, parent, target);
+    const summary = await git(this.repo, ['diff', '--summary', '--no-renames', parent, target, '--']);
+    requireThat(!summary && paths.length === formatted.length, 'FORMAT_SCOPE', '整理结果与格式检查列出的文件不一致。');
+    const before = await this.baselineSources(parent, formatted);
+    const after = await this.baselineSources(target, formatted);
+    requireThat(before.every((f, i) => sameJavaTokens(f.content, after[i].content)),
+      'FORMAT_UNSAFE', '无法确认格式化只改动空白，已保留原版本。请分步核对。');
+    // Never run the follow-up tests in the formatter's working tree.
+    const clean = await this.worktree(target, 'formatted', signal);
+    await this.checkTarget(prior);
+    return { ...await this.integrationSnapshot(clean, issue.base, target, prior), formatted };
+  }
+  private async integrationSnapshot(dir: string, base: string, target: string, prior?: Round) {
+    const files = await changedFiles(this.repo, base, target);
+    await patch(this.repo, base, target);
     await cleanAt(dir, target);
     const changed = new Set(files);
     const inheritedFiles = prior && deliveryFiles(prior).filter(path => !changed.has(path));

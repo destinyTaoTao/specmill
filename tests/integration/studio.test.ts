@@ -1660,6 +1660,85 @@ it.each(['old', 'ambiguous', 'unapproved', 'still red'])('stops bounded repair w
   } finally { runner.mockRestore(); }
 }, 60000);
 
+function formatFailure(dir: string, target: string) {
+  return { target, source: 'runner' as const, command: 'mvn test', passed: false, at: 'now', output: [
+    '退出码 1', '[INFO] BUILD FAILURE',
+    '[ERROR] Failed to execute goal io.spring.javaformat:spring-javaformat-maven-plugin:0.0.48:validate (default) on project billing: Formatting violations found in the following files:',
+    '[ERROR]  * ' + join(dir, javaTest), '[ERROR] ', '[ERROR] Run `spring-javaformat:apply` to fix.',
+  ].join('\n') };
+}
+
+it('isolates a Spring format fix, retains the original dependency for repair and confirms both retests once', async () => {
+  const { act, wait, fields, calls, agent } = await javaFlow();
+  const seen: string[] = [];
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target) => {
+    seen.push(dir);
+    if (seen.length === 1) return formatFailure(dir, target);
+    expect(await readFile(join(dir, javaTest), 'utf8')).toBe('\tnew test\n');
+    return javaReport(target, await readFile(join(dir, javaCode), 'utf8') === 'corrected\n');
+  });
+  let scratch = '';
+  const format = vi.spyOn(runners, 'formatJava').mockImplementation(async dir => {
+    scratch = dir;
+    await writeFile(join(dir, javaTest), '\tnew test\n');
+    await mkdir(join(dir, 'target'));
+    await writeFile(join(dir, 'target', 'ignored'), 'old format work');
+  });
+  ask = async (input, signal) => {
+    if (input.purpose !== 'develop' || input.worker !== 'codex' || !calls.includes('develop:codex')) return agent(input, signal);
+    expect(input.prompt).not.toContain('spring-javaformat');
+    expect(input.prompt).toContain(addCase.name);
+    calls.push('fix');
+    return JSON.stringify({ summary: '修正', edits: [{ path: javaCode, content: 'corrected\n' }] });
+  };
+  try {
+    await act('startFlow', { ...fields, repair: true, format: true });
+    const state = await wait();
+    expect(state.error).toBeUndefined();
+    expect(state.pausedFlow).toMatchObject({ repair: 'used', format: 'used' });
+    expect(state.rounds).toHaveLength(3);
+    const [first, second, third] = state.rounds;
+    expect(second.formatted).toEqual([javaTest]);
+    expect(second.parent).toBe(first.target);
+    expect(git(second.directory!, 'diff', '--name-only', first.target!, second.target!)).toBe(javaTest);
+    expect(third.parent).toBe(second.target);
+    expect(git(third.directory!, 'diff', '--name-only', second.target!, third.target!)).toBe(javaCode);
+    expect(state.documents['03-开发.md']).toContain('Spring Java Format');
+    expect(format).toHaveBeenCalledOnce();
+    expect(seen).not.toContain(scratch);
+    const confirm = { trusted: true, review: true, runner: 'maven', base: fields.base, run: 1, target: third.target };
+    await act('confirmFlow', { ...confirm, failures: ['2/1'] }, 409);
+    await act('confirmFlow', { ...confirm, failures: ['1/1', '2/1'] });
+    const result = await wait();
+    expect(result.stage).toBe('accept');
+    expect(result.rounds[2].resolutions?.map(r => r.failure)).toEqual(['1/1', '2/1']);
+    expect(seen).toHaveLength(4);
+    expect(calls).toHaveLength(7);
+  } finally { runner.mockRestore(); format.mockRestore(); }
+}, 70000);
+
+it.each(['unapproved', 'extra file', 'mutated assertion', 'repeated', 'formatter error'])(
+  'stops a Spring format attempt on `s and disallows direct launch', async kind => {
+    const { act, wait, fields, calls } = await javaFlow();
+    const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target) => formatFailure(dir, target));
+    const format = vi.spyOn(runners, 'formatJava').mockImplementation(async dir => {
+      if (kind === 'formatter error') throw new Error('offline');
+      if (kind === 'extra file') await writeFile(join(dir, 'unexpected'), 'invalid');
+      await writeFile(join(dir, javaTest), kind === 'mutated assertion' ? 'new assertion\n' : '\tnew test\n');
+    });
+    try {
+      await act('startFlow', { ...fields, format: kind !== 'unapproved' });
+      const state = await wait();
+      expect(state.stage).toBe('test');
+      expect(state.rounds).toHaveLength(kind === 'repeated' ? 2 : 1);
+      expect(state.pausedFlow).toBeUndefined();
+      expect(format).toHaveBeenCalledTimes(kind === 'unapproved' ? 0 : 1);
+      expect(runner).toHaveBeenCalledTimes(state.rounds.length);
+      expect(calls).toHaveLength(2);
+      expect(await act('format', { trusted: true, format: true }, 409)).toMatchObject({ code: 'FORMAT_NOT_ALLOWED' });
+    } finally { runner.mockRestore(); format.mockRestore(); }
+  }, 50000);
+
 async function comparisonProject() {
   const project = await javaProject();
   const { run, base } = project;

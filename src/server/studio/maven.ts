@@ -29,7 +29,7 @@ function java(dir: string) {
   return file;
 }
 
-export function mavenLaunch(dir: string) {
+export function mavenLaunch(dir: string, mode: 'test' | 'format' = 'test') {
   requireThat(lstatSync(join(dir, 'pom.xml'), { throwIfNoEntry: false })?.isFile(),
     'NO_POM', '没有找到根目录下的 pom.xml，请选择其他测试方式。');
   const mvn = executable(dir, process.env.MAVEN_HOME, windows ? 'mvn.cmd' : 'mvn');
@@ -42,8 +42,9 @@ export function mavenLaunch(dir: string) {
   };
   // Surefire tags both the filename and class names. This run must never
   // consume an older report, even after a failed build or -DskipTests.
-  const suffix = 'sm' + randomUUID().replaceAll('-', '');
-  const args = ['-B', '-ntp', '-Dsurefire.reportNameSuffix=' + suffix, 'test'];
+  const suffix = mode === 'test' ? 'sm' + randomUUID().replaceAll('-', '') : undefined;
+  const args = suffix ? ['-B', '-ntp', '-Dsurefire.reportNameSuffix=' + suffix, 'test']
+    : ['-o', '-B', '-ntp', 'spring-javaformat:apply'];
   if (!windows) return { file: mvn, args, suffix, env };
   // .cmd requires cmd.exe. Only the quoted system path and fixed, internally
   // generated arguments enter the command string. The cwd is a spawn option.

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
+import { formatFiles } from '../../src/server/studio/flow.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { comparisonState } from '../../src/shared/studio-comparison.js';
@@ -150,6 +151,13 @@ it('drafts a manual format repair only for a complete list of just-changed files
   const task = formattingRepair(round);
   expect(task).toMatchObject({ files: [file], worker: 'manual' });
   expect(task?.instructions).toContain('Spring Java Format');
+  expect(formatFiles(round)).toBeUndefined();
+  const full = '退出码 1\n[INFO] BUILD FAILURE\n' + output;
+  expect(formatFiles({ ...round, tests: [{ ...failed, output: full }] })).toEqual([file]);
+  for (const log of [full.replace('1\n', '0\n'), full.replace('1\n', '1\n…仅保留最后一段输出。\n'),
+    full + '\n测试超过 10 分钟', full + '\n[ERROR] Failed to execute goal other', full.replace('apply', 'other')]) {
+    expect(formatFiles({ ...round, tests: [{ ...failed, output: log }] })).toBeUndefined();
+  }
   expect(JSON.stringify(task)).not.toMatch(/never-share|Local Example|:apply/);
   for (const change of [
     { passed: true }, { source: 'manual' as const }, { target: 'other' }, { command: 'npm test' },

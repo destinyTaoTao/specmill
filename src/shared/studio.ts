@@ -64,6 +64,8 @@ export type Round = {
   planBase?: string;
   /** Verify existing files at the project's pinned commit without a patch. */
   baseline?: true;
+  /** Files changed by an approved local formatter, with no Agent task. */
+  formatted?: string[];
   suggestedRunner?: TestRunner;
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
@@ -84,9 +86,9 @@ export type Activity = { run?: AgentRun; version: number; revision?: number; rou
 export type TicketLink = { id: string; number: number; title: string };
 export type Flow = {
   base: string; revision: number; startRound: number; runner: TestRunner;
-  retry?: 'available' | 'used'; repair?: 'available' | 'used';
+  retry?: 'available' | 'used'; repair?: 'available' | 'used'; format?: 'available' | 'used';
 };
-export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';
+export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'format' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number; checks?: PriorCheck[] }; followUps?: TicketLink[];
   fromDelivery?: boolean;
@@ -116,6 +118,7 @@ export const jobNames: Record<JobKind, string> = {
   chooseStart: '正在准备开发起点',
   baseline: '正在准备现有代码',
   compare: '正在用旧版验证新测试',
+  format: '正在整理 Java 格式',
   refine: '正在梳理需求', plan: '正在拆分任务', develop: '正在开发', collect: '正在收集改动', integrate: '正在合并改动', test: '正在运行测试',
   review: '正在独立评审', discuss: '正在核对彼此意见', refresh: '正在新建验证目录', apply: '正在应用改动',
 };

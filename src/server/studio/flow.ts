@@ -1,7 +1,7 @@
 import { coverage, flowRetests, regressionGaps, repairHint, testCommands, testsReady } from '../../shared/studio-checks.js';
-import { assertionRepair } from '../../shared/studio-assignment.js';
+import { assertionRepair, formattingRepair } from '../../shared/studio-assignment.js';
 import { comparisonPlan, comparisonState } from '../../shared/studio-comparison.js';
-import type { Flow, JobKind, Ticket } from '../../shared/studio.js';
+import type { Flow, JobKind, Round, Ticket } from '../../shared/studio.js';
 import { atStage, field, requireThat, type Input } from './validation.js';
 import { newRound } from './rounds.js';
 
@@ -17,6 +17,7 @@ export function approveFlow(issue: Ticket, data: Input): Flow {
     requireThat(flow && first && flow.base === base && (!first.parent || first.parent === base) &&
       (flow.retry === 'available') === (data.retryInvalid === true) &&
       (flow.repair === 'available') === (data.repair === true) &&
+      (flow.format === 'available') === (data.format === true) &&
       flow.runner === runner && flow.revision === issue.revision && first.revision === issue.revision,
       'STALE_FLOW', '请刷新后核对中断时的执行计划。');
     requireThat(data.tasks === undefined, 'PLAN_LOCKED', '续做不能更换分工，请重新分配任务。', 400);
@@ -28,6 +29,7 @@ export function approveFlow(issue: Ticket, data: Input): Flow {
   requireThat(!round.tasks.length, 'PLAN_LOCKED', '请从尚未开始的分工发起连续执行。');
   return { base, revision: issue.revision, startRound: round.number, runner: runner as Flow['runner'],
     repair: data.repair === true && runner === 'maven' ? 'available' : undefined,
+    format: data.format === true && runner === 'maven' ? 'available' : undefined,
     retry: data.retryInvalid === true ? 'available' : undefined };
 }
 
@@ -50,7 +52,16 @@ function confirmRetests(issue: Ticket, data: Input) {
 export function flowSummary(flow: Flow) {
   return ['连续执行至待交付', testCommands[flow.runner], flow.runner === 'maven' && '有新增用例时对照旧版',
     'Codex 和 Pi 共同评审', flow.retry === 'available' && '无效回复最多重试一次',
-    flow.repair === 'available' && '限一次定向返修和复测', '起点 ' + flow.base].filter(Boolean).join(' · ');
+    flow.repair === 'available' && '限一次定向返修和复测',
+    flow.format === 'available' && '限一次 mvn -o spring-javaformat:apply', '起点 ' + flow.base].filter(Boolean).join(' · ');
+}
+
+export function formatFiles(round: Round) {
+  const log = round.tests[0]?.output;
+  if (round.tests.length !== 1 || !log?.startsWith('退出码 1\n') || log.includes('…仅保留最后一段输出。') ||
+    !/^\[INFO\] BUILD FAILURE\s*$/m.test(log) || log.includes('\n测试超过 ') ||
+    log.match(/^\[ERROR\] Failed to execute goal /gm)?.length !== 1) return;
+  return formattingRepair(round)?.files;
 }
 
 type Step = { kind: JobKind; data?: Input };
@@ -68,13 +79,18 @@ export function nextFlowStep(issue: Ticket, flow: Flow): Step | string {
   }
   if (issue.stage === 'test') {
     if (round.suggestedRunner !== runner) return '测试方式与计划不一致，请检查项目后选择测试方式。';
+    if (flow.format === 'available' && formatFiles(round)) return { kind: 'format' };
     if (flow.repair === 'available' && round.target && round.tests.length && !round.tests.at(-1)?.passed &&
-      !regressionGaps(issue).some(g => g.missing.length)) {
-      const task = assertionRepair(issue, round, round.files ?? []);
+      !regressionGaps(issue).some(g => g.missing.length) &&
+      (round.number === flow.startRound || (round.formatted && round.number === flow.startRound + 1))) {
+      // Formatting has no writer of its own. Keep the exact approved
+      // dependency graph, but only consider the newest target and tests.
+      const tasks = issue.rounds[flow.startRound - 1].tasks;
+      const task = assertionRepair(issue, { ...round, tasks }, round.files ?? []);
       const check = task?.checks?.[0];
       if (task && check && !coverage(issue)[check - 1]?.regression && task.worker !== 'manual' &&
         /(^|\/)src\/main\/java\/.+\.java$/.test(task.files[0]) &&
-        round.tasks.filter(t => t.checks?.includes(check)).length === 2) {
+        tasks.filter(t => t.checks?.includes(check)).length === 2) {
         newRound(issue, repairHint(issue));
         flow.repair = 'used';
         return { kind: 'develop', data: { base: round.target, tasks: [task] } };

@@ -43,9 +43,33 @@ export async function testCode(dir: string, target: string, data: Input, signal:
     env: { ...minimalEnvironment(), CI: 'true', FORCE_COLOR: '0', PYTHONIOENCODING: 'utf-8' },
   };
   const minutes = launch.suffix ? 10 : 3;
+  const result = await runLocal(dir, launch, signal, minutes, config.runner === 'maven');
+  const { status, timedOut } = result;
+  let { output } = result;
+  const report = launch.suffix ? (timedOut ? undefined : await readSurefire(dir, launch.suffix, output, signal)) :
+    testReport(config.runner, output);
+  const passed = !timedOut && status === 0 && !!report?.passed && !report.failed;
+  const unverified = !passed && !timedOut && status === 0 && !report?.failed;
+  if (timedOut) output += '\n测试超过 ' + minutes + ' 分钟，请手动运行并记录结果。';
+  else if (unverified && launch.suffix) output += '\n未能核对本次 Surefire XML 和 Maven 汇总。请检查是否跳过测试、关闭了报告或修改了报告目录。';
+  else if (unverified) output += '\n没有识别到实际通过的用例。请检查测试入口，其他测试框架可手动验证。';
+  return { target, command, passed, source: 'runner', at: new Date().toISOString(), report, unverified,
+    output: ('退出码 ' + (status ?? '未知') + '\n' + (output.length > 16000 ? '…仅保留最后一段输出。\n' : '') + output.slice(-16000)).trim() };
+}
+
+export async function formatJava(dir: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { status, timedOut } = await runLocal(dir, mavenLaunch(dir, 'format'), signal, 2, true);
+  requireThat(!timedOut && status === 0, 'FORMAT_FAILED', timedOut ?
+    '整理 Java 格式超时，请分步处理。' : '离线整理 Java 格式失败，请核对本地 Maven 插件。');
+}
+
+type Launch = { file: string; args: string[]; env: NodeJS.ProcessEnv };
+async function runLocal(dir: string, launch: Launch, signal: AbortSignal, minutes: number, maven: boolean) {
+  signal.throwIfAborted();
   const child = spawn(launch.file, launch.args, {
     cwd: dir, detached: process.platform !== 'win32', windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
-    env: launch.env, windowsVerbatimArguments: !!launch.suffix && process.platform === 'win32',
+    env: launch.env, windowsVerbatimArguments: maven && process.platform === 'win32',
   });
   let output = '';
   const append = (chunk: string) => { output = (output + chunk).slice(-1024 * 1024); };
@@ -68,14 +92,6 @@ export async function testCode(dir: string, target: string, data: Input, signal:
       child.once('close', resolve);
     });
     signal.throwIfAborted();
-    const report = launch.suffix ? (timeout.aborted ? undefined : await readSurefire(dir, launch.suffix, output, signal)) :
-      testReport(config.runner, output);
-    const passed = !timeout.aborted && status === 0 && !!report?.passed && !report.failed;
-    const unverified = !passed && !timeout.aborted && status === 0 && !report?.failed;
-    if (timeout.aborted) append('\n测试超过 ' + minutes + ' 分钟，请手动运行并记录结果。');
-    else if (unverified && launch.suffix) append('\n未能核对本次 Surefire XML 和 Maven 汇总。请检查是否跳过测试、关闭了报告或修改了报告目录。');
-    else if (unverified) append('\n没有识别到实际通过的用例。请检查测试入口，其他测试框架可手动验证。');
-    return { target, command, passed, source: 'runner', at: new Date().toISOString(), report, unverified,
-      output: ('退出码 ' + (status ?? '未知') + '\n' + (output.length > 16000 ? '…仅保留最后一段输出。\n' : '') + output.slice(-16000)).trim() };
+    return { status, timedOut: timeout.aborted, output };
   } finally { stop.removeEventListener('abort', kill); }
 }

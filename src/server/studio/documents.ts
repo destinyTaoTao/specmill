@@ -17,6 +17,7 @@ const heading = (round: Round) => '## 第 ' + round.number + ' 轮' + (round.rev
 function development(round: Round, active: boolean) {
   return join(heading(round), !active && '开发记录仅供查阅，请通过 NEXT.md 确认当前可操作的目录。',
     round.reason && '返修原因或需求变更\n\n' + round.reason,
+    round.formatted && 'Spring Java Format · 仅整理空白\n' + bullets(round.formatted),
     round.parent && '起点 ' + round.parent, ...round.tasks.map((task, i) => join(
       '### ' + (i + 1) + '. ' + task.title + ' · ' + workerNames[task.worker] + ' · ' +
         (task.status === 'waiting' && !inputsReady(round.tasks, task) ? '等待本轮参考文件' : status[task.status]),

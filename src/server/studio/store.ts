@@ -20,7 +20,8 @@ export function interrupt(issue: Ticket, reason: string, run?: AgentRun) {
   for (const task of issue.rounds.at(-1)?.tasks ?? []) {
     if (task.status === 'running') { task.status = 'error'; task.error = reason; }
   }
-  if (issue.job?.flow && ['develop', 'test', 'review'].includes(issue.stage)) issue.pausedFlow = issue.job.flow;
+  const unfinishedFormat = issue.job?.kind === 'format' && !issue.rounds.at(-1)?.formatted;
+  if (issue.job?.flow && !unfinishedFormat && ['develop', 'test', 'review'].includes(issue.stage)) issue.pausedFlow = issue.job.flow;
   delete issue.job;
   issue.error = reason;
   event(issue, '任务已停止', reason, '系统', run);

@@ -275,8 +275,9 @@ function Delivery({ back }: {back: () => void}) {
 }
 function ResumeFlow({ manual }: { manual: () => void }) {
   const { ticket, act, busy } = useStudio();
-  const { base, runner, retry, repair } = ticket.pausedFlow!;
-  const approval = { base, runner, trusted: true, review: true, retryInvalid: retry === 'available', repair: repair === 'available' };
+  const { base, runner, retry, repair, format } = ticket.pausedFlow!;
+  const approval = { base, runner, trusted: true, review: true, retryInvalid: retry === 'available',
+    repair: repair === 'available', format: format === 'available' };
   const round = ticket.rounds.at(-1)!;
   const retests = flowRetests(ticket);
   const review = round.review;
@@ -291,6 +292,7 @@ function ResumeFlow({ manual }: { manual: () => void }) {
     </div>
     {retests.map(entry => <div key={entry.key}>
       <span className="muted">原失败 · 第 {entry.round} 轮 · <code>{entry.test.target.slice(0, 9)}</code></span>
+      {ticket.rounds[entry.round]?.formatted && <p className="green">已整理 {ticket.rounds[entry.round].formatted!.length} 个文件的 Java 格式</p>}
       <MavenFailures result={entry.test} verified/>
       <TestLog result={entry.test}/>
     </div>)}
@@ -306,13 +308,14 @@ function ResumeFlow({ manual }: { manual: () => void }) {
       {ticket.error && !ticket.error.startsWith('已停止。') && <p>{ticket.error}</p>}
     </div>
     <div>
-      <b>第 {round.number} 轮 · {saved}/{round.tasks.length} 项开发完成</b>
+      <b>第 {round.number} 轮 · {round.formatted ? '已整理 Java 格式' : saved + '/' + round.tasks.length + ' 项开发完成'}</b>
       <p>{done ? '已保存 ' + done.filter(Boolean).length + '/' + done.length +
         (review?.state === 'discussing' ? ' 份核对结果' : ' 份独立意见') + '，只补缺少的回复。' :
         ticket.stage === 'review' ? '保留本轮测试结果，继续对照和评审。' :
         <>只继续未完成的工作。允许在本机运行 <code>{testCommands[runner]}</code>
           {runner === 'maven' && ' 及旧版对照'}。</>}</p>
       <p className="hint">仍由 Codex 和 Pi 评审。{repair === 'available' && '可定向返修实现一次并复测。'}
+        {format === 'available' && <>允许离线整理格式一次（<code>mvn -o spring-javaformat:apply</code>）。</>}
         {retry === 'available' && '无效回复可重试一次。'}中断和重试都可能计费。</p>
     </div>
     <div className="buttons">

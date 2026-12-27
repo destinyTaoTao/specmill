@@ -11,8 +11,9 @@ import { applyEdits, paths, planningFiles, plans, readSources } from './files.js
 import { catalog, Repository } from './git.js';
 import { beginDiscussion, openReview, opinion, resolveReview, vote } from './review.js';
 import { event, interrupt, StudioStore } from './store.js';
-import { testCode, testConfig } from './testing.js';
-import { approveFlow, flowSummary, nextFlowStep } from './flow.js';
+import { formatJava, testCode, testConfig } from './testing.js';
+import { approveFlow, flowSummary, formatFiles, nextFlowStep } from './flow.js';
+import { newRound } from './rounds.js';
 import { atStage, checkVersion, engine, field, list, messageOf, requirement, requireThat, StudioError, worker, type Input } from './validation.js';
 
 function selectedTask(issue: Ticket, input: Input) {
@@ -113,6 +114,14 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
       requireThat(round?.tasks.length && round.tasks.every(t => t.status === 'done' && t.commit),
         'NOT_COMPLETE', '请先完成所有开发任务。');
       break;
+    case 'format': {
+      atStage(issue, 'test');
+      const flow = operation?.flow;
+      requireThat(flow?.format === 'available' && flow.runner === 'maven' && round && formatFiles(round),
+        'FORMAT_NOT_ALLOWED', '只能在授权的连续执行中整理本轮格式。');
+      flow.format = 'used';
+      break;
+    }
     case 'test':
       atStage(issue, 'test');
       testConfig(data);
@@ -307,6 +316,18 @@ class Work {
         Object.assign(issue.rounds.at(-1)!, result);
         issue.stage = 'test';
         event(issue, '合并完成，等待测试', result.target, 'Git');
+      }, true);
+    } else if (kind === 'format') {
+      const files = formatFiles(round)!;
+      await this.repo.checkTarget(round);
+      const dir = await this.repo.worktree(round.target!, 'format', this.signal);
+      await this.repo.checkTarget({ directory: dir, target: round.target });
+      await formatJava(dir, this.signal);
+      const result = await this.repo.collectFormatting(this.initial, dir, files, this.signal);
+      this.save(issue => {
+        Object.assign(newRound(issue, '修复 Spring Java Format 检查失败'), result);
+        issue.stage = 'test';
+        event(issue, '已核对 Java 格式，等待复测', [result.target, ...result.formatted].join('\n'), 'Maven');
       }, true);
     } else if (kind === 'refresh') {
       await this.freshCheckout(round);
