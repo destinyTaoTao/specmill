@@ -18,7 +18,7 @@ export function git(dir: string, ...args: string[]) {
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' } }).trim();
 }
 
-export function clonePetclinic(root: string, upstream: string, repo: string, depth: 1 | 2 | 5 | 7) {
+export function clonePetclinic(root: string, upstream: string, repo: string, depth: 1 | 2 | 5 | 7 | 10) {
   git(root, 'clone', '-q', '--no-local', '--no-tags', '--template=', '--depth=' + depth, '--', upstream, repo);
   // Git 2.45 can leave origin/HEAD pointing at a deleted tracking branch.
   git(repo, 'remote', 'set-head', 'origin', '--delete');
@@ -65,6 +65,10 @@ export const forms = ['新增时仅有普通与不换行空白的名字报 name.
 export const lookup = '查询名和存储名两端也忽略零宽空格 U+200B 和 BOM U+FEFF。内部保留这两个字符，不改原名，去掉后为空则不匹配。';
 export const required = ['新增宠物时，名字只含原有空白、U+200B 和 U+FEFF 时，报 name.required。',
   '编辑宠物时也拒绝这种空名字，报 name.required。'];
+export const edges = '查询名和存储名两端忽略 U+2060。保留内部 U+2060 和原名，仅有这类空白时查不到。';
+export const hyphen = '仅在比较宠物名时将不换行连字符 U+2011 与普通连字符等同，双向匹配，不删除连字符，不改存储原文。';
+export const lines = ['新增宠物时，正常名字中间含 LF 换行应报 name.invalid，留在表单。',
+  '编辑宠物时，正常名字中间含 U+2028 行分隔符应报 name.invalid，留在表单。'];
 export const source = (dir: string, rev: string, file: string) => git(dir, 'show', rev + ':' + file).replaceAll('\r\n', '\n');
 const method = 'public Pet getPet(String name, boolean ignoreNew) {';
 
@@ -95,7 +99,8 @@ export function inspect(dir: string, base: string, file: string, ids: string[], 
     fresh = code.slice(prefix.length, -suffix.length).replace('// name validation', '');
   }
   expect(fresh.length).toBeLessThan(5000);
-  const safe = fresh.replace(/\\u(?:00[aA]0|2007|202[fF]|3000|0301|00[eEcC]9|200[bB]|[fF][eE][fF]{2}|2060|2011|2028|2029)/g, 'x');
+  const escaped = isTest ? fresh.replace(/\\u(?:[fF]{2}(?:0[dD]|1[0-9]|[24][1-9a-fA-F]|[35][0-9aA])|0085|000[bB])/g, 'x') : fresh;
+  const safe = escaped.replace(/\\u(?:00[aA]0|2007|202[fF]|3000|0301|00[eEcC]9|200[bB]|[fF][eE][fF]{2}|2060|2011|2028|2029)/g, 'x');
   expect(safe).not.toMatch(/\\u|\/\*|\/\//);
   const plain = safe.replace(/"(?:[^"\\\r\n]|\\[tnr"])*"/g, '');
   expect(plain).not.toMatch(/[^\sA-Za-z0-9_.@{}(),;:<>+\-!=&|?]/);

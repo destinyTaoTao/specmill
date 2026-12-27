@@ -1,12 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { accents, criteria, forms, git, inspect, lookup, main, mvc, pin, required, source, spaces, tests, validator } from './petclinic-fixture.js';
+import { accents, criteria, edges, forms, git, hyphen, inspect, lines, lookup, main, mvc, pin, required, source, spaces, tests, validator } from './petclinic-fixture.js';
 import { exercisePetclinic } from './petclinic-workbench.js';
 
 const previous = [...criteria, spaces, accents, ...forms, lookup, ...required];
-const edges = '查询名和存储名两端忽略 U+2060。保留内部 U+2060 和原名，仅有这类空白时查不到。';
-const hyphen = '仅在比较宠物名时将不换行连字符 U+2011 与普通连字符等同，双向匹配，不删除连字符，不改存储原文。';
-const lines = ['新增宠物时，正常名字中间含 LF 换行应报 name.invalid，留在表单。',
-  '编辑宠物时，正常名字中间含 U+2028 行分隔符应报 name.invalid，留在表单。'];
 const keys = [1, 1, 1, 2, 3, 4, 4, 4, 2, 3, 3];
 
 // These are the reviewed trees, independent of local author and commit dates.
@@ -63,60 +59,9 @@ test('Petclinic: reuse local suggestions over three deliveries and retest a focu
   const from = process.env.SPECMILL_PETCLINIC_08;
   if (!from) throw new Error('Provide the inspected Spring Petclinic 0.8 checkout with six local deliveries.');
   await exercisePetclinic(page, { from, depth: 7, port: 43509, initialRevision: 1, audit, inspect: checkChange, useSuggestions: true },
-    async ({ repo, first, add, button, capture, deliver, follow, merge, run, verify }) => {
-      await page.getByLabel('需求标题').fill('核验已有宠物名查询与表单规则');
-      await button('创建需求').click();
-      await page.getByText('范围与限制', { exact: true }).click();
-      await page.getByLabel('范围与限制').fill('核验现有查找、新增和编辑行为。只核对本次指定的四个文件。');
-      await page.getByLabel('验收标准').fill(previous.join('\n'));
-      await run('确认需求，进入开发', 'confirm');
-      await button('核验已有功能').click();
-      for (const file of [main, tests, validator, mvc]) await add('核验文件', file);
-      await run('准备测试', 'baseline');
-      const baseline = (await verify(91)).rounds[0];
-      expect(baseline.target).toBe(first);
-      expect(baseline.evidence ?? []).toHaveLength(0);
-      await button('核对已有测试').click();
-      await expect(button('保存依据')).toBeDisabled();
-      await button('按编号填入 11 项').click();
-      const cases = baseline.tests[0].report!.cases!;
-      for (const [index, key] of keys.entries()) {
-        const prefix = 's00' + key + 'v1c' + (index + 1) + '_';
-        const found = cases.filter(c => c.status === 'passed' && c.name.startsWith(prefix));
-        expect(found).toHaveLength(1);
-        expect(found[0].suite).toMatch(index < 5 || index === 8 ? /OwnerTests$/ : /PetControllerTests$/);
-        await expect(page.getByLabel('标准 ' + (index + 1) + ' 的回归用例', { exact: true })).toHaveValue(String(cases.indexOf(found[0]) + 1));
-      }
-      await capture('1-pair');
-      const linked = await run('保存依据', 'linkEvidence');
-      expect(linked.rounds[0].evidence).toHaveLength(11);
-      await deliver(1, first, 0, 11, []);
+    async ({ repo, first, button, capture, compare, connect, deliver, follow, merge, run, verify }) => {
+      await connect(first, previous, keys, [1, 2, 3, 4, 5, 9], 91);
 
-      async function compare(id: number, target: string, retained: number, added: number, file: string) {
-        const before = git(repo, 'rev-parse', 'HEAD');
-        await button('用旧版验证').click();
-        await expect(page.getByRole('dialog')).toContainText(before.slice(0, 9));
-        const item = await run('确认运行旧版', 'compare');
-        const round = item.rounds.at(-1)!;
-        const attempt = round.comparisons!.at(-1)!;
-        expect(attempt).toMatchObject({ base: before, target, run: 1, otherFailures: 0 });
-        expect(attempt.cases.map(c => [c.criterion, c.status])).toEqual(
-          Array.from({ length: added }, (_, index) => [retained + index + 1, 'assertion']));
-        expect(attempt.decision).toBeUndefined();
-        expect(round.tests).toHaveLength(1);
-        expect(git(round.directory!, 'rev-parse', attempt.checkout! + '^')).toBe(before);
-        expect(git(round.directory!, 'diff', '--name-only', before, attempt.checkout!)).toBe(file);
-        expect(git(repo, 'status', '--porcelain')).toBe('');
-        await expect(page.getByRole('status').filter({ hasText: '旧版断言失败' })).toBeVisible({ timeout: 20000 });
-        await expect(button('本轮回归 ' + retained + '/' + retained)).toHaveAttribute('aria-expanded', 'false');
-        await capture(id + '-compare');
-        await page.setViewportSize({ width: 375, height: 812 });
-        await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
-        await capture(id + '-compare-mobile');
-        await page.setViewportSize({ width: 1440, height: 960 });
-        await page.reload();
-        await expect(button('发起并行评审')).toBeEnabled();
-      }
       const style = '不改原方法、导入和注释。用 Java 字符串里的反斜线 u 转义表示特殊字符。' +
         '仅用 Owner、Pet、new、setName、getName、addPet、getPet、assertEquals 和局部变量 owner、pet、other、blank。';
       await follow(2, '宠物名查询忽略两端的不可见连接符', '仅扩展 Owner 的共享空白判断。保留原有字符和 NFC 逻辑。', previous, [edges],
@@ -131,7 +76,7 @@ test('Petclinic: reuse local suggestions over three deliveries and retest a focu
           '测试 U+2060：存储名两端有时能用普通名字查到，查询两端有时能查到普通名字，原名未变，内部字符保留且不可省略，全空时查不到。' + style },
       ], [id2]);
       await verify(92);
-      await compare(2, next.target!, 11, 1, tests);
+      await compare(2, next.target!, 11, 1, [tests]);
       await deliver(2, next.target!, 11, 1, [main, tests]);
 
       const firstUpdate = [...previous, edges];
@@ -146,7 +91,7 @@ test('Petclinic: reuse local suggestions over three deliveries and retest a focu
           '一个宠物名字内部是 U+2011，另一个名字内部是普通短横线。用不同名字以免互相遮蔽。双向查到，不带短横线查不到，两个名字各自未改。' + style },
       ], [id3]);
       await verify(93);
-      await compare(3, matched.target!, 12, 1, tests);
+      await compare(3, matched.target!, 12, 1, [tests]);
       await deliver(3, matched.target!, 12, 1, [main, tests]);
 
       // Land CR/LF support first while the independent tests also cover the
@@ -183,7 +128,7 @@ test('Petclinic: reuse local suggestions over three deliveries and retest a focu
       await button('核对补测').click();
       const resolved = await run('确认补测已解决', 'resolveFailure');
       expect(resolved.rounds.at(-1)?.resolutions).toMatchObject([{ decision: 'retest', target: fixed.target }]);
-      await compare(4, fixed.target!, 13, 2, mvc);
+      await compare(4, fixed.target!, 13, 2, [mvc]);
       await deliver(4, fixed.target!, 13, 2, [validator, mvc]);
       expect(git(repo, 'rev-parse', 'HEAD~3')).toBe(first);
       expect(git(repo, 'diff', '--no-renames', '--name-only', first, 'HEAD').split('\n')).toEqual([main, validator, mvc, tests].sort());

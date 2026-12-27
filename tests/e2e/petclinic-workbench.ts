@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TicketView, Worker } from '../../src/shared/studio.js';
-import { clonePetclinic, git, pin, source, tests } from './petclinic-fixture.js';
+import { clonePetclinic, git, main, mvc, pin, source, tests, validator } from './petclinic-fixture.js';
 
 const format = '保留未涉及的每一行和已有注释。制表符缩进，空行无空格，方法之间及类结束前空一行。不增加注释、依赖或构建配置。';
 type Task = { worker: Worker; file: string; context: string[]; text: string };
 
 type Trial = {
-  from: string; depth: 2 | 5 | 7; port: number; initialRevision: 1 | 2; useSuggestions?: true;
+  from: string; depth: 2 | 5 | 7 | 10; port: number; initialRevision: 1 | 2; useSuggestions?: true;
   audit: (repo: string, first: string) => void;
   inspect: (dir: string, base: string, file: string, ids: string[]) => void;
 };
@@ -96,7 +96,7 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     return merged;
   };
   let firstTest = true;
-  const verify = async (passed: number, failed = 0) => {
+  const testRun = async () => {
     await expect(page.getByLabel('测试方式')).toHaveValue('maven');
     if (firstTest) {
       await expect(button('运行测试')).toBeDisabled();
@@ -107,6 +107,10 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     }
     const item = await run(firstTest ? '运行测试' : '信任并运行 mvn test', 'test');
     firstTest = false;
+    return item;
+  };
+  const verify = async (passed: number, failed = 0) => {
+    const item = await testRun();
     const round = item.rounds.at(-1)!;
     const result = round.tests.at(-1)!;
     if (!result.report) console.log(result.output.slice(-1200));
@@ -182,6 +186,61 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     await button('查看来源 S-00' + id).click();
     await expect(button('发起后续变更')).toBeVisible();
   };
+  async function connect(first: string, previous: string[], keys: number[], units: number[], passed: number) {
+    expect(keys).toHaveLength(previous.length);
+    await page.getByLabel('需求标题').fill('核验已有宠物名查询与表单规则');
+    await button('创建需求').click();
+    await page.getByText('范围与限制', { exact: true }).click();
+    await page.getByLabel('范围与限制').fill('核验现有查找、新增和编辑行为。只核对本次指定的四个文件。');
+    await page.getByLabel('验收标准').fill(previous.join('\n'));
+    await run('确认需求，进入开发', 'confirm');
+    await button('核验已有功能').click();
+    for (const file of [main, tests, validator, mvc]) await add('核验文件', file);
+    await run('准备测试', 'baseline');
+    const baseline = (await verify(passed)).rounds[0];
+    expect(baseline.target).toBe(first);
+    expect(baseline.evidence ?? []).toHaveLength(0);
+    await button('核对已有测试').click();
+    await expect(button('保存依据')).toBeDisabled();
+    await button('按编号填入 ' + previous.length + ' 项').click();
+    const cases = baseline.tests[0].report!.cases!;
+    for (const [index, key] of keys.entries()) {
+      const prefix = 's00' + key + 'v1c' + (index + 1) + '_';
+      const found = cases.filter(c => c.status === 'passed' && c.name.startsWith(prefix));
+      expect(found).toHaveLength(1);
+      expect(found[0].suite).toMatch(units.includes(index + 1) ? /OwnerTests$/ : /PetControllerTests$/);
+      await expect(page.getByLabel('标准 ' + (index + 1) + ' 的回归用例', { exact: true })).toHaveValue(String(cases.indexOf(found[0]) + 1));
+    }
+    await capture('1-pair');
+    const linked = await run('保存依据', 'linkEvidence');
+    expect(linked.rounds[0].evidence).toHaveLength(previous.length);
+    await deliver(1, first, 0, previous.length, []);
+  }
+  async function compare(id: number, target: string, retained: number, added: number, files: string[]) {
+    const before = git(repo, 'rev-parse', 'HEAD');
+    await button('用旧版验证').click();
+    await expect(page.getByRole('dialog')).toContainText(before.slice(0, 9));
+    const item = await run('确认运行旧版', 'compare');
+    const round = item.rounds.at(-1)!;
+    const attempt = round.comparisons!.at(-1)!;
+    expect(attempt).toMatchObject({ base: before, target, run: 1, otherFailures: 0 });
+    expect(attempt.cases.map(c => [c.criterion, c.status])).toEqual(
+      Array.from({ length: added }, (_, index) => [retained + index + 1, 'assertion']));
+    expect(attempt.decision).toBeUndefined();
+    expect(round.tests).toHaveLength(1);
+    expect(git(round.directory!, 'rev-parse', attempt.checkout! + '^')).toBe(before);
+    expect(git(round.directory!, 'diff', '--name-only', before, attempt.checkout!).split('\n')).toEqual([...files].sort());
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    await expect(page.getByRole('status').filter({ hasText: '旧版断言失败' })).toBeVisible({ timeout: 20000 });
+    await expect(button('本轮回归 ' + retained + '/' + retained)).toHaveAttribute('aria-expanded', 'false');
+    await capture(id + '-compare');
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);
+    await capture(id + '-compare-mobile');
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.reload();
+    await expect(button('发起并行评审')).toBeEnabled();
+  }
   const follow = async (id: number, title: string, scope: string, prior: string[], added: string[], brief?: string) => {
     if (trial.useSuggestions) {
       await button('返回需求看板').click();
@@ -215,9 +274,9 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     expect(item.rounds[0].review).toBeUndefined();
     expect(item.rounds[0].evidence).toBeUndefined();
     await page.reload();
-    await expect(page.getByLabel('执行者 1')).toBeEnabled();
+    await expect(page.getByLabel('执行者 1').or(button('按计划开始'))).toBeEnabled();
   };
-  return { add, button, capture, deliver, follow, merge, run, verify };
+  return { add, button, capture, compare, connect, deliver, follow, merge, run, testRun, verify };
 }
 
 export async function exercisePetclinic(page: Page, trial: Trial,
@@ -263,7 +322,7 @@ export async function exercisePetclinic(page: Page, trial: Trial,
     expect(git(upstream, 'rev-parse', 'HEAD')).toBe(first);
     expect(errors).toEqual([]);
     if (captures) {
-      const since = trial.depth === 2 ? 'since-061' : trial.depth === 5 ? 'since-070' : 'since-080';
+      const since = ({ 2: 'since-061', 5: 'since-070', 7: 'since-080', 10: 'since-090' } as const)[trial.depth];
       for (const [name, start] of [[since, first], ['complete', pin]]) await writeFile(join(captures, 'petclinic-' + name + '.patch'),
         git(repo, 'diff', '--no-ext-diff', '--full-index', start, 'HEAD') + '\n');
     }
@@ -274,7 +333,8 @@ export async function exercisePetclinic(page: Page, trial: Trial,
   } finally {
     await app?.close();
     agents.forEach((key, i) => { if (saved[i]) process.env[key] = saved[i]; else delete process.env[key]; });
-    if (saveUnder && complete) console.log('Saved Petclinic trial in ' + root);
+    if (saveUnder && (complete || process.env.SPECMILL_TRIAL_DIAGNOSTICS === '1'))
+      console.log((complete ? 'Saved Petclinic trial in ' : 'Incomplete trial for local diagnosis in ') + root);
     else if (dirname(root) === parent && root === await realpath(root) && root.startsWith(join(parent, 'specmill-iterations-')))
       await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
