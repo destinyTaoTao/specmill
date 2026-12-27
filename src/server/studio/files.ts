@@ -19,6 +19,21 @@ export function paths(items: unknown, min: number) {
     return path;
   });
 }
+// Only reorder the already filtered catalog. Never add a path from prose.
+export function planningFiles(paths: string[], request: string) {
+  if (paths.length <= 600) return paths;
+  const names = new Set(request.toLowerCase().match(/[\w$.-]+/g)?.map(w => w.replace(/\.$/, '')));
+  const stems = new Set(request.toLowerCase().match(/[\w$-]+/g));
+  const exact: string[] = [], related: string[] = [], rest: string[] = [];
+  for (const path of paths) {
+    const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+    const stem = name.replace(/\.[^.]+$/, '');
+    if (names.has(name)) exact.push(path);
+    else if (stems.has(stem) || stems.has(stem.replace(/^test_|_test$|[.-](?:test|spec)$|tests?$/g, ''))) related.push(path);
+    else rest.push(path);
+  }
+  return [...exact, ...related, ...rest].slice(0, 600);
+}
 export function plans(value: unknown, criteria?: number): TaskPlan[] {
   const tasks = list(value, '开发任务', 4, 1).map(item => {
     const data = object(item);

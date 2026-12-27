@@ -970,6 +970,41 @@ it('deduplicates an active generation and rejects stale writes across cancellati
   await call(path + '/notes', { message: '进展', expectedVersion: stopped.version - 1 }, 409, true);
 }, 20000);
 
+it('prioritizes requested paths in a bounded planning prompt and preserves the last usable plan', async () => {
+  const { act, run, repo } = await repoTicket();
+  await mkdir(join(repo, 'docs'));
+  for (let n = 0; n < 650; n += 50) {
+    await Promise.all(Array.from({ length: 50 }, (_, i) => writeFile(join(repo, 'docs', n + i + '.md'), 'internal-only')));
+  }
+  await writeFile(join(repo, '.env'), 'excluded');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'many unrelated paths');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  await act('revise', { reason: '明确范围' });
+  await act('confirm', { goal: '在 sum.cjs 中实现整数求和', scope: '只读 README.md', questions: [], criteria: ['求和正确'] });
+  const prompts: string[][] = [];
+  let context = ['README.md'];
+  ask = async ({ prompt }) => {
+    const data = JSON.parse(prompt.split('\nDATA\n').at(-1)!);
+    expect(prompt).not.toContain('internal-only');
+    prompts.push(data.files);
+    return JSON.stringify({ tasks: [{ ...plans[0], context }] });
+  };
+  const propose = () => run('plan', { worker: 'pi', base, includePaths: true }, true);
+  const first = await propose();
+  expect(first.error).toBeUndefined();
+  expect(prompts[0]).toHaveLength(600);
+  expect(prompts[0]).toEqual(expect.arrayContaining(['README.md', 'sum.cjs']));
+  expect(prompts[0]).not.toContain('.env');
+  for (context of [['ghost.cjs'], ['README.md', 'README.md'], ['sum.cjs']]) {
+    const failed = await propose();
+    expect(failed.errorCode).toBe(context[0] === 'ghost.cjs' ? 'MISSING_REFERENCE' : 'INVALID_DEPENDENCY');
+    expect(failed.suggestions).toEqual(first.suggestions);
+    expect(failed.rounds.at(-1)?.tasks).toEqual([]);
+    expect(failed.base).toBe('');
+  }
+  expect(prompts).toHaveLength(4);
+}, 30000);
+
 it('keeps planned criteria separate from evidence across planning, editing and execution', async () => {
   const { base, act, run, path } = await repoTicket();
   const tasks = [{ ...plans[0], checks: [1] }, { ...plans[1], inputs: ['sum.cjs'], checks: [1] }];

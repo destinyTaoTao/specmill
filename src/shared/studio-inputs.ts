@@ -24,7 +24,12 @@ export function inputProblem(tasks: TaskPlan[]) {
   for (const [index, inputs] of edges.entries()) {
     const task = tasks[index];
     if ((task.context?.length ?? 0) + inputs.length > 16) return '任务 ' + (index + 1) + ' 最多参考 16 个文件。';
-    const seen = new Set((task.context ?? []).map(path => path.normalize('NFC').toLowerCase()));
+    const seen = new Set(task.files.map(path => path.normalize('NFC').toLowerCase()));
+    for (const path of task.context ?? []) {
+      const key = path.normalize('NFC').toLowerCase();
+      if (seen.has(key)) return '任务 ' + (index + 1) + ' 重复选择了文件，请移除只读参考中的 ' + path + '。';
+      seen.add(key);
+    }
     for (const { path, from } of inputs) {
       if (from < 0) return '任务 ' + (index + 1) + ' 等待的文件已无人修改，请移除或重新选择 ' + path + '。';
       if (from === index) return '任务不能等待自己的修改，请移除 ' + path + '。';

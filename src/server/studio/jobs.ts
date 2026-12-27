@@ -7,7 +7,7 @@ import { checkTestSelection, javaMarkers, recordTest } from './evidence.js';
 import { finishComparison, startComparison } from './comparison.js';
 import { canVerifyExisting, findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
-import { applyEdits, paths, plans, readSources } from './files.js';
+import { applyEdits, paths, planningFiles, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
 import { beginDiscussion, openReview, opinion, resolveReview, vote } from './review.js';
 import { event, interrupt, StudioStore } from './store.js';
@@ -337,14 +337,21 @@ class Work {
   }
   private async plan(worker: Engine) {
     const round = this.initial.rounds.at(-1)!;
-    const { paths, base } = round.parent ? await this.repo.files(round.parent) : await catalog(this.source);
+    const { paths, base, limited } = round.parent ? await this.repo.files(round.parent) : await catalog(this.source);
     requireThat(this.input.base === undefined || this.input.base === base, 'BASE_MOVED',
       '开发起点已变化。未发送文件名，请刷新后重新拆分。');
+    const confirmed = spec(this.initial);
+    const files = planningFiles(paths, [confirmed.title, confirmed.brief, confirmed.goal, confirmed.scope,
+      ...confirmed.criteria, ...confirmed.questions.map(q => q.answer), round.reason].join('\n'));
     const data = await this.agents.run('plan', worker, this.db.root, planPrompt, {
-      spec: spec(this.initial), requiredFixes: round.reason, files: paths.slice(0, 600), available: this.agents.status(),
+      spec: confirmed, requiredFixes: round.reason, files, available: this.agents.status(),
       newCriteria: coverage(this.initial).filter(row => !row.regression).map(row => row.criterion),
     }, this.signal);
     const tasks = plans(data.tasks, this.initial.criteria.length);
+    if (!limited) for (const task of tasks) {
+      const missing = task.context?.find(path => !paths.includes(path));
+      requireThat(!missing, 'MISSING_REFERENCE', '计划中的只读文件不存在，请调整分工或重试。' + missing);
+    }
     this.save(issue => {
       issue.suggestions = tasks;
       issue.rounds.at(-1)!.planBase = base;
