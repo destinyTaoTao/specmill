@@ -663,6 +663,10 @@ test('an unavailable worker never redirects saved files to another provider', as
       await route.fulfill({ response, json: current });
     });
     await page.reload();
+    await expect(page.getByRole('region', { name: '执行计划' })).toContainText('Pi');
+    await expect(button('按计划开始')).toBeDisabled();
+    await expect(page.getByText(/任务 2 的 Pi 未配置/)).toBeVisible();
+    await button('调整分工').click();
     await expect(page.getByLabel('执行者 2')).toHaveValue('pi', { timeout: 2500 });
     await expect(button('开始并行开发')).toBeDisabled();
     await expect(page.getByText(/任务 2 的 Pi 未配置/)).toBeVisible();
@@ -707,6 +711,10 @@ test('selects a peer file, prevents cycles and pauses for owner confirmation aft
     await button('保存分工').click();
     await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
     await page.reload();
+    const savedPlan = page.getByRole('region', { name: '执行计划' });
+    await expect(savedPlan).toContainText('等任务 1 完成，需再次确认');
+    await expect(savedPlan).toContainText('仅创建手动目录');
+    await button('调整分工').click();
     await expect(button('取消参考 sum.cjs')).toBeVisible();
     await page.setViewportSize({ width: 375, height: 812 });
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375);

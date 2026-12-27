@@ -165,6 +165,7 @@ function Plan() {
   };
   const plannerSelect = <WorkerSelect name="负责分工的 Agent" manual={false} value={planner} set={agent}/>;
   const sharing = '调用一次 Agent，发送需求、返修意见和最多 600 个文件名，不读取文件内容。';
+  if (!catalog && !files.error) return <p role="status">正在核对项目文件…</p>;
   if (canVerify && baseline && catalog) return <div className="vertical plan">
     <div className="row spread"><h2>核验已有功能</h2>
       <Btn kind="link" small disabled={locked} onClick={() => select(undefined)}>返回开发分工</Btn></div>
