@@ -1,6 +1,22 @@
 import type { Evidence, FailureResolution, Round, TestCase, TestReport, TestResult, Ticket } from './studio.js';
 
 export const decisions = { retest: '补测已解决', irrelevant: '不适用', risk: '接受风险' } as const;
+export const testCommands = { node: 'node --test', npm: 'npm test', maven: 'mvn test', python: 'python -B -m unittest discover' } as const;
+export type TestRunner = keyof typeof testCommands;
+
+// Only recommend built-in runners. A manual record can have an identical title.
+export function recommendedTest(ticket: Ticket) {
+  const runnerFor = (command?: string) => (Object.keys(testCommands) as TestRunner[]).find(key => testCommands[key] === command);
+  const failure = pendingFailures(ticket).find(f => !f.retest && f.test.source === 'runner');
+  const rerun = runnerFor(failure?.test.command);
+  if (rerun) return { runner: rerun, reason: '复测上次失败的命令' };
+  const gaps = regressionGaps(ticket);
+  const regression = runnerFor((gaps.find(gap => !gap.run) ?? gaps[0])?.command);
+  if (regression) return { runner: regression, reason: '沿用标准需要重跑原用例' };
+  const runner = ticket.rounds.at(-1)?.suggestedRunner;
+  const source = { maven: '根目录 pom.xml', npm: 'package.json 的 test 脚本', node: 'Node.js 测试文件', python: 'unittest 测试文件' };
+  if (runner) return { runner, reason: '已识别' + source[runner] };
+}
 
 export function outcome(test: TestResult) {
   return test.passed ? '通过' : test.unverified ? '待核实' : '失败';

@@ -100,6 +100,9 @@ test('can verify existing code after assisted planning without losing a draft wh
     await field.fill('sum.cjs'); await field.press('Enter');
     await button('准备测试').click();
     await expect(button('运行测试')).toBeDisabled({ timeout: 17000 });
+    await expect(page.getByLabel('测试方式')).toHaveValue('');
+    await expect(page.getByLabel(/我信任/)).toHaveCount(0);
+    await expect(button('复制测试任务')).toBeDisabled();
     const item: TicketView = await (await page.request.get(origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2])).json();
     expect(item.suggestions).toBeUndefined();
     expect(item.rounds[0]).toMatchObject({ tasks: [], files: ['sum.cjs'], baseline: true, tests: [] });
@@ -252,6 +255,28 @@ test('reuses a delivered requirement from the board and blocks a green run that 
   } finally { await finish(); }
 });
 
+test('recognizes the committed npm entry and waits for explicit trust before running it', async ({ page }) => {
+  const { repo, git, origin, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await writeFile(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'node --test --test-reporter=tap' } }));
+    git('add', 'package.json'); git('commit', '-qm', 'use npm');
+    await openPlan(page, origin, repo);
+    await button('开始并行开发').click();
+    await button('合并改动').click({ timeout: 25000 });
+    await expect(page.getByLabel('测试方式')).toHaveValue('npm', { timeout: 18000 });
+    await expect(page.getByText(/已识别.*package.json/)).toBeVisible();
+    await expect(button('运行测试')).toBeDisabled();
+    await page.getByLabel(/我信任/).check();
+    await button('运行测试').click();
+    await expect(page.getByText('1 通过').first()).toBeVisible({ timeout: 20000 });
+    const id = new URL(page.url()).hash.split('/')[2];
+    const item: TicketView = await (await page.request.get(origin + 'api/v1/studio/issues/' + id)).json();
+    expect(item.rounds[0].tests).toMatchObject([{ source: 'runner', passed: true, command: 'npm test', report: { passed: 1 } }]);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('a committed root POM suggests Maven without authorizing a run or resetting a manual selection', async ({ page }) => {
   test.setTimeout(55000);
   const { repo, git, origin, screenshot, finish } = await start(page);
@@ -265,6 +290,7 @@ test('a committed root POM suggests Maven without authorizing a run or resetting
     const selection = page.getByLabel('测试方式');
     const trust = page.getByLabel(/我信任/);
     await expect(selection).toHaveValue('maven', { timeout: 18000 });
+    await expect(page.getByText(/已识别.*pom.xml/)).toBeVisible();
     await expect(button('运行测试')).toBeDisabled();
     await expect(page.getByText(/10 分钟/)).toBeVisible();
     await trust.check();

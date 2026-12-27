@@ -8,6 +8,7 @@ import { taskInputs } from '../../shared/studio-inputs.js';
 import { currentSpecs, deliveryFiles, type ProjectComparison, type SpecBook } from '../../shared/studio-specs.js';
 import { pathKey } from '../workspace/git.js';
 import { checkedPath, safePath } from './files.js';
+import { detectRunner } from './test-detection.js';
 import { directory, existingDirectory, inside, regular } from './paths.js';
 import { requireThat, StudioError } from './validation.js';
 
@@ -71,11 +72,13 @@ async function tree(cwd: string, commit: string) {
 }
 // One tree read per commit, including tree IDs for file-to-folder changes.
 // A deletion is only equivalent when no file obstructs its parent path.
-async function fileState(repo: string, target: string) {
+async function fileState(repo: string, target: string, regularFiles?: Set<string>) {
   const entries = new Map<string, string>();
   for (const line of split(await git(repo, ['ls-tree', '-r', '-t', '-z', oid(target)]))) {
     const tab = line.indexOf('\t');
-    entries.set(line.slice(tab + 1), line.slice(0, tab));
+    const path = line.slice(tab + 1);
+    entries.set(path, line.slice(0, tab));
+    if (regularFiles && line.startsWith('100') && safePath(path)) regularFiles.add(path);
   }
   return (path: string) => {
     const entry = entries.get(path);
@@ -369,9 +372,13 @@ export class Repository {
     return this.snapshot(dir, target, files, inheritedFiles);
   }
   private async snapshot(dir: string, target: string, files: string[], inheritedFiles?: string[]) {
-    const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target));
-    const pom = await git(this.repo, ['ls-tree', '-z', target, '--', 'pom.xml']);
-    const suggestedRunner = pom.startsWith('100') ? 'maven' as const : undefined;
+    const tracked = new Set<string>();
+    const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target, tracked));
+    const suggestedRunner = await detectRunner(tracked, files, async path => {
+      const object = oid(target) + ':' + path;
+      if (Number(await git(this.repo, ['cat-file', '-s', object])) > 128 * 1024) return '';
+      return git(this.repo, ['cat-file', 'blob', object]);
+    });
     return { target, directory: dir, files, inheritedFiles, fileStates, suggestedRunner };
   }
   async diff(issue: Ticket, target: string) {

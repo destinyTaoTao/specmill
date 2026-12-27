@@ -1,4 +1,4 @@
-import { coverage, nextTestAction } from './studio-checks.js';
+import { coverage, nextTestAction, type TestRunner } from './studio-checks.js';
 import { comparisonState, type MavenComparison } from './studio-comparison.js';
 import { developmentBatch } from './studio-inputs.js';
 import type { ImpactRef, Publication, RuleImpact } from './studio-specs.js';
@@ -60,7 +60,7 @@ export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
   /** Verify existing files at the project's pinned commit without a patch. */
   baseline?: true;
-  suggestedRunner?: 'maven';
+  suggestedRunner?: TestRunner;
   revision?: number; deliveredAt?: string; appliedAt?: string;
   target?: string; directory?: string; files?: string[]; tests: TestResult[]; resolutions?: FailureResolution[]; review?: Review;
   evidence?: Evidence[];

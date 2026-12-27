@@ -2,15 +2,16 @@ import { execFile, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { testReport } from './test-reports.js';
 import { type TestResult } from '../../shared/studio.js';
+import { testCommands } from '../../shared/studio-checks.js';
 import { installedNpm } from '../../shared/npm.js';
 import { minimalEnvironment } from './git.js';
 import { mavenLaunch, readSurefire } from './maven.js';
 import { field, requireThat, StudioError, type Input } from './validation.js';
 
 const commands = {
-  node: { command: 'node --test', file: process.execPath, args: ['--test', '--test-reporter=tap'] },
-  python: { command: 'python -B -m unittest discover', file: process.platform === 'win32' ? 'python' : 'python3', args: ['-B', '-m', 'unittest', 'discover', '-v'] },
-  npm: { command: 'npm test', file: process.platform === 'win32' ? process.execPath : 'npm', args: ['--silent', 'test'] },
+  node: { command: testCommands.node, file: process.execPath, args: ['--test', '--test-reporter=tap'] },
+  python: { command: testCommands.python, file: process.platform === 'win32' ? 'python' : 'python3', args: ['-B', '-m', 'unittest', 'discover', '-v'] },
+  npm: { command: testCommands.npm, file: process.platform === 'win32' ? process.execPath : 'npm', args: ['--silent', 'test'] },
 };
 function npmEntry() {
   const entry = installedNpm();
@@ -26,7 +27,7 @@ export function testConfig(data: Input) {
   }
   requireThat((runner === 'maven' || Object.hasOwn(commands, runner)) && data.trusted === true, 'NEED_TRUST',
     '测试会在本机执行项目代码。请选择测试方式并确认信任当前改动。', 400);
-  if (runner === 'maven') return { manual: false, command: 'mvn test', runner } as const;
+  if (runner === 'maven') return { manual: false, command: testCommands.maven, runner } as const;
   const key = runner as keyof typeof commands;
   return { manual: false, ...commands[key], runner: key } as const;
 }

@@ -1,6 +1,6 @@
 import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticketKey, workerNames,
   type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
-import { caseLabel, countLabel, coverage, decisions, outcome, pendingFailures, proofLabels } from '../../shared/studio-checks.js';
+import { caseLabel, countLabel, coverage, decisions, outcome, pendingFailures, proofLabels, recommendedTest, testCommands } from '../../shared/studio-checks.js';
 import { referenceNotes } from '../../shared/studio-handoff.js';
 import { comparisonLabels, comparisonComplete } from '../../shared/studio-comparison.js';
 import { developmentBatch, inputsReady } from '../../shared/studio-inputs.js';
@@ -142,7 +142,9 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     (event.detail ? '\n\n' + event.detail : ''));
   const active = !ticket.archived && ticket.stage !== 'clarify' && current?.revision === ticket.revision ? current : undefined;
   const unresolved = active ? pendingFailures(ticket) : [];
+  const suggestion = active && ticket.stage === 'test' && !ticket.job && recommendedTest(ticket);
   const tip = join('## 下一步 · ' + nextStep(ticket), !ticket.archived && ticket.error,
+    suggestion && '建议测试 ' + testCommands[suggestion.runner] + '（' + suggestion.reason + '）。请先由负责人确认执行。',
     ticket.archived && '需求已归档，仅供查阅。请勿修改代码或写入进展。',
     !ticket.archived && ticket.stage === 'clarify' && '需求尚未确认。请先完成澄清，不要在旧目录中开发。',
     ticket.job && '已有任务执行中。等待它结束后重新读取此文档，避免重复写入。',

@@ -123,6 +123,36 @@ async function practice() {
   return { ...ops, directory: directory!, target: target! };
 }
 
+describe('test recommendations', () => {
+  it.each([
+    ['npm', { 'package.json': JSON.stringify({ scripts: { test: 'node --test --test-name-pattern=private-value' } }) }, 'sum.cjs'],
+    ['node', { 'package.json': '{"scripts":{"test":"echo \\"Error: no test specified\\" && exit 1"}}', 'sum.test.cjs': testCode }, 'sum.cjs'],
+    ['python', { 'test_sum.py': 'import unittest\n', 'pyproject.toml': '' }, 'test_sum.py'],
+    ['python', { 'tests/__init__.py': '', 'tests/test_sum.py': 'from unittest import TestCase' }, 'tests/test_sum.py'],
+    ['maven', { 'pom.xml': '<project/>', 'package.json': '{"scripts":{"test":"vitest run"}}', 'App.java': '' }, 'App.java'],
+    ['npm', { 'pom.xml': '<project/>', 'package.json': '{"scripts":{"test":"vitest run"}}' }, 'sum.cjs'],
+    [undefined, { 'pom.xml': '<project/>', 'package.json': '{"scripts":{"test":"vitest run"}}' }, 'README.md'],
+    [undefined, { 'package.json': '{', 'sub/pom.xml': '', 'test_sum.py': 'import pytest\n' }, 'sum.cjs'],
+    [undefined, { 'package.json': JSON.stringify({ scripts: { test: 'npm run private-value' }, pad: 'x'.repeat(140000) }) }, 'sum.cjs'],
+  ] as const)('uses the frozen tree for %s (#%#) and never infers permission', async (expected, extra, focus) => {
+    const { repo, run, act } = await repoTicket();
+    for (const [file, text] of Object.entries(extra)) {
+      if (file.includes('/')) await mkdir(join(repo, file.split('/')[0]), { recursive: true });
+      await writeFile(join(repo, file), text);
+    }
+    git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'test configuration');
+    const base = git(repo, 'rev-parse', 'HEAD');
+    await writeFile(join(repo, 'package.json'), '{}');
+    await writeFile(join(repo, 'pom.xml'), 'local only');
+    const state = await run('baseline', { base, files: [focus] });
+    expect(state.rounds[0].suggestedRunner).toBe(expected);
+    expect(state.rounds[0].tests).toEqual([]);
+    expect(JSON.stringify(state)).not.toContain('private-value');
+    if (expected === 'npm') expect(state.documents['NEXT.md']).toContain('npm test');
+    if (expected) expect(await act('test', { runner: expected }, 400)).toMatchObject({ code: 'NEED_TRUST' });
+  });
+});
+
 it('verifies an existing feature on the selected commit without manufacturing a patch or sending unrelated files', async () => {
   const { repo, path, project, act, run } = await repoTicket();
   await writeFile(join(repo, 'sum.cjs'), 'module.exports = (x,y) => x+y;\n');

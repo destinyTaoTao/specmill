@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, nextTestAction, regressionGaps } from '../../shared/studio-checks';
+import { coverage, nextTestAction, recommendedTest, regressionGaps } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
@@ -120,8 +120,9 @@ function TestStep({ back }: {back: () => void}) {
     // The baseline job can fail after the POST succeeds. Keep the plan until the copy is ready.
     if (round.baseline) clearDraft(ticket.id + ':plan:' + round.number);
   }, [ticket.id, round.number, round.baseline]);
+  const suggestion = recommendedTest(ticket);
   const draft = useDraft(ticket.id + ':test:' + round.target + ':' + round.tests.length,
-    { runner: round.suggestedRunner ?? 'node', command: '', output: '', passed: '', checks: [] as number[] });
+    { runner: suggestion?.runner ?? '', command: '', output: '', passed: '', checks: [] as number[] });
   const { runner, command, output, passed, checks } = draft.value;
   const [trusted, trust] = useState(false);
   const [more, showMore] = useState(false);
@@ -164,7 +165,7 @@ function TestStep({ back }: {back: () => void}) {
   return <div className="vertical">
     <div>
       <div className="row spread"><h2>{round.baseline ? '验证已有功能' : '验证合并后的代码'}</h2>
-        <Btn small kind="link" icon="copy" disabled={disabled} onClick={() => copy(testHandoff(ticket, runner))}>复制测试任务</Btn></div>
+        <Btn small kind="link" icon="copy" disabled={disabled || !runner} onClick={() => copy(testHandoff(ticket, runner))}>复制测试任务</Btn></div>
       <p>{round.baseline ? <>在独立副本测试提交 <code>{round.target!.slice(0, 9)}</code>。</> :
         <>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。</>}
         <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>{round.baseline ? '查看核验文件' : '查看差异'}</Btn></p>
@@ -176,11 +177,13 @@ function TestStep({ back }: {back: () => void}) {
       <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>}
     <label className="field">测试方式
       <select value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(false); }}>
+        {!suggestion && <option value="" disabled>未识别出唯一方式，请选择</option>}
         <option value="node">Node.js · node --test</option><option value="npm">项目脚本 · npm test</option>
         <option value="maven">Java · Maven（mvn test）</option>
         <option value="python">Python · unittest discover</option><option value="manual">手动测试或使用其他命令</option>
       </select>
     </label>
+    {suggestion && suggestion.runner === runner && <span className="hint">{suggestion.reason}</span>}
     {manual ? <>
       <p>在上面的目录实际测试后填写。记录中会注明由你手动验证。</p>
       <label className="field">测试步骤或命令<input disabled={disabled} value={command} onChange={e => draft.edit({ command: e.target.value })}/></label>
@@ -191,12 +194,12 @@ function TestStep({ back }: {back: () => void}) {
       {manualRows.length < ticket.criteria.length && <p className="hint">沿用的回归用例需要自动重跑，不能用手动记录替代。</p>}
       {passed === 'pass' && !!manualRows.length && <CheckPicker rows={manualRows} selected={checks} disabled={disabled}
         set={checks => draft.edit({ checks })}/>}
-    </> : <>
+    </> : runner ? <>
       <p className="hint">{runner === 'maven' ?
         '使用本机 Maven 和 JDK 11 以上版本。会执行项目代码和插件，可能下载依赖，最长 10 分钟。有旧构建产物时会从同一提交新建测试目录。' :
         '请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。'}</p>
       <label className="check trust"><input type="checkbox" checked={trusted} onChange={e => trust(e.target.checked)}/>我信任这份代码，允许在本机执行测试</label>
-    </>}
+    </> : null}
     <div className="action-end">
       <Btn disabled={disabled} kind={preferRepair ? 'primary' : 'quiet'} icon="back" onClick={back}>{repair ? '返修失败用例' : '退回开发'}</Btn>
       <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !trusted)} kind={preferRepair ? 'plain' : 'primary'} icon={manual ? 'check' : 'play'}
