@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { DevelopmentTask, Worker } from '../../src/shared/studio.js';
 import { developmentBatch, inputProblem, previewPlan } from '../../src/shared/studio-inputs.js';
-import { suggestPair, pairTasks, focusedRepair } from '../../src/shared/studio-assignment.js';
+import { suggestPair, suggestSplit, pairTasks, focusedRepair } from '../../src/shared/studio-assignment.js';
 
 it('proposes one current implementation and test without sending files or carrying old instructions', () => {
   const owner = 'src/main/java/a/Owner.java', tests = 'src/test/java/a/OwnerTests.java';
@@ -34,6 +34,44 @@ it('proposes one current implementation and test without sending files or carryi
   expect(focusedRepair(tasks, paths, 'test')).toMatchObject({ worker: 'pi', files: [tests], context: [owner] });
   expect(focusedRepair(tasks, [owner], 'test')).toBeUndefined();
   expect(focusedRepair([{ ...tasks[0], files: [owner, 'other.java'] }, tasks[1]], paths, 'test')).toBeUndefined();
+});
+
+it('splits explicit files by new checks and only passes the implementation results needed by each test', () => {
+  const owner = 'src/main/java/a/Owner.java', unit = 'src/test/java/a/OwnerTests.java';
+  const mvc = 'src/test/java/a/PetControllerTests.java', validator = 'src/main/java/a/PetValidator.java';
+  const paths = [unit, mvc, owner, validator, 'README.md'];
+  const scope = '只改 Owner.java、OwnerTests.java 和 PetControllerTests.java。';
+  const checks = [{ criterion: 16, text: 'Owner.getPet 按规范化名字查找。' }, { criterion: 17, text: 'PetController 新增拒绝重名。' }];
+  const split = (files = paths, request = scope, assigned = checks) => suggestSplit(files, request, assigned, 'codex', 'pi');
+  const tasks = split()!;
+  expect(tasks).toMatchObject([
+    { worker: 'codex', files: [owner], checks: [16, 17] },
+    { worker: 'pi', files: [unit], checks: [16], inputs: [owner] },
+    { worker: 'pi', files: [mvc], checks: [17], inputs: [owner] },
+  ]);
+  expect(tasks.every(t => t.title && t.instructions && !t.context?.length)).toBe(true);
+  expect(inputProblem(tasks)).toBeUndefined();
+  const four = split(paths, scope + '还有 PetValidator.java', [checks[0], { criterion: 17, text: 'PetController 验证 PetValidator 的错误码' }]);
+  expect(four).toMatchObject([
+    { files: [owner], checks: [16] }, { files: [validator], checks: [17] },
+    { files: [unit], inputs: [owner] }, { files: [mvc], inputs: [validator] },
+  ]);
+  expect(suggestSplit(['src/order.ts', 'src/price.ts', 'tests/order.spec.ts'], 'order.ts price.ts order.spec.ts',
+    [{ criterion: 2, text: 'order 调用 price' }], 'pi', 'pi')).toMatchObject([
+    { files: ['src/order.ts'] }, { files: ['src/price.ts'] }, { inputs: ['src/order.ts', 'src/price.ts'] },
+  ]);
+  expect(split([...paths, 'other/Owner.java'])).toBeUndefined();
+  expect(split([...paths, 'other/Owner.java'], owner + ' 和 other/Owner.java 和 OwnerTests.java', [checks[0]])).toBeUndefined();
+  expect(split(paths, scope + ' 保持 Owner.java 不变')).toBeUndefined();
+  expect(split(paths, scope + ' 不改变 Owner.java')).toBeUndefined();
+  expect(split(paths, scope + ' 还需更新 README.md')).toBeUndefined();
+  expect(split(paths, scope + ' 不改变原始名称。')).toEqual(tasks);
+  expect(split(paths, scope + ' Ghost.java')).toBeUndefined();
+  expect(split(paths, scope + ' 只读参考 Owner.java')).toBeUndefined();
+  expect(split(paths, scope, [checks[1]])).toBeUndefined();
+  expect(split(paths, scope, [...checks, { criterion: 18, text: '有两个可能的用例' }])).toBeUndefined();
+  expect(split(paths, 'Owner.java OwnerTests.java')).toBeUndefined();
+  expect(split(paths, 'Owner.java,OwnerTests.java,PetControllerTests.java', [])).toBeUndefined();
 });
 
 it('previews immediate work, exact prerequisites and the manual stop without inventing a global barrier', () => {

@@ -153,6 +153,51 @@ test('previews a proposed plan, checks dependencies and starts exactly the edite
   } finally { await finish(); }
 });
 
+test('opens a local split without a planning call and keeps manual and baseline alternatives', async ({ page }) => {
+  const { repo, git, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const submitted: string[] = [];
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().includes('/issues/')) submitted.push(r.postDataJSON().kind);
+  });
+  try {
+    for (const path of ['tax.cjs', 'tax.test.cjs', 'sum.test.cjs']) await writeFile(join(repo, path), '// original\n');
+    git('add', '.'); git('commit', '-qm', 'tax module');
+    await page.goto(origin + '#start=temporary-login');
+    await page.getByLabel('项目名称').fill('订单');
+    await page.getByLabel('项目目录').fill(repo);
+    await button('创建项目').click();
+    await page.getByLabel('需求标题').fill('计算总价和税费');
+    await page.getByLabel('需求描述').fill('涉及 sum.cjs、tax.cjs、sum.test.cjs、tax.test.cjs');
+    await button('创建需求').click();
+    await page.getByLabel('验收标准').fill('sum 支持空订单\ntax 使用整数');
+    await button('确认需求，进入开发').click();
+    const preview = page.getByRole('region', { name: '执行计划' });
+    await expect(preview).toContainText('本机拆分');
+    await expect(preview).toContainText('4 项任务 · 2 项可同时开始 · 最多调用 Agent 4 次');
+    await expect(preview.getByRole('listitem').last()).toContainText('等任务 2 完成 · 标准 2');
+    await expect(preview).not.toContainText('尚未分配');
+    await screenshot('plan-local');
+    expect(submitted).toEqual(['confirm']);
+    await button('核验已有功能').click();
+    await button('返回开发分工').click();
+    await button('调整分工').click();
+    await expect(page.getByLabel('任务名称 2')).toHaveValue(/tax.cjs/);
+    await page.getByLabel('任务名称 2').fill('处理税额取整');
+    await page.reload();
+    await expect(page.getByLabel('任务名称 2')).toHaveValue('处理税额取整');
+    await button('预览计划').click();
+    await expect(preview).toContainText('处理税额取整');
+    await button('保存分工').click();
+    await expect(page.getByText('分工已保存到开发文档')).toBeVisible();
+    await page.reload();
+    await expect(preview).toContainText('处理税额取整');
+    await expect(preview).not.toContainText('本机拆分');
+    expect(submitted).toEqual(['confirm', 'savePlan']);
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { await finish(); }
+});
+
 test('can verify existing code after assisted planning without losing a draft when switching back', async ({ page }) => {
   const { repo, git, origin, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

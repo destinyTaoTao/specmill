@@ -19,15 +19,15 @@ export function CheckChoices({ task, index, criteria, set }: {
   </details>;
 }
 
-export function PlanPreview({ tasks, plan, criteria, retained, catalog, edit, disabled }: {
+export function PlanPreview({ tasks, plan, criteria, retained, catalog, edit, disabled, local, baseline }: {
   tasks: TaskPlan[]; plan: ReturnType<typeof previewPlan>; criteria: string[]; retained: number;
-  catalog: Catalog; edit: () => void; disabled: boolean;
+  catalog: Catalog; edit: () => void; disabled: boolean; local: boolean; baseline?: () => void;
 }) {
   const first = plan.steps.filter(s => !s.after.length).length;
   const calls = plan.batch.filter(i => tasks[i].worker !== 'manual').length;
   return <section className="plan-preview" aria-label="执行计划">
     <div className="row spread">
-      <h2>执行计划</h2>
+      <h2>执行计划{local && <span className="hint"> · 本机拆分</span>}</h2>
       <Btn small disabled={disabled} onClick={edit}>调整分工</Btn>
     </div>
     <p>{tasks.length} 项任务{first > 1 && ' · ' + first + ' 项可同时开始'} · {calls ? '最多调用 Agent ' + calls + ' 次' : '仅创建手动目录'}</p>
@@ -63,5 +63,6 @@ export function PlanPreview({ tasks, plan, criteria, retained, catalog, edit, di
         </li>;
       })}
     </ol>
+    {baseline && <Btn small kind="link" disabled={disabled} onClick={baseline}>核验已有功能</Btn>}
   </section>;
 }

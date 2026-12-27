@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { filename, focusedRepair, pairTasks, suggestPair } from '../../shared/studio-assignment';
+import { filename, focusedRepair, pairTasks, suggestPair, suggestSplit } from '../../shared/studio-assignment';
 import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputsReady, previewPlan, taskInputs } from '../../shared/studio-inputs';
@@ -98,7 +98,14 @@ function Plan() {
   const draft = useDraft(ticket.id + ':plan:' + round.number, {
     tasks: ticket.suggestions?.length ? ticket.suggestions : [blank(0)],
   });
-  const items = draft.value.tasks;
+  const catalog = files.value;
+  const changes = useMemo(() => coverage(ticket).filter(row => !row.regression), [ticket]);
+  const local = useMemo(() => {
+    if (!catalog || catalog.limited || draft.dirty || round.reason || ticket.suggestions?.length) return;
+    const request = [ticket.title, ticket.brief, ticket.goal, ticket.scope].join('\n');
+    return suggestSplit(catalog.paths, request, changes, available(0), available(1));
+  }, [catalog, draft.dirty, round.reason, ticket, changes, agents.codex, agents.pi]);
+  const items = local ?? draft.value.tasks;
   const set = (tasks: TaskPlan[]) => draft.edit({ tasks });
   const previous = ticket.rounds.at(-2);
   const repair = previous?.target && previous.target === round.parent && previous.revision === round.revision;
@@ -118,20 +125,18 @@ function Plan() {
   const [planner, agent] = useState<Worker>(available(0));
   const locked = !!ticket.job || busy || draft.conflict;
   const edit = (index: number, change: Partial<TaskPlan>) => set(items.map((item, n) => n === index ? { ...item, ...change } : item));
-  const newCriteria = coverage(ticket).filter(row => !row.regression).map(row => row.criterion);
-  const plan = previewPlan(items, newCriteria);
+  const plan = previewPlan(items, changes.map(row => row.criterion));
   const { batch, problem } = plan;
   const ok = !problem && items.every(t => t.files.length && t.title.trim());
   const [view, changeView] = useState<'edit' | 'preview'>();
   const showPlan = ok && !draft.conflict && !!files.value &&
-    (view ? view === 'preview' : !!round.planBase && items.length > 1 && !draft.dirty);
+    (view ? view === 'preview' : !!local || (!!round.planBase && items.length > 1 && !draft.dirty));
   const moved = !!round.planBase && !!files.value && files.value.base !== round.planBase;
   const unavailable = missingAgent(items, batch, agents);
   const manual = batch.length > 0 && batch.every(i => items[i].worker === 'manual');
   const label = manual ? '创建工作目录' : items.some(t => t.inputs?.length) ? '按分工开发' :
     items.length === 1 ? '开始开发' : '开始并行开发';
   const paths = files.value?.paths ?? [];
-  const catalog = files.value;
   const specs = useSpecs(true);
   const prior = specs.value && precedingSpec(specs.value, ticket);
   const first = items[0];
@@ -150,7 +155,7 @@ function Plan() {
     set(tasks);
   };
   const canVerify = canVerifyExisting(ticket);
-  const direct = !round.reason && !pair && !fix && !ticket.suggestions?.length && !draft.dirty && (agents.codex || agents.pi);
+  const direct = !round.reason && !local && !pair && !fix && !ticket.suggestions?.length && !draft.dirty && (agents.codex || agents.pi);
   const propose = async () => {
     if (await act('plan', { worker: planner, includePaths: true, base: files.value?.base })) ask(false);
   };
@@ -235,7 +240,8 @@ function Plan() {
     {files.value?.dirty && !ticket.base && <Callout tone="warn">项目有未提交的改动。本次只使用最近一次提交，未提交的内容会留在原处。</Callout>}
     {files.value?.limited && <Callout>只列出前 10,000 个文件。也可以输入完整的仓库相对路径。</Callout>}
     {showPlan ? <PlanPreview tasks={items} criteria={ticket.criteria} plan={plan} catalog={files.value!}
-      disabled={locked} retained={ticket.criteria.length - newCriteria.length} edit={() => changeView('edit')}/> :
+      disabled={locked} local={!!local} retained={ticket.criteria.length - changes.length}
+      baseline={canVerify ? () => select([]) : undefined} edit={() => changeView('edit')}/> :
     <fieldset className="vertical" disabled={locked || !files.value}>
     {items.map((task, i) => <section className="task-editor" key={i}>
       <div className="row spread">
@@ -282,7 +288,7 @@ function Plan() {
       </p>}
       <div className="buttons">
       {!showPlan && ok && <Btn disabled={locked || !files.value} onClick={() => changeView('preview')}>预览计划</Btn>}
-      {(!showPlan || draft.dirty || moved) && <Btn kind={moved ? 'soft' : 'quiet'} disabled={locked || !ok || !files.value}
+      {(!showPlan || local || draft.dirty || moved) && <Btn kind={moved ? 'soft' : 'quiet'} disabled={locked || !ok || !files.value}
         onClick={() => submit('savePlan')}>{moved ? '确认新起点' : '保存分工'}</Btn>}
       <Btn kind="primary" icon="play" disabled={locked || !ok || moved || !!unavailable || !files.value}
         onClick={() => submit('develop')}>{showPlan ? '按计划开始' : label}</Btn>

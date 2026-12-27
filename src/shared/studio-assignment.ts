@@ -4,6 +4,7 @@ export const filename = (path: string) => path.split('/').at(-1)!;
 const extension = (path: string) => path.match(/\.(java|py|[cm]?[jt]sx?)$/)?.[1];
 const stem = (path: string) => filename(path).replace(/\.[^.]+$/, '');
 const isTest = (path: string) => /(?:^test_|_test$|[.-](?:test|spec)$|Tests?$)/.test(stem(path));
+const editable = (path: string) => extension(path) && !/(?:^|\/)(?:node_modules|dist|target|build)\//.test(path);
 type Pair = { code: string; test: string; source: 'delivery' | 'name' | 'request' };
 
 function companion(code: string, test: string) {
@@ -22,7 +23,7 @@ function companion(code: string, test: string) {
 // Only use paths still selectable at the chosen starting commit. Never invent
 // a new path or let a partial catalog resolve an ambiguous filename.
 export function suggestPair(paths: string[], prior: string[], request: string, selected?: string): Pair | undefined {
-  const usable = paths.filter(path => extension(path) && !/(?:^|\/)(?:node_modules|dist|target|build)\//.test(path));
+  const usable = paths.filter(editable);
   const names = new Set(request.match(/[\w$-]+(?:\.(?:test|spec))?/g));
   const named = selected ? [selected] : usable.filter(path => names.has(stem(path)));
   const mentioned = named.filter(path => !isTest(path));
@@ -53,6 +54,50 @@ export function pairTasks(pair: Pair, first: TaskPlan, worker: Worker): TaskPlan
     { ...first, files: [pair.code], context: [pair.test] },
     { title: '补充回归测试', worker, files: [pair.test], context: [pair.code], instructions: '' },
   ];
+}
+
+// Only split small, explicitly named sets. A test can refer to its subject
+// (OwnerTests -> Owner). Multiple suites must have unambiguous ownership.
+export function suggestSplit(paths: string[], request: string, changes: { criterion: number; text: string }[],
+  implement: Worker, verify: Worker): TaskPlan[] | undefined {
+  const text = [request, ...changes.map(c => c.text)].join('\n');
+  if (!changes.length || /只读|参考|不(?:要|得)?(?:修改|改(?!变))|禁止|不变|read[ -]?only|do not (?:edit|modify)|unchanged/i.test(text)) return;
+  if (/不(?:要|得)?改变[^。；\n]{0,80}\.[a-z]+/i.test(text)) return;
+  const words = (text.match(/[\w$./-]+/g) ?? []).map(word => word.replace(/\.$/, ''));
+  const named = new Set(words.filter(extension));
+  if (named.size < 3 || named.size > 4) return;
+  const other = new Set(words.filter(word => word.includes('.') && !named.has(word)));
+  if (paths.some(p => other.has(p) || other.has(filename(p)))) return;
+  const files: string[] = [];
+  for (const name of named) {
+    const found = paths.filter(p => p === name || filename(p) === name);
+    if (found.length !== 1 || !editable(found[0]) || files.includes(found[0])) return;
+    files.push(found[0]);
+  }
+  if (new Set(files.map(extension)).size !== 1 || new Set(files.map(stem)).size !== files.length) return;
+  const sources = files.filter(p => !isTest(p)), tests = files.filter(isTest);
+  if (!sources.length || !tests.length) return;
+  const owners = new Map(files.map(file => [file, [] as number[]]));
+  for (const { criterion, text } of changes) {
+    const words = new Set(text.match(/[\w$-]+/g));
+    for (const group of [sources, tests]) {
+      const targets = group.length === 1 ? group : group.filter(path => {
+        const name = stem(path);
+        return words.has(name) || (isTest(path) && words.has(name.replace(/^test_|_test$|[.-](?:test|spec)$|Tests?$/g, '')));
+      });
+      if (!targets.length || (group === tests && targets.length > 1)) return;
+      for (const file of targets) owners.get(file)!.push(criterion);
+    }
+  }
+  if (files.some(file => !owners.get(file)!.length)) return;
+  return [...sources, ...tests].map(file => {
+    const test = isTest(file), checks = owners.get(file)!;
+    const inputs = sources.filter(path => owners.get(path)!.some(n => checks.includes(n)));
+    return { title: (test ? '补充测试 · ' : '实现 · ') + filename(file),
+      worker: test ? verify : implement, files: [file], checks, ...(test ? { inputs } : {}),
+      instructions: test ? '对照本轮实现，为负责的每条标准分别新增带对应编号的用例，核对真实结果，保留已有断言。' :
+        '只在分配的文件内实现负责的标准，保留已有行为与接口，测试交给后续任务。' };
+  });
 }
 
 export function focusedRepair(tasks: TaskPlan[], paths: string[], part: 'code' | 'test'): TaskPlan | undefined {
