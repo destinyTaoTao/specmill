@@ -315,6 +315,7 @@ function ResumeFlow({ manual }: { manual: () => void }) {
       <p>{done ? '已保存 ' + done.filter(Boolean).length + '/' + done.length +
         (review?.state === 'discussing' ? ' 份核对结果' : ' 份独立意见') + '，只补缺少的回复。' :
         ticket.stage === 'review' ? '保留本轮测试结果，继续对照和评审。' :
+        ticket.stage === 'test' && !round.tests.length ? <>保留提交 <code>{round.target!.slice(0, 9)}</code>，在新目录重跑 <code>{testCommands[runner]}</code>{runner === 'maven' && ' 并对照旧版'}。</> :
         <>只继续未完成的工作。允许在本机运行 <code>{testCommands[runner]}</code>
           {runner === 'maven' && ' 及旧版对照'}。</>}</p>
       <p className="hint">仍由 Codex 和 Pi 评审。{repair === 'available' && '可定向返修实现一次并复测。'}
@@ -342,7 +343,8 @@ export function Workflow({ back }: { back: () => void }) {
         <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>
       </div>
       <h2>连续执行中</h2>
-      <p>第 {round.number} 轮 · {round.tasks.filter(task => task.status === 'done').length}/{round.tasks.length} 项开发完成</p>
+      <p>第 {round.number} 轮 · {round.formatted ? '已整理 ' + round.formatted.length + ' 个文件的 Java 格式' :
+        round.tasks.filter(task => task.status === 'done').length + '/' + round.tasks.length + ' 项开发完成'}</p>
       {last && last.title !== jobNames[job.kind] && last.actor !== '我' && <p>{last.title}</p>}
       <p className="hint">可离开本页。保持本机服务运行即可。</p>
     </div>;

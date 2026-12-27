@@ -255,6 +255,17 @@ test('opens a local split without a planning call and keeps manual and baseline 
     const preview = page.getByRole('region', { name: '执行计划' });
     await expect(preview).toContainText('本机拆分');
     await expect(preview).toContainText('4 项任务 · 2 项可同时开始 · 开发最多调用 Agent 4 次');
+    await page.setViewportSize({ width: 350, height: 800 });
+    const flow = page.getByRole('checkbox', { name: '连续执行到待交付' });
+    await expect(flow).toBeInViewport({ ratio: 1, timeout: 3000 });
+    await flow.check();
+    await expect(preview).toContainText('全程最多调用 Agent 9 次');
+    await expect(preview).not.toContainText('开发最多调用');
+    await expect(page.getByText(/交付与写回由你确认/)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
+    await screenshot('flow-four-mobile');
+    await flow.uncheck();
+    await page.setViewportSize({ width: 1440, height: 960 });
     await expect(preview.getByRole('listitem').last()).toContainText('等任务 2 完成 · 标准 2');
     await expect(preview).not.toContainText('尚未分配');
     await screenshot('plan-local');

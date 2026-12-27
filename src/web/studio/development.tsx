@@ -3,7 +3,7 @@ import { failedImplementation, filename, focusedRepair, formattingRepair, pairTa
 import { precedingSpec } from '../../shared/studio-specs';
 import { developmentHandoff } from '../../shared/studio-handoff';
 import { batchSummary, developmentBatch, inputsReady, previewPlan, taskInputs } from '../../shared/studio-inputs';
-import { coverage, testCommands } from '../../shared/studio-checks';
+import { coverage } from '../../shared/studio-checks';
 import { agreedItems, canVerifyExisting, workerNames, type AgentStatus, type DevelopmentTask, type TaskPlan, type Worker, type Review, type Round } from '../../shared/studio';
 import { type Catalog } from './api';
 import { BindRepo } from './board';
@@ -259,6 +259,7 @@ function Plan() {
     {files.value?.limited && <Callout>只列出前 10,000 个文件。也可以输入完整的仓库相对路径。</Callout>}
     {showPlan ? <PlanPreview tasks={items} criteria={ticket.criteria} plan={plan} catalog={files.value!}
       disabled={locked} local={!!local} retained={ticket.criteria.length - changes.length}
+      flow={offer && runner ? { runner, active: !!continuous, set: yes => approve(yes ? permission : undefined) } : undefined}
       baseline={canVerify ? () => select([]) : undefined} edit={() => { approve(undefined); changeView('edit'); }}/> :
     <fieldset className="vertical" disabled={locked || !files.value}>
     {items.map((task, i) => <section className="task-editor" key={i}>
@@ -298,20 +299,6 @@ function Plan() {
     {moved && <Callout tone="warn">分工起点 {planBase.slice(0, 9)} 已变化。请核对文件，确认后按 {catalog.base.slice(0, 9)} 保存分工。</Callout>}
     {ticket.errorCode === 'BASE_MOVED' && !moved && <Btn small onClick={files.retry}>刷新项目提交</Btn>}
     <PlanImpact files={items.flatMap(item => item.files)} specs={specs}/>
-    {offer && runner && <div className="flow-option">
-      <label className="check">
-        <input type="checkbox" aria-describedby="flow-scope" disabled={locked} checked={!!continuous}
-          onChange={e => approve(e.target.checked ? permission : undefined)}/>
-        <b>连续执行到待交付</b>
-      </label>
-      <p className="hint" id="flow-scope">允许在独立副本合并并运行 <code>{testCommands[runner]}</code>
-        {runner === 'maven' && '，用旧版验证新增用例'}，再将需求、差异和测试摘要交给 Codex 和 Pi 评审。</p>
-      {continuous && <>
-        {runner === 'maven' && <p className="hint">失败时可离线整理格式（<code>mvn -o spring-javaformat:apply</code>），
-          或按单项断言只修实现。各限一次，复测后由你核对。</p>}
-        <p className="hint">会执行项目代码，可能下载依赖。含一次无效回复重试，最多调用 {items.length + (runner === 'maven' ? 6 : 5)} 次。交付与写回由你确认。</p>
-      </>}
-    </div>}
     <div className="action-end">
       {problem || unavailable ? <p role="alert" className="field-error">{problem || unavailable + '请更换执行者或手动接手。'}</p> : <p className="hint">
         {!showPlan && batchSummary(items, batch)}{(round.parent || files.value?.base) && <>{!showPlan && ' · '}起点 <code>{(round.parent || files.value?.base)?.slice(0, 9)}</code></>}
