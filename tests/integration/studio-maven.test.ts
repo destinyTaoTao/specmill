@@ -185,7 +185,8 @@ it('offers a narrow repair only for one numbered assertion tied to a unique upst
   });
   expect(failedImplementation(issue, [code, audit])).toBeUndefined();
   for (const list of [[failed, failed], [{ ...failed, failureKind: 'error' } as const],
-    [{ ...failed, suite: 'other:example.StockTests' }], [{ ...failed, name: 's007v2c2_other' }]]) {
+    [{ ...failed, suite: 'other:example.StockTests' }], [{ ...failed, name: 's007v2c2_other' }],
+    [{ ...failed, suite: failed.suite + ':other' }], [{ ...failed, name: failed.name + '[1]' }]]) {
     round.tests = [result(list, false)];
     expect(failedImplementation(issue, paths)).toBeUndefined();
   }

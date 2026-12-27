@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
+import { coverage, flowRetests, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
-import { FailedChecks, FailureHistory, TestLog } from './test-results';
+import { FailedChecks, FailureHistory, MavenFailures, TestLog } from './test-results';
 import { Comparison } from './comparison';
 import { CodeDiff } from './detail';
 import { Development } from './development';
@@ -275,11 +275,31 @@ function Delivery({ back }: {back: () => void}) {
 }
 function ResumeFlow({ manual }: { manual: () => void }) {
   const { ticket, act, busy } = useStudio();
-  const { base, runner, retry } = ticket.pausedFlow!;
+  const { base, runner, retry, repair } = ticket.pausedFlow!;
+  const approval = { base, runner, trusted: true, review: true, retryInvalid: retry === 'available', repair: repair === 'available' };
   const round = ticket.rounds.at(-1)!;
+  const retests = flowRetests(ticket);
   const review = round.review;
   const saved = round.tasks.filter(task => task.status === 'done').length;
   const done = review?.state === 'discussing' ? review.votes.at(-1) : review?.opinions;
+  const fallback = <Btn kind="link" disabled={busy} onClick={manual}>分步处理</Btn>;
+  if (retests.length) return <div className="vertical">
+    <div>
+      <h2>核对补测结果</h2>
+      <p>第 {round.number} 轮 · <code>{round.target!.slice(0, 9)}</code> 已重新运行 Maven。</p>
+      <TestLog result={round.tests.at(-1)!}/>
+    </div>
+    {retests.map(entry => <div key={entry.key}>
+      <span className="muted">原失败 · 第 {entry.round} 轮 · <code>{entry.test.target.slice(0, 9)}</code></span>
+      <MavenFailures result={entry.test} verified/>
+      <TestLog result={entry.test}/>
+    </div>)}
+    <p className="hint">确认上述 {retests.length} 次失败已解决，允许用旧版对照并继续由 Codex 和 Pi 评审。{retry === 'available' && '无效回复可重试一次。'}</p>
+    <div className="buttons">{fallback}
+      <Btn kind="primary" disabled={busy} onClick={() => act('confirmFlow', { ...approval,
+        target: round.target, run: round.tests.length, failures: retests.map(f => f.key) })}>确认补测并继续</Btn>
+    </div>
+  </div>;
   return <div className="vertical">
     <div>
       <h2>连续执行已暂停</h2>
@@ -292,12 +312,13 @@ function ResumeFlow({ manual }: { manual: () => void }) {
         ticket.stage === 'review' ? '保留本轮测试结果，继续对照和评审。' :
         <>只继续未完成的工作。允许在本机运行 <code>{testCommands[runner]}</code>
           {runner === 'maven' && ' 及旧版对照'}。</>}</p>
-      <p className="hint">仍由 Codex 和 Pi 评审。{retry === 'available' && '无效回复可重试一次。'}中断和重试都可能计费。</p>
+      <p className="hint">仍由 Codex 和 Pi 评审。{repair === 'available' && '可定向返修实现一次并复测。'}
+        {retry === 'available' && '无效回复可重试一次。'}中断和重试都可能计费。</p>
     </div>
     <div className="buttons">
       <Btn kind="primary" icon="play" disabled={busy}
-        onClick={() => act('resumeFlow', { base, runner, trusted: true, review: true, retryInvalid: retry === 'available' })}>继续执行</Btn>
-      <Btn kind="link" disabled={busy} onClick={manual}>分步处理</Btn>
+        onClick={() => act('resumeFlow', approval)}>继续执行</Btn>
+      {fallback}
     </div>
   </div>;
 }

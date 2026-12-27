@@ -652,6 +652,51 @@ test('keeps numbered existing tests as an editable draft until the owner saves t
   } finally { await finish(); }
 });
 
+test('lets the owner compare both Maven runs before confirming a pinned retest and continuing', async ({ page }) => {
+  const { repo, origin, screenshot, finish } = await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await openPlan(page, origin, repo);
+    const endpoint = origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
+    const issue: TicketView = await (await page.request.get(endpoint)).json();
+    const first = issue.rounds[0];
+    const base = 'a'.repeat(40), before = 'b'.repeat(40), target = 'c'.repeat(40);
+    const at = new Date().toISOString();
+    const item = { suite: 'billing:shop.OrderTests', name: 's001v1c1_addsTwoOrders' };
+    issue.stage = 'test';
+    issue.base = first.parent = base;
+    first.target = before;
+    issue.pausedFlow = { runner: 'maven', base, startRound: 1, revision: 1, repair: 'used' };
+    first.tests = [{ target: before, at, source: 'runner', command: 'mvn test', passed: false, output: 'first log',
+      report: { passed: 8, failed: 1, skipped: 1, expected: 0, todo: 0, cases: [{ ...item, status: 'failed', failureKind: 'assertion' }] } }];
+    issue.rounds.push({ ...first, number: 2, parent: before, target, directory: repo,
+      evidence: [{ criterion: 1, run: 1, at, via: 'case', names: [item.suite + '#' + item.name] }],
+      tests: [{ ...first.tests[0], target, passed: true, output: 'fixed log', report: {
+        passed: 9, failed: 0, skipped: 1, expected: 0, todo: 0, cases: [{ ...item, status: 'passed' }] } }] });
+    const actions: unknown[] = [];
+    await page.route(endpoint, async route => {
+      if (route.request().method() === 'POST') actions.push(route.request().postDataJSON());
+      await route.fulfill({ json: issue });
+    });
+    await page.setViewportSize({ width: 350, height: 820 });
+    await page.reload();
+    await expect(button('确认补测并继续')).toBeVisible();
+    await expect(page.locator('.workflow')).toContainText(item.name);
+    await expect(page.locator('.workflow')).toContainText(target.slice(0, 9));
+    await expect(page.locator('.workflow')).toContainText('1 跳过');
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
+    await screenshot('flow-retest');
+    await button('分步处理').click();
+    await expect(button('核对补测')).toBeVisible();
+    await button('返回连续执行').click();
+    expect(actions).toEqual([]);
+    await button('确认补测并继续').click();
+    await expect.poll(() => actions.length).toBe(1);
+    expect(actions[0]).toMatchObject({ expectedVersion: issue.version, kind: 'confirmFlow', target, run: 1, failures: ['1/1'],
+      runner: 'maven', base, trusted: true, review: true, repair: false });
+  } finally { await finish(); }
+});
+
 test('shows only the new criteria and asks before comparing old Java code or acknowledging both passes', async ({ page }) => {
   const { repo, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

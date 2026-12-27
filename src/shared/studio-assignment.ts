@@ -147,13 +147,19 @@ export function failedImplementation(ticket: Ticket, paths: string[]): TaskPlan 
   const previous = ticket.rounds.at(-2), current = ticket.rounds.at(-1);
   if (!previous?.target || previous.target !== current?.parent || previous.revision !== current.revision ||
     previous.tasks.length < 3) return;
+  return assertionRepair(ticket, previous, paths);
+}
+
+export function assertionRepair(ticket: Ticket, previous: Round, paths: string[]): TaskPlan | undefined {
   const run = previous.tests.at(-1);
   if (!run || run.target !== previous.target || !isMaven(run) || run.passed || run.report?.failed !== 1) return;
   const failures = run.report.cases?.filter(c => c.status === 'failed');
   if (failures?.length !== 1 || failures[0].failureKind !== 'assertion') return;
   const [failed] = failures;
   const n = javaMarkers(ticket).findIndex(prefix => failed.name.startsWith(prefix)) + 1;
-  if (!n || !failed.suite || !matchingCases(ticket, run, n).includes(failed)) return;
+  if (!n || !failed.suite || failed.suite.split(':').length > 2 || !/^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(failed.name) ||
+    !matchingCases(ticket, run, n).includes(failed) ||
+    run.report.cases!.some(c => c !== failed && c.name === failed.name && c.suite === failed.suite)) return;
   const [module, suite] = failed.suite.includes(':') ? failed.suite.split(':') : ['', failed.suite];
   const file = (module ? module + '/' : '') + 'src/test/java/' + suite.replaceAll('.', '/') + '.java';
   const test = previous.tasks.find(t => t.files.includes(file));

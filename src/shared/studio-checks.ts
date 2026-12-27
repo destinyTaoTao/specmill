@@ -191,6 +191,19 @@ export function pendingFailures(ticket: Ticket) {
   return failures(ticket).filter(f => !f.resolution);
 }
 
+// An offer for owner review, never a resolution. All failures in this
+// sequence must have a complete retest on the current integration.
+export function flowRetests(ticket: Ticket, flow = ticket.pausedFlow) {
+  const round = ticket.rounds.at(-1);
+  const last = round?.tests.at(-1);
+  if (ticket.stage !== 'test' || !flow || flow.runner !== 'maven' || !round?.target || !last?.passed ||
+    !isMaven(last) || last.target !== round.target || coverage(ticket).some(row => !row.proof) ||
+    regressionGaps(ticket).length) return [];
+  const pending = pendingFailures(ticket);
+  return pending.every(p => p.round >= flow.startRound && p.round < round.number && isMaven(p.test) &&
+    p.retest === round.tests.length) ? pending : [];
+}
+
 // A failure from an earlier round is a reason to test the new code first.
 // The board and the test page should point to the same action.
 export function nextTestAction(ticket: Ticket) {

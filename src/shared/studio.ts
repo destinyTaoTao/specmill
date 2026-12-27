@@ -82,7 +82,10 @@ export type AgentRun = { executor: Engine; durationMs: number; model?: string; u
 } };
 export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
 export type TicketLink = { id: string; number: number; title: string };
-export type Flow = { base: string; revision: number; startRound: number; runner: TestRunner; retry?: 'available' | 'used' };
+export type Flow = {
+  base: string; revision: number; startRound: number; runner: TestRunner;
+  retry?: 'available' | 'used'; repair?: 'available' | 'used';
+};
 export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';
 export type Ticket = Requirement & {
   previous?: TicketLink & { target: string; revision: number; checks?: PriorCheck[] }; followUps?: TicketLink[];
@@ -124,7 +127,7 @@ export function canVerifyExisting(ticket: Ticket) {
 export function nextStep(ticket: Ticket) {
   if (ticket.archived) return '已归档';
   if (ticket.job) return jobNames[ticket.job.kind];
-  if (ticket.pausedFlow) return '继续执行';
+  if (ticket.pausedFlow) return ticket.stage === 'test' && nextTestAction(ticket) === 'confirm' ? '核对补测' : '继续执行';
   if (ticket.error) return '需要处理';
   const round = ticket.rounds.at(-1);
   switch (ticket.stage) {

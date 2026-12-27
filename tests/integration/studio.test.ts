@@ -1580,6 +1580,86 @@ it.each(['test', 'compare'])('resumes an interrupted Maven %s in another checkou
   } finally { runner.mockRestore(); }
 }, 60000);
 
+it('repairs just the proven Maven implementation, reruns original tests and waits for one pinned owner decision', async () => {
+  const { act, path, wait, fields, calls, agent } = await javaFlow();
+  const permit = { base: fields.base, runner: 'maven', review: true, trusted: true };
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target) =>
+    javaReport(target, await readFile(join(dir, javaCode), 'utf8') === 'corrected\n'));
+  ask = async (input, signal) => {
+    if (input.purpose !== 'develop' || input.worker !== 'codex' || !input.prompt.includes('fixed\\n')) return agent(input, signal);
+    const task = JSON.parse(input.prompt.split('\nDATA\n').at(-1)!);
+    expect(task.files.map((f: { path: string; writable: boolean }) => [f.path, f.writable])).toEqual([[javaCode, true], [javaTest, false]]);
+    expect(task.requiredFixes).toContain(addCase.name);
+    expect(task.checks).toEqual([1]);
+    expect(input.prompt).not.toContain('private output');
+    calls.push('fix:' + input.worker);
+    return JSON.stringify({ summary: '只修实现', edits: [{ path: javaCode, content: 'corrected\n' }] });
+  };
+  try {
+    await act('startFlow', { ...fields, repair: true });
+    const checked = await wait();
+    expect(checked.error).toBeUndefined();
+    expect(checked.rounds).toHaveLength(2);
+    const [before, after] = checked.rounds;
+    expect(checked.stage).toBe('test');
+    expect(checked.pausedFlow?.repair).toBe('used');
+    expect(before.tests[0].passed).toBe(false);
+    expect(after.parent).toBe(before.target);
+    expect(after.tests[0].passed).toBe(true);
+    expect(after.resolutions).toBeUndefined();
+    expect(calls).toEqual(['develop:codex', 'develop:pi', 'fix:codex']);
+    expect(git(after.directory!, 'diff', '--name-only', before.target!, after.target!)).toBe(javaCode);
+    await act('resumeFlow', permit, 409);
+    const choice = { ...permit, target: after.target, run: 1, failures: ['1/1'] };
+    for (const invalid of [{ failures: [] }, { failures: ['1/1', '1/1'] }, { run: 2 }, { target: before.target }]) {
+      await act('confirmFlow', { ...choice, ...invalid }, 409);
+    }
+    const payload = { kind: 'confirmFlow', ...choice, expectedVersion: checked.version, requestId: randomUUID() };
+    await call(path, payload, 403, true);
+    const started = await call(path, payload);
+    expect(started.job.kind).toBe('compare');
+    const result = await wait();
+    const last = result.rounds[1];
+    expect(result.stage).toBe('accept');
+    expect(last.resolutions).toMatchObject([{ failure: '1/1', decision: 'retest', target: after.target, retest: 1 }]);
+    expect(last.comparisons).toMatchObject([{ base: fields.base, cases: [{ status: 'assertion' }] }]);
+    expect((await call(path, payload)).version).toEqual(result.version);
+    expect(calls).toHaveLength(7);
+    expect(runner).toHaveBeenCalledTimes(3);
+  } finally { runner.mockRestore(); }
+}, 60000);
+
+it.each(['old', 'ambiguous', 'unapproved', 'still red'])('stops bounded repair when the Maven failure is %s', async kind => {
+  const { act, wait, calls, agent, fields } = await javaFlow();
+  const name = kind === 'old' ? 's001v1c1_fromAnotherWorkbench' : addCase.name;
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (_, target) => {
+    const result = javaReport(target, false);
+    result.report.cases[0].name = name;
+    if (kind === 'ambiguous') result.report.cases.push({ ...result.report.cases[0], status: 'passed' });
+    return result;
+  });
+  let repeated = 0;
+  ask = async (input, signal) => {
+    if (input.worker === 'codex' && calls.includes('develop:codex')) {
+      repeated++;
+      return JSON.stringify({ summary: '尝试返修', edits: [{ path: javaCode, content: 'still failing\n' }] });
+    }
+    return agent(input, signal);
+  };
+  try {
+    await act('startFlow', { ...fields, repair: kind !== 'unapproved' });
+    const state = await wait();
+    expect(state.error).toBeUndefined();
+    expect(state.stage).toBe('test');
+    expect(state.pausedFlow).toBeUndefined();
+    expect(repeated).toBe(kind === 'still red' ? 1 : 0);
+    expect(state.rounds).toHaveLength(1 + repeated);
+    if (kind === 'old') expect(state.rounds[0].tests[0].preexisting).toEqual([name]);
+    expect(calls).toHaveLength(2);
+    expect(runner).toHaveBeenCalledTimes(1 + repeated);
+  } finally { runner.mockRestore(); }
+}, 60000);
+
 async function comparisonProject() {
   const project = await javaProject();
   const { run, base } = project;

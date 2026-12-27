@@ -155,8 +155,10 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
   delete issue.pausedFlow;
   issue.job = { id: operation?.id ?? randomUUID(), kind, startedAt: new Date().toISOString(), taskIndexes, flow: operation?.flow };
   const batch = taskIndexes && kind === 'develop' ? batchSummary(round!.tasks, taskIndexes) : '';
-  const start = (data.kind === 'startFlow' || data.kind === 'resumeFlow') && operation?.flow;
-  event(issue, start ? data.kind === 'startFlow' ? '开始连续执行' : '继续执行' : jobNames[kind],
+  const title = data.kind === 'startFlow' ? '开始连续执行' : data.kind === 'confirmFlow' ? '确认补测并继续' :
+    data.kind === 'resumeFlow' ? '继续执行' : undefined;
+  const start = title && operation?.flow;
+  event(issue, title ?? (operation && kind === 'develop' ? '自动返修实现' : jobNames[kind]),
     start ? flowSummary(start) + '\n' + (batch || jobNames[kind]) : batch,
     operation && !start ? '系统' : '我');
 }
@@ -171,12 +173,12 @@ export class Jobs {
   }
   prepare(issue: Ticket, input: Input) {
     const source = this.db.project(issue.projectId).repo;
-    if (input.kind === 'startFlow' || input.kind === 'resumeFlow') {
+    if (input.kind === 'startFlow' || input.kind === 'resumeFlow' || input.kind === 'confirmFlow') {
       checkVersion(issue, input);
       const flow = approveFlow(issue, input);
       this.agents.check('codex');
       this.agents.check('pi');
-      const step = input.kind === 'resumeFlow' ? nextFlowStep(issue, flow)
+      const step = input.kind !== 'startFlow' ? nextFlowStep(issue, flow)
         : { kind: 'develop' as const, data: { base: flow.base, tasks: input.tasks } };
       if (typeof step === 'string') throw new StudioError('FLOW_PAUSED', step);
       const data = { ...step.data, kind: input.kind, expectedVersion: issue.version };
@@ -322,7 +324,7 @@ class Work {
       const checkout = fresh ? await this.freshCheckout(round) : round;
       const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal);
       await this.repo.checkTarget(checkout);
-      if (this.input.runner === 'maven' && !round.baseline && result.passed) {
+      if (this.input.runner === 'maven' && !round.baseline && (result.passed || result.report?.failed)) {
         const prefixes = javaMarkers(this.initial);
         const names = result.report?.cases?.map(c => c.name).filter(name => prefixes.some(p => name.startsWith(p))) ?? [];
         const existing = await this.repo.existingMethods(this.initial.base, [...new Set(names)], this.signal);

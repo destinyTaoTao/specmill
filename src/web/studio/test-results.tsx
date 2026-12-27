@@ -22,7 +22,7 @@ export function TestLog({ result, open = false }: { result: TestResult; open?: b
   </details>;
 }
 
-function MavenFailures({ result, verified }: { result: TestResult; verified: boolean }) {
+export function MavenFailures({ result, verified }: { result: TestResult; verified: boolean }) {
   const failed = result.report?.cases?.filter(c => c.suite && c.status === 'failed');
   if (!failed?.length) return null;
   const shared = failed.length > 1 && failed.every(c => c.suite === failed[0].suite);
