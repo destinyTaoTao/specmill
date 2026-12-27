@@ -40,7 +40,7 @@ export function audit(repo: string) {
 // reviewer. The owner does not have to author separate task descriptions.
 const style = '遵守项目的 Spring Java Format。只改相关行，保留已有方法、注释和导入，制表符缩进，空行无空格。' +
   '新测试仅在对应测试类末尾追加，每条新增标准一个独立的 @Test void 方法，前缀取对应 javaMarkers，方法之间及类结束前留空行。' +
-  '所有特殊字符用 Java 反斜线转义，保留原断言。';
+  '所有特殊字符用 Java 反斜线转义，包括全角字母、数字和短横线，例如全角小写 t 写成 \\uFF54。保留原断言。';
 const unit = '查询测试只用 Owner、Pet、new、setName、getName、addPet、getPet、assertEquals 和变量 owner、pet、other。';
 const form = '表单测试沿用已有 s004v1c14_ 新增和 s004v1c15_ 编辑的 MockMvc 请求、status 和 view 断言及换行缩进。' +
   '只按要求更换 id、name 和 attributeHasFieldErrorCode 的错误码。';

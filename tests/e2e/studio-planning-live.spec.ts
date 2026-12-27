@@ -157,7 +157,13 @@ test('Petclinic: confirm local and agent plans, check file dependencies and repa
       }
 
       async function accept(id: number, spec: typeof width, files: string[], merged: Round) {
-        await compare(id, merged.target!, prior.length, spec.checks.length, files.filter(testFile));
+        const suites = files.filter(testFile);
+        await compare(id, merged.target!, prior.length, spec.checks.length, suites);
+        // The lookup can pass for literal fullwidth data. Independently enforce
+        // the frozen Java escape convention before the scripted owner signs off.
+        const patch = git(merged.directory!, 'diff', '--no-ext-diff', '--unified=0',
+          git(repo, 'rev-parse', 'HEAD'), merged.target!, '--', ...suites);
+        expect(patch).not.toMatch(/^\+.*[Ａ-Ｚａ-ｚ０-９－]/m);
         await deliver(id, merged.target!, prior.length, spec.checks.length, sorted(files));
         prior.push(...spec.checks);
       }
