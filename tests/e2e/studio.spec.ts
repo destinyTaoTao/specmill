@@ -217,7 +217,20 @@ test('reuses a delivered requirement from the board and blocks a green run that 
     const input = page.getByLabel(label, { exact: true });
     await input.fill(file); await input.press('Enter');
   };
-  const verify = async () => {
+  const verify = async (repeat = false) => {
+    if (repeat) {
+      await expect(button('信任并运行 node --test')).toBeEnabled({ timeout: 18000 });
+      await expect(page.getByLabel(/我信任/)).toHaveCount(0);
+      await page.getByLabel('测试方式').selectOption('npm');
+      await expect(page.getByLabel(/我信任/)).not.toBeChecked();
+      await expect(button('运行测试')).toBeDisabled();
+      await page.getByLabel('测试方式').selectOption('node');
+      await page.reload();
+      await expect(button('信任并运行 node --test')).toBeEnabled();
+      await screenshot('single-run');
+      await button('信任并运行 node --test').click();
+      return;
+    }
     await page.getByLabel(/我信任/).check({ timeout: 18000 });
     await button('运行测试').click();
   };
@@ -281,7 +294,7 @@ test('reuses a delivered requirement from the board and blocks a green run that 
     await writeFile(join(state.rounds[0].tasks[0].directory!, 'sum.test.cjs'), original.replace("test('legacy", "test.skip('legacy") + extra);
     await button('收集改动').click();
     await button('合并改动').click({ timeout: 18000 });
-    await verify();
+    await verify(true);
     await expect(page.locator('.workflow').getByRole('heading', { name: '补齐回归用例' })).toBeVisible({ timeout: 17000 });
     await page.reload();
     await expect(page.getByText('legacyZero', { exact: true }).first()).toBeVisible();
@@ -586,8 +599,9 @@ test('selects a peer file, prevents cycles and pauses for owner confirmation aft
     expect(repair.tasks[0].directory).not.toBe(second.directory);
     expect(repair.tasks[0].inputs).toBeUndefined();
     await button('合并改动').click();
-    await page.getByLabel(/我信任/).check({ timeout: 20000 });
-    await button('运行测试').click();
+    const posted = page.waitForRequest(r => r.method() === 'POST' && r.postDataJSON()?.kind === 'test');
+    await button('信任并运行 node --test').click({ timeout: 20000 });
+    expect((await posted).postDataJSON()).toMatchObject({ trusted: true, runner: 'node', target: (await read()).rounds[1].target });
     await expect(button('发起并行评审')).toBeEnabled({ timeout: 20000 });
     const verified = (await read()).rounds[1];
     expect(verified.tests).toHaveLength(1);
@@ -861,9 +875,12 @@ test('keeps project rules current through a follow-up, previews removals and pre
   test.setTimeout(100000);
   const { origin, finish, screenshot } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  const testAndReview = async () => {
-    await page.getByLabel(/我信任/).check({ timeout: 22000 });
-    await button('运行测试').click();
+  const testAndReview = async (repeat = false) => {
+    if (repeat) await button('信任并运行 node --test').click({ timeout: 22000 });
+    else {
+      await page.getByLabel(/我信任/).check({ timeout: 22000 });
+      await button('运行测试').click();
+    }
     await button('发起并行评审').click({ timeout: 20000 });
     await expect(button('确认交付')).toBeVisible({ timeout: 18000 });
   };
@@ -915,7 +932,7 @@ test('keeps project rules current through a follow-up, previews removals and pre
     await page.getByText('建议回归 1 组规则', { exact: true }).click();
     await expect(page.locator('.rule-impact')).toContainText('total.cjs');
     await screenshot('test-impact');
-    await testAndReview();
+    await testAndReview(true);
     await expect(button('确认交付')).toBeDisabled();
     await expect(page.getByText('本轮回归 1/1', { exact: true })).toBeVisible();
     await expect(page.locator('.rule-impact')).toHaveCount(0);

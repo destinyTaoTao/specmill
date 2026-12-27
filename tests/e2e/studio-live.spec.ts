@@ -185,8 +185,8 @@ test('real Chrome delivery with Codex and Pi on the installed workbench', async 
     expect(follow.files).toEqual(['sum.test.cjs']);
     expect(follow.inheritedFiles).toEqual(['sum.cjs']);
     await checkFixture(follow.directory!);
-    await page.getByLabel(/我信任/).check();
-    const regression = await run('运行测试', 'test');
+    await expect(page.getByLabel(/我信任/)).toHaveCount(0);
+    const regression = await run('信任并运行 node --test', 'test');
     expect(regression.rounds[0].evidence?.map(e => e.criterion)).toEqual([1, 2, 3]);
     expect(regression.rounds[0].evidence?.map(e => !!e.regression)).toEqual([true, true, false]);
     const review = await run('发起并行评审', 'review');

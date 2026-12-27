@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, nextTestAction, recommendedTest, regressionGaps } from '../../shared/studio-checks';
+import { coverage, nextTestAction, recommendedTest, regressionGaps, repeatCommand } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
@@ -133,7 +133,10 @@ function TestStep({ back }: {back: () => void}) {
   const draft = useDraft(ticket.id + ':test:' + round.target + ':' + round.tests.length,
     { runner: suggestion?.runner ?? '', command: '', output: '', passed: '', checks: [] as number[] });
   const { runner, command, output, passed, checks } = draft.value;
-  const [trusted, trust] = useState(false);
+  const [consent, trust] = useState<string>();
+  const permission = [ticket.id, ticket.version, round.target, runner].join(':');
+  const trusted = consent === permission;
+  const repeat = repeatCommand(ticket, runner);
   const [more, showMore] = useState(false);
   const disabled = !!ticket.job || busy;
   const manual = runner === 'manual';
@@ -142,7 +145,7 @@ function TestStep({ back }: {back: () => void}) {
   const needsRun = gaps.some(gap => !gap.run);
   const rows = coverage(ticket);
   const manualRows = rows.filter(row => !row.regression);
-  const retained = rows.length - manualRows.length;
+  const retained = repeat && rows.filter(row => row.regression?.command === repeat).length;
   const repair = next === 'repair';
   const rechecked = next === 'confirm';
   const preferRepair = repair && !trusted && !manual;
@@ -178,21 +181,21 @@ function TestStep({ back }: {back: () => void}) {
       <p>{round.baseline ? <>在独立副本测试提交 <code>{round.target!.slice(0, 9)}</code>。</> :
         <>第 {round.number} 轮已合并 {round.tasks.length} 个任务，改动 {round.files?.length} 个文件。</>}
         <Btn kind="link" small end="external" onClick={() => go(route.view, ticket.id, 'changes')}>{round.baseline ? '查看核验文件' : '查看差异'}</Btn></p>
-      {!!retained && !manual && <p>测试后自动核对 {retained} 条沿用标准的原用例。</p>}
     </div>
     <FailedChecks/>
     <ImpactList items={ticket.impacts}/>
-    {runner === 'maven' ? <details><summary>查看测试目录</summary><CopyPath value={round.directory!}/></details> :
+    {!manual ? <details><summary>查看测试目录</summary><CopyPath value={round.directory!}/></details> :
       <div className="field"><label>测试目录</label><CopyPath value={round.directory!}/></div>}
     <label className="field">测试方式
-      <select value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(false); }}>
+      <select aria-label="测试方式" value={runner} disabled={disabled} onChange={e => { draft.edit({ runner: e.target.value }); trust(undefined); }}>
         {!suggestion && <option value="" disabled>未识别出唯一方式，请选择</option>}
         <option value="node">Node.js · node --test</option><option value="npm">项目脚本 · npm test</option>
         <option value="maven">Java · Maven（mvn test）</option>
         <option value="python">Python · unittest discover</option><option value="manual">手动测试或使用其他命令</option>
       </select>
+      {retained ? <span className="hint">测试后自动核对 {retained} 条沿用标准的原用例。</span> :
+        suggestion && suggestion.runner === runner && <span className="hint">{suggestion.reason}</span>}
     </label>
-    {suggestion && suggestion.runner === runner && <span className="hint">{suggestion.reason}</span>}
     {manual ? <>
       <p>在上面的目录实际测试后填写。记录中会注明由你手动验证。</p>
       <label className="field">测试步骤或命令<input disabled={disabled} value={command} onChange={e => draft.edit({ command: e.target.value })}/></label>
@@ -207,18 +210,21 @@ function TestStep({ back }: {back: () => void}) {
       <p className="hint">{runner === 'maven' ?
         '使用本机 Maven 和 JDK 11 以上版本。会执行项目代码和插件，可能下载依赖，最长 10 分钟。有旧构建产物时会从同一提交新建测试目录。' :
         '请先检查差异。测试会以当前用户的权限运行项目代码，最长 3 分钟。需要额外依赖时，请在测试目录自行准备。'}</p>
-      <label className="check trust"><input type="checkbox" checked={trusted} onChange={e => trust(e.target.checked)}/>我信任这份代码，允许在本机执行测试</label>
+      {repeat ? <p className="hint">仅授权本次在本机执行 <code>{repeat}</code> · <code>{round.target!.slice(0, 9)}</code></p> :
+        <label className="check trust"><input type="checkbox" disabled={disabled} checked={trusted}
+          onChange={e => trust(e.target.checked ? permission : undefined)}/>我信任这份代码，允许在本机执行测试</label>}
     </> : null}
     <div className="action-end">
       <Btn disabled={disabled} kind={preferRepair ? 'primary' : 'quiet'} icon="back" onClick={back}>{repair ? '返修失败用例' : '退回开发'}</Btn>
-      <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !trusted)} kind={preferRepair ? 'plain' : 'primary'} icon={manual ? 'check' : 'play'}
+      <Btn disabled={disabled || (manual ? !output.trim() || !command.trim() || !passed : !repeat && !trusted)} kind={preferRepair ? 'plain' : 'primary'} icon={manual ? 'check' : 'play'}
         onClick={async () => {
+          trust(undefined);
           if (await act('test', manual ? { runner, command, output, passed: passed === 'pass', target: round.target,
-            checks: passed === 'pass' && checks.length ? checks : undefined } : { runner, trusted })) {
-            trust(false); draft.reset();
+            checks: passed === 'pass' && checks.length ? checks : undefined } : { runner, target: round.target, trusted: trusted || !!repeat })) {
+            draft.reset();
           }
         }}>
-        {manual ? '保存测试结果' : '运行测试'}</Btn>
+        {manual ? '保存测试结果' : repeat ? '信任并运行 ' + (runner === 'python' ? 'unittest' : repeat) : '运行测试'}</Btn>
     </div>
   </div>;
 }

@@ -81,14 +81,17 @@ test('Petclinic: Pi reproduces failed lookups, Codex repairs, both review the Ma
       expect(git(merged.directory!, 'status', '--porcelain')).toBe('');
     }
     await expect(page.getByLabel('测试方式')).toHaveValue('maven');
-    await expect(button('运行测试')).toBeDisabled();
     if (worker === 'codex') {
+      await expect(button('信任并运行 mvn test')).toBeEnabled();
+      await expect(page.getByLabel(/我信任/)).toHaveCount(0);
       await expect(page.getByText('请用 Maven 复测下列用例。')).toBeVisible();
       await expect(button('返修失败用例')).toHaveCount(0);
       await capture('ready');
+    } else {
+      await expect(button('运行测试')).toBeDisabled();
+      await page.getByLabel(/我信任/).check();
     }
-    await page.getByLabel(/我信任/).check();
-    const tested = await run('运行测试', 'test');
+    const tested = await run(worker === 'codex' ? '信任并运行 mvn test' : '运行测试', 'test');
     const current = tested.rounds.at(-1)!;
     expect(current.target).toBe(merged.target);
     if (worker === 'pi') {
@@ -141,8 +144,8 @@ test('Petclinic: Pi reproduces failed lookups, Codex repairs, both review the Ma
     await capture('failed-mobile');
     await page.setViewportSize({ width: 1440, height: 960 });
     await button('重新测试').click();
-    await expect(button('运行测试')).toBeDisabled();
-    await expect(page.getByLabel(/我信任/)).not.toBeChecked();
+    await expect(button('信任并运行 mvn test')).toBeEnabled();
+    await expect(page.getByLabel(/我信任/)).toHaveCount(0);
     expect(red.stage).toBe('test');
     expect(original).toMatchObject({ source: 'runner', command: 'mvn test', passed: false, target: first.target });
     const failed = original.report!.cases!.filter(c => c.status === 'failed');

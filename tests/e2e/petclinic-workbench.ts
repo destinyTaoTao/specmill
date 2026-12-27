@@ -77,11 +77,18 @@ function controls(page: Page, repo: string, origin: string, captures: string | u
     else for (const { file } of tasks) trial.inspect(dir, git(repo, 'rev-parse', 'HEAD'), file, ids);
     return merged;
   };
+  let firstTest = true;
   const verify = async (passed: number, failed = 0) => {
     await expect(page.getByLabel('测试方式')).toHaveValue('maven');
-    await expect(button('运行测试')).toBeDisabled();
-    await page.getByLabel(/我信任/).check();
-    const item = await run('运行测试', 'test');
+    if (firstTest) {
+      await expect(button('运行测试')).toBeDisabled();
+      await page.getByLabel(/我信任/).check();
+    } else {
+      await expect(page.getByLabel(/我信任/)).toHaveCount(0);
+      await expect(button('信任并运行 mvn test')).toBeEnabled();
+    }
+    const item = await run(firstTest ? '运行测试' : '信任并运行 mvn test', 'test');
+    firstTest = false;
     const round = item.rounds.at(-1)!;
     const result = round.tests.at(-1)!;
     if (!result.report) console.log(result.output.slice(-1200));

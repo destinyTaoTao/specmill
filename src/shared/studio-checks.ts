@@ -4,6 +4,16 @@ export const decisions = { retest: '补测已解决', irrelevant: '不适用', r
 export const testCommands = { node: 'node --test', npm: 'npm test', maven: 'mvn test', python: 'python -B -m unittest discover' } as const;
 export type TestRunner = keyof typeof testCommands;
 
+// Recognition affects the button label only. Every execution still needs a
+// fresh affirmative request tied to the version the owner is looking at.
+export function repeatCommand(ticket: Ticket, runner: string) {
+  if (!Object.hasOwn(testCommands, runner)) return;
+  const command = testCommands[runner as TestRunner];
+  const used = ticket.rounds.some(r => r.revision === ticket.revision && r.target &&
+    r.tests.some(t => t.source === 'runner' && t.target === r.target && t.command === command));
+  if (used || coverage(ticket).some(row => row.regression?.command === command)) return command;
+}
+
 // Only recommend built-in runners. A manual record can have an identical title.
 export function recommendedTest(ticket: Ticket) {
   const runnerFor = (command?: string) => (Object.keys(testCommands) as TestRunner[]).find(key => testCommands[key] === command);

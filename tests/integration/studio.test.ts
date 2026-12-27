@@ -796,8 +796,10 @@ it('develops in parallel, tests a real integration, resolves disagreements, repa
   expect(target).toMatch(/^[a-f0-9]{40}$/);
   expect((await call(path + '/diff')).diff).toContain('a+b');
   await act('test', { runner: 'node' }, 400);
+  expect(await act('test', { runner: 'node', target: base, trusted: true }, 409)).toMatchObject({ code: 'WRONG_TARGET' });
+  expect((await call(path)).rounds[0].tests).toEqual([]);
   await act('review', { panel }, 409);
-  const tested = await run('test', { runner: 'node', trusted: true });
+  const tested = await run('test', { runner: 'node', trusted: true, target });
   expect(tested.rounds[0].tests[0]).toMatchObject({ passed: true, target, source: 'runner' });
   expect(tested.rounds[0].evidence).toMatchObject([{ criterion: 1, run: 1, via: 'case', names: ['[S-001.V1.C1] sum'] }]);
   peak = 0;

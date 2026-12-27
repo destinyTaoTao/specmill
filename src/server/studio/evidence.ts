@@ -27,9 +27,11 @@ function selection(ticket: Ticket, data: Input) {
   return ids;
 }
 export function checkTestSelection(issue: Ticket, data: Input) {
-  if (data.checks === undefined) return;
-  requireThat(data.runner === 'manual' && data.passed === true, 'INVALID_CHECKS', '只能为通过的手动验证指定验收标准。', 400);
+  if (data.checks !== undefined) {
+    requireThat(data.runner === 'manual' && data.passed === true, 'INVALID_CHECKS', '只能为通过的手动验证指定验收标准。', 400);
+  } else if (data.target === undefined) return; // Older clients pin the round via expectedVersion only.
   requireThat(issue.rounds.at(-1)?.target === data.target, 'WRONG_TARGET', '请核对测试版本。');
+  if (data.checks === undefined) return;
   const checks = selection(issue, data);
   requireThat(!coverage(issue).some(row => row.regression && checks.includes(row.criterion)),
     'REGRESSION_REQUIRED', '沿用的回归用例需要在当前提交重新运行。');
