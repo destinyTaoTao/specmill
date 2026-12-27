@@ -19,14 +19,22 @@ export function paths(items: unknown, min: number) {
     return path;
   });
 }
-export function plans(value: unknown): TaskPlan[] {
+export function plans(value: unknown, criteria?: number): TaskPlan[] {
   const tasks = list(value, '开发任务', 4, 1).map(item => {
     const data = object(item);
     const files = paths(data.files, 1);
     const context = paths(data.context ?? [], 0);
     const inputs = paths(data.inputs ?? [], 0);
+    // A clarification can still be reordered or edited before confirmation.
+    const checks = criteria === undefined || data.checks === undefined ? [] :
+      list(data.checks, '负责标准', criteria).map(n => {
+        requireThat(typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= criteria,
+          'INVALID_INPUT', '请选择当前版本的验收标准。', 400);
+        return n;
+      });
+    requireThat(new Set(checks).size === checks.length, 'INVALID_INPUT', '同一任务不能重复选择标准。', 400);
     return { title: field(data.title, '任务名', 160), instructions: field(data.instructions, '任务说明', 4000, false),
-      worker: worker(data.worker), files, context, ...(inputs.length ? { inputs } : {}) };
+      worker: worker(data.worker), files, context, ...(inputs.length ? { inputs } : {}), ...(checks.length ? { checks } : {}) };
   });
   requireThat(!overlappingFile(tasks), 'FILE_OVERLAP', '同一轮不能重复分配文件或重叠路径，请把它们分给同一个任务。', 400);
   const problem = inputProblem(tasks);

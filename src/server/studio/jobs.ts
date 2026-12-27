@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { outcome, testsReady } from '../../shared/studio-checks.js';
+import { coverage, outcome, testsReady } from '../../shared/studio-checks.js';
 import { comparisonState } from '../../shared/studio-comparison.js';
 import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../shared/studio-inputs.js';
 import { reviewEvidence } from '../../shared/studio-handoff.js';
@@ -65,7 +65,7 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
         'INVALID_INPUT', '请选择继续开发或只执行一项任务。', 400);
       if (!round.tasks.length) {
         requireThat(data.index === undefined && !data.resume, 'NO_TASKS', '请先确认开发分工。');
-        round.tasks = plans(data.tasks).map(plan => ({ ...plan, status: 'waiting' }));
+        round.tasks = plans(data.tasks, issue.criteria.length).map(plan => ({ ...plan, status: 'waiting' }));
         delete issue.suggestions;
       } else {
         requireThat(!data.tasks, 'PLAN_LOCKED', '本轮任务已经分配，请重试失败项或变更需求。');
@@ -337,13 +337,17 @@ class Work {
   }
   private async plan(worker: Engine) {
     const round = this.initial.rounds.at(-1)!;
-    const { paths } = round.parent ? await this.repo.files(round.parent) : await catalog(this.source);
+    const { paths, base } = round.parent ? await this.repo.files(round.parent) : await catalog(this.source);
+    requireThat(this.input.base === undefined || this.input.base === base, 'BASE_MOVED',
+      '开发起点已变化。未发送文件名，请刷新后重新拆分。');
     const data = await this.agents.run('plan', worker, this.db.root, planPrompt, {
       spec: spec(this.initial), requiredFixes: round.reason, files: paths.slice(0, 600), available: this.agents.status(),
+      newCriteria: coverage(this.initial).filter(row => !row.regression).map(row => row.criterion),
     }, this.signal);
-    const tasks = plans(data.tasks);
+    const tasks = plans(data.tasks, this.initial.criteria.length);
     this.save(issue => {
       issue.suggestions = tasks;
+      issue.rounds.at(-1)!.planBase = base;
       event(issue, '提出开发分工', tasks.map(t => t.title).join('、'), workerNames[worker], data.evidence);
     }, true);
   }
@@ -354,7 +358,7 @@ class Work {
   }
   private async develop(collect: boolean) {
     const round = this.initial.rounds.at(-1)!;
-    const base = await this.repo.prepare(this.source, this.initial, this.signal, this.input.base);
+    const base = await this.repo.prepare(this.source, this.initial, this.signal, this.input.base ?? round.planBase);
     if (!this.initial.base) {
       this.save(issue => {
         issue.base = base;
@@ -409,7 +413,7 @@ class Work {
         const files = readSources(directory, task);
         const response = await this.agents.run('develop', task.worker, directory, developPrompt, {
           spec: spec(this.initial), title: task.title, instructions: task.instructions, requiredFixes: round.reason, files,
-          inputs: task.inputs,
+          inputs: task.inputs, checks: task.checks,
           parallelTasks: round.tasks.filter((_, i) => i !== index).map(t => ({ title: t.title, files: t.files })),
         }, this.signal);
         summary = field(response.summary, '开发说明', 3000);

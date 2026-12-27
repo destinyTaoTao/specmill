@@ -80,7 +80,8 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
     case 'savePlan':
       atStage(issue, 'develop');
       requireThat(!issue.rounds.at(-1)?.tasks.length, 'PLAN_LOCKED', '已启动开发，不能覆盖本轮任务。');
-      issue.suggestions = plans(data.tasks);
+      issue.suggestions = plans(data.tasks, issue.criteria.length);
+      if (data.base !== undefined) issue.rounds.at(-1)!.planBase = field(data.base, '分工起点', 64);
       event(issue, '保存开发分工', issue.suggestions.map(t => t.title).join('、'));
       break;
     case 'replan': {
@@ -88,7 +89,7 @@ export function update(issue: Ticket, data: Input, store: StudioStore, fromCli =
       const current = issue.rounds.at(-1);
       requireThat(current?.tasks.length && !current.target, 'NO_TASKS', '当前分工还可以直接编辑。');
       const reason = field(data.reason, '调整原因', 2000);
-      issue.suggestions = plans(current.tasks);
+      issue.suggestions = plans(current.tasks, issue.criteria.length);
       newRound(issue, current.reason);
       event(issue, '重新分配开发任务', reason);
       break;

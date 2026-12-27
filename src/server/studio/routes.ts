@@ -162,12 +162,23 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
         }
       }
       let verifiedStart: string | undefined;
-      if (!suffix && (input.kind === 'develop' || input.kind === 'plan')) {
+      let stalePlan = false;
+      if (!suffix && (input.kind === 'develop' || input.kind === 'plan' || input.kind === 'savePlan')) {
         const current = db().read(id);
-        if (current.previous && !current.base && current.version === input.expectedVersion) {
+        const round = current.rounds.at(-1);
+        if (current.version === input.expectedVersion && current.stage === 'develop' && round && !round.tasks.length) {
           const source = db().project(current.projectId).repo;
-          const commit = await head(source);
-          if (await continuation(current, source, commit) === 'included') verifiedStart = commit;
+          const follow = current.previous && !current.base && input.kind !== 'savePlan';
+          const checkPlan = (input.kind === 'savePlan' && input.base !== undefined) ||
+            (input.kind === 'develop' && (input.base !== undefined || round.planBase));
+          if (follow || checkPlan) {
+            const commit = round.parent || (source && await head(source));
+            if (follow && await continuation(current, source, commit) === 'included') verifiedStart = commit;
+            // Do not lock editable tasks on a known stale preview. prepare()
+            // still checks the selected commit when opening the private clone.
+            stalePlan = !!checkPlan && (!commit || (input.base !== undefined && input.base !== commit) ||
+              (input.kind === 'develop' && !!round.planBase && round.planBase !== commit));
+          }
         }
       }
       let launch = false;
@@ -178,6 +189,7 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
           requireThat(verifiedStart && verifiedStart === input.base, 'CHOOSE_START',
             '请先核对上次交付与项目提交，然后选择开发起点。');
         }
+        requireThat(!stalePlan, 'BASE_MOVED', '开发起点已变化。请刷新后核对新提交，再保存分工或重新拆分。');
         launch = !suffix && jobs().prepare(issue, input);
         if (!launch) update(issue, input, db(), !!suffix);
         return db().save(issue);

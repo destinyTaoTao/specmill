@@ -21,6 +21,8 @@ export type Requirement = { goal: string; scope: string; criteria: string[]; que
 export type Revision = Requirement & { revision: number; title: string; reason: string; at: string };
 export type TaskPlan = {
   title: string; worker: Worker; files: string[]; instructions: string;
+  /** One-based assignments within this requirement revision. Never evidence. */
+  checks?: number[];
   /** Read-only files at the start of the round, or from a peer's completed task, respectively. */
   context?: string[]; inputs?: string[];
 };
@@ -58,6 +60,8 @@ export type Review = {
 };
 export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
+  /** Commit used to propose or save the assignment, before creating a checkout. */
+  planBase?: string;
   /** Verify existing files at the project's pinned commit without a patch. */
   baseline?: true;
   suggestedRunner?: TestRunner;

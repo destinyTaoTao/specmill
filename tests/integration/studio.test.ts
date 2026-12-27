@@ -970,6 +970,69 @@ it('deduplicates an active generation and rejects stale writes across cancellati
   await call(path + '/notes', { message: '进展', expectedVersion: stopped.version - 1 }, 409, true);
 }, 20000);
 
+it('keeps planned criteria separate from evidence across planning, editing and execution', async () => {
+  const { base, act, run, path } = await repoTicket();
+  const tasks = [{ ...plans[0], checks: [1] }, { ...plans[1], inputs: ['sum.cjs'], checks: [1] }];
+  const calls: string[] = [];
+  ask = async ({ purpose, prompt, worker }) => {
+    calls.push(purpose);
+    const data = JSON.parse(prompt.split('\nDATA\n').at(-1)!);
+    if (purpose === 'plan') {
+      expect(data).toMatchObject({ newCriteria: [1], requiredFixes: '' });
+      return JSON.stringify({ tasks });
+    }
+    expect(data.checks).toEqual([1]);
+    if (worker === 'pi') expect(data.files).toContainEqual({ path: 'sum.cjs', writable: false, content: 'module.exports = (a,b) => a+b;\n' });
+    return JSON.stringify({ summary: '修改完成', edits: [worker === 'pi' ? { path: 'sum.test.cjs', content: testCode } :
+      { path: 'sum.cjs', content: 'module.exports = (a,b) => a+b;\n' }] });
+  };
+  const proposed = await run('plan', { worker: 'codex', includePaths: true, base });
+  expect(proposed.suggestions).toMatchObject(tasks);
+  expect(proposed.documents['03-开发.md']).toContain('负责标准 1');
+  expect(proposed.rounds[0].tasks).toEqual([]);
+  expect(calls).toEqual(['plan']);
+  for (const checks of [[0], [1, 1], [2], ['1'], [0.5], null]) {
+    for (const kind of ['savePlan', 'develop']) await act(kind, { tasks: [{ ...plans[0], checks }], base }, 400);
+  }
+  await act('savePlan', { tasks, base });
+  const stored = await call(path);
+  expect(stored.suggestions).toMatchObject(tasks);
+  const started = await run('develop', { tasks: stored.suggestions, base });
+  expect(started.rounds[0].tasks).toMatchObject(tasks);
+  expect(started.documents['03-开发.md']).toContain('负责标准 1');
+  expect(started.rounds[0].evidence ?? []).toEqual([]);
+  expect(calls).toEqual(['plan', 'develop', 'develop']);
+}, 20000);
+
+it('pins the planned files before sharing and keeps a changed starting point editable', async () => {
+  const { base, repo, path, act, run } = await repoTicket();
+  let calls = 0;
+  const tasks = [{ ...plans[0], worker: 'manual', checks: [1] }];
+  ask = async () => { calls++; return JSON.stringify({ tasks }); };
+  await act('plan', { worker: 'codex', base }, 400);
+  const propose = () => run('plan', { worker: 'codex', base, includePaths: true }, true);
+  const first = await propose();
+  expect(first.rounds[0]).toMatchObject({ planBase: base });
+  expect(first.documents['NEXT.md']).toContain(base);
+  await writeFile(join(repo, 'later.cjs'), 'new');
+  git(repo, 'add', 'later.cjs'); git(repo, 'commit', '-qm', 'change catalog');
+  const next = git(repo, 'rev-parse', 'HEAD');
+  expect((await propose()).errorCode).toBe('BASE_MOVED');
+  expect(calls).toBe(1);
+  for (const request of [{ tasks }, { base, tasks }, { base: next, tasks }]) {
+    expect(await act('develop', request, 409)).toMatchObject({ code: 'BASE_MOVED' });
+  }
+  expect(await act('savePlan', { base, tasks }, 409)).toMatchObject({ code: 'BASE_MOVED' });
+  const untouched = await call(path);
+  expect(untouched.rounds[0].tasks).toEqual([]);
+  expect(untouched.suggestions).toEqual(first.suggestions);
+  expect((await act('savePlan', { base: next, tasks })).rounds[0]).toMatchObject({ planBase: next });
+  const started = await run('develop', { base: next, tasks });
+  expect(started.base).toBe(next);
+  expect(started.rounds[0].tasks[0].status).toBe('manual');
+  expect(calls).toBe(1);
+}, 20000);
+
 it('plans from the confirmed scope, persists editable assignments, and keeps indexed Markdown for each revision', async () => {
   const { act, run, path, project } = await repoTicket();
   ask = async ({ purpose, prompt }) => {

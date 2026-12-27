@@ -78,6 +78,7 @@ export const refinePrompt = [
   'Format: {"goal":"...","scope":"...","criteria":["..."],"questions":["..."],"tasks":[{"title":"...","instructions":"...","files":["..."],"worker":"codex"}]}. worker must be "codex" or "pi". If repository context is insufficient use tasks: [].',
 ].join('\n');
 export const developPrompt = [
+  'If checks is present, it lists the 1-based spec.criteria assigned to this task. Implement your part of those checks within the allowed files. Use the original indices, never renumber or claim test results.',
   'For any 1-based spec.regressionCriteria keep the original tests, names, markers and assertions unchanged. Only add new tests for new behavior.',
   'Implement just the assigned task, including the requested fixes, against the given file contents. Files named in inputs are the actual read-only results of completed peer tasks. Only edit files with writable=true. Use exact relative paths and preserve existing public APIs unless required.',
   'If assigned tests, prefix Node test titles or Python unittest method docstrings with the corresponding spec.testMarkers entry and one space. Use the exact marker only for an acceptance criterion the case directly checks. Use distinct titles and meaningful assertions. Never claim coverage through a title alone.',
@@ -86,10 +87,11 @@ export const developPrompt = [
   'Format: {"summary":"what changed","edits":[{"path":"name.ext","content":"complete contents with newlines"}]}',
 ].join('\n');
 export const planPrompt = [
-  'Plan 1-4 small tasks for the confirmed spec and required fixes. Use actual repository paths. If the work can be split safely, assign implementation and automatic tests to two different tasks and agree on the function/API boundary explicitly in both instructions.',
+  'Decompose the confirmed spec into 1-4 concrete changes. On repair, narrow the plan to requiredFixes. No unchanged or review-only tasks. Use actual repository paths and add files only if needed. Separate implementation and automatic tests, agree on the function/API boundary explicitly in both instructions.',
+  'For each task set checks to the relevant 1-based indices in spec.criteria. Assign each newCriteria index to its implementation and its tests where applicable. Preserve all regressionCriteria and existing tests. Use original indices, never renumber. Leave any unclear item unassigned instead of inventing a requirement.',
   'A file can only have one writer. Choose the minimal editable files. Use context for existing read-only files at the start of the round. Only if a task needs a peer’s new result, put the exact path from that peer’s files in inputs instead. It will wait for that file and read it. No cycles. Prefer independent tasks when possible.',
-  'Include concrete instructions for every task. If codex and pi are available use both when splitting tasks. Do not execute anything.',
-  'Format: {"tasks":[{"title":"...","instructions":"...","files":["path/to/source.ext"],"context":[],"inputs":[],"worker":"codex"}]}. Workers may be codex, pi or manual.',
+  'Write concise action titles and self-contained instructions for the assigned developer. If available, prefer codex for implementation and pi for tests. Only assign available workers, or manual. Do not execute anything.',
+  'Format: {"tasks":[{"title":"...","instructions":"...","files":["path/to/source.ext"],"context":[],"inputs":[],"checks":[1],"worker":"codex"}]}.',
 ].join('\n');
 const regressionContext = 'The diff is the net change from the original base. A test restored exactly to its original form is absent from that diff. For each criterion, criteriaEvidence.regression.passed counts all required prior cases matched uniquely by suite and name and passing again on target. restored counts those previously missing or not passing on the parent round. Treat requiredFixes as history. Check for weakened assertions and concrete regressions, but do not infer a missing test from its absence in a net diff.';
 export const reviewPrompt = [

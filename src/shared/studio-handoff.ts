@@ -71,7 +71,8 @@ export function testHandoff(ticket: TicketView, runner: string) {
 export function referenceNotes(tasks: (TaskPlan & { commit?: string })[], task: TaskPlan) {
   const results = taskInputs(tasks, task).map(({ path, from }) =>
     '- ' + path + '（任务 ' + (from + 1) + ' · ' + (tasks[from].commit ?? '等待完成') + '）');
-  return join(!!task.context?.length && '起点只读参考\n- ' + task.context.join('\n- '),
+  return join(!!task.checks?.length && '负责标准 ' + task.checks.join('、') + '（计划分工，仍需验证）',
+    !!task.context?.length && '起点只读参考\n- ' + task.context.join('\n- '),
     !!results.length && '本轮只读参考\n' + results.join('\n'));
 }
 export function developmentHandoff(ticket: TicketView, task: DevelopmentTask) {

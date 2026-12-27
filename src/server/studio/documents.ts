@@ -116,6 +116,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
       'JUnit 测试方法名可按相同顺序加前缀 ' + javaMarkers(ticket).join('、') + '。请保留原失败方法名以便复测。');
   const dev = ticket.rounds.map(r => development(r, r === current && ticket.stage === 'develop' && !ticket.archived));
   const plan = ticket.suggestions?.length ? join('## 待确认的开发分工',
+    current?.planBase && '分工起点 ' + current.planBase,
     ...ticket.suggestions.map((t, i, tasks) => join('### ' + (i + 1) + '. ' + t.title + ' · ' + workerNames[t.worker], t.instructions,
       '可修改\n' + bullets(t.files), referenceNotes(tasks, t)))) : '';
   const checks = ticket.rounds.filter(r => r.tests.length || r.resolutions?.length).map(r => join(tests(r), evidence(ticket, r)));
