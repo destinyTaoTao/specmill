@@ -225,6 +225,11 @@ test('Petclinic: run three changes through real development, restart, isolated f
         await capture(id + '-retest');
         await page.setViewportSize({ width: 360, height: 820 });
         await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360);
+        if (failed.some(r => r.tests[0].report?.failed)) {
+          await expect(page.getByText('标准 32 补测通过', { exact: true })).toBeVisible();
+          await expect(page.locator('.workflow').getByText(spec.checks[2], { exact: true })).toBeVisible();
+          await expect(button('确认补测并继续')).toBeInViewport({ ratio: 1 });
+        }
         await capture(id + '-retest-mobile');
         await page.setViewportSize({ width: 1440, height: 960 });
         const resumed = await submit('确认补测并继续', 'confirmFlow');

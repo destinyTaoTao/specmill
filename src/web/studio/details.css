@@ -152,6 +152,9 @@
 .resolution > div .test-log p { margin: 3px 0; }
 .test-log summary { color: var(--text); font-size: 13px; }
 .test-log summary span { font-weight: 600; padding-right: 8px; }
+.flow-retest { gap: 14px; overflow-wrap: anywhere; }
+.flow-retest .test-log { border: none; padding: 4px 0; }
+.flow-retest .test-log summary { color: var(--muted); }
 .maven-failures { margin: 5px 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .maven-failures p { font-family: Consolas, monospace; font-size: 12px; }
 .maven-rows { margin: 8px 0; }

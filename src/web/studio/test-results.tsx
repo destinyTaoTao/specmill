@@ -4,12 +4,14 @@ import type { TestResult } from '../../shared/studio';
 import { stamp } from './api';
 import { Btn, Callout, Dialog, useStudio } from './ui';
 
-export function TestLog({ result, open = false }: { result: TestResult; open?: boolean }) {
+export function TestLog({ result, open = false, priorRound }: { result: TestResult; open?: boolean; priorRound?: number }) {
   const [details, setDetails] = useState(open);
   const cases = result.report?.cases;
+  const line = <><span className={result.passed ? 'green' : 'red'}>{outcome(result)}</span>
+    {result.source === 'manual' ? '手动记录' : result.command}{result.report && ' · ' + countLabel(result.report)} · {stamp(result.at)}</>;
   return <details className="test-log" open={open} onToggle={e => setDetails(e.currentTarget.open)}>
-    <summary><span className={result.passed ? 'green' : 'red'}>{outcome(result)}</span>
-      {result.source === 'manual' ? '手动记录' : result.command}{result.report && ' · ' + countLabel(result.report)} · {stamp(result.at)}</summary>
+    <summary>{priorRound ? <>查看第 {priorRound} 轮原失败 · <code>{result.target.slice(0, 9)}</code></> : line}</summary>
+    {priorRound && <><p>{line}</p><MavenFailures result={result} verified/></>}
     {result.source === 'manual' && <p>{result.command}</p>}
     {details && cases?.some(c => c.suite) && <details className="maven-rows">
       <summary>查看 {cases.length} 个用例</summary>

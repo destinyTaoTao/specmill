@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { canContinueFlow, criteriaLimit, jobNames, workerNames, type Engine } from '../../shared/studio';
-import { coverage, flowRetests, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
+import { caseLabel, coverage, flowRetests, nextTestAction, recommendedTest, regressionGaps, repeatCommand, testCommands } from '../../shared/studio-checks';
 import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
-import { FailedChecks, FailureHistory, MavenFailures, TestLog } from './test-results';
+import { FailedChecks, FailureHistory, TestLog } from './test-results';
 import { Comparison } from './comparison';
 import { CodeDiff } from './detail';
 import { Development } from './development';
@@ -287,18 +287,24 @@ function ResumeFlow({ manual }: { manual: () => void }) {
   const saved = round.tasks.filter(task => task.status === 'done').length;
   const done = review?.state === 'discussing' ? review.votes.at(-1) : review?.opinions;
   const fallback = <Btn kind="link" disabled={busy} onClick={manual}>分步处理</Btn>;
-  if (retests.length) return <div className="vertical">
+  if (retests.length) return <div className="vertical flow-retest">
     <div>
       <h2>核对补测结果</h2>
       <p>第 {round.number} 轮 · <code>{round.target!.slice(0, 9)}</code> 已重新运行 Maven。</p>
       <TestLog result={round.tests.at(-1)!}/>
     </div>
-    {retests.map(entry => <div key={entry.key}>
-      <span className="muted">原失败 · 第 {entry.round} 轮 · <code>{entry.test.target.slice(0, 9)}</code></span>
-      {ticket.rounds[entry.round]?.formatted && <p className="green">已整理 {ticket.rounds[entry.round].formatted!.length} 个文件的 Java 格式</p>}
-      <MavenFailures result={entry.test} verified/>
-      <TestLog result={entry.test}/>
-    </div>)}
+    {retests.map(entry => {
+      const formatted = ticket.rounds[entry.round]?.formatted;
+      const failed = entry.test.report?.cases?.filter(c => c.status === 'failed').map(caseLabel) ?? [];
+      const matches = coverage(ticket).filter(row => row.proof?.names?.some(name => failed.includes(name)));
+      const check = failed.length === 1 && matches.length === 1 ? matches[0] : undefined;
+      return <div key={entry.key}>
+        <b className="green">{formatted ? '已整理 ' + formatted.length + ' 个文件的 Java 格式' :
+          check ? '标准 ' + check.criterion + ' 补测通过' : '原失败已补测通过'}</b>
+        {check && <p>{check.text}</p>}
+        <TestLog result={entry.test} priorRound={entry.round}/>
+      </div>;
+    })}
     <p className="hint">确认上述 {retests.length} 次失败已解决，允许用旧版对照并继续由 Codex 和 Pi 评审。{retry === 'available' && '无效回复可重试一次。'}</p>
     <div className="buttons">{fallback}
       <Btn kind="primary" disabled={busy} onClick={() => act('confirmFlow', { ...approval,
