@@ -186,7 +186,7 @@ export class Jobs {
     const done = work.start().catch(error => {
       const issue = this.db.read(id);
       if (issue.job?.id !== job.id) return;
-      interrupt(issue, abort.signal.aborted ? '已停止。完成的工作已保留，可继续未完成的任务。' : messageOf(error));
+      interrupt(issue, abort.signal.aborted ? '已停止。完成的工作已保留，可继续未完成的任务。' : messageOf(error), work.planReceipt);
       if (!abort.signal.aborted && error instanceof StudioError) issue.errorCode = error.code;
       this.db.save(issue);
       this.db.view(id);
@@ -199,6 +199,8 @@ export class Jobs {
 }
 
 class Work {
+  // Even malformed plans can incur costs. Only trust the CLI receipt.
+  planReceipt?: AgentRun;
   private source: string;
   private repo!: Repository;
   constructor(private db: StudioStore, private agents: Agents, private initial: Ticket,
@@ -346,8 +348,8 @@ class Work {
       ...confirmed.criteria, ...confirmed.questions.map(q => q.answer), round.reason].join('\n'));
     const data = await this.agents.run('plan', worker, this.db.root, planPrompt, {
       spec: confirmed, requiredFixes: round.reason, files, available: this.agents.status(), newCriteria,
-    }, this.signal);
-    const tasks = plans(data.tasks, this.initial.criteria.length);
+    }, this.signal, receipt => { this.planReceipt = receipt; });
+    const tasks = plans(data.tasks, this.initial.criteria.length, 'planner');
     for (const task of tasks) {
       // Models sometimes assign every retained check to an implementation.
       // Filter the initial suggestion only. Repairs and owner edits may need them.

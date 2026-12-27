@@ -16,13 +16,13 @@ export function event(issue: Ticket, title: string, detail = '', actor = '我', 
   issue.events.push({ version: issue.version, revision: issue.revision, round: issue.rounds.at(-1)?.number,
     stage: issue.stage, at: issue.updatedAt, title, detail, actor, run });
 }
-export function interrupt(issue: Ticket, reason: string) {
+export function interrupt(issue: Ticket, reason: string, run?: AgentRun) {
   for (const task of issue.rounds.at(-1)?.tasks ?? []) {
     if (task.status === 'running') { task.status = 'error'; task.error = reason; }
   }
   delete issue.job;
   issue.error = reason;
-  event(issue, '任务已停止', reason, '系统');
+  event(issue, '任务已停止', reason, '系统', run);
 }
 function summary(ticket: Ticket): TicketSummary {
   const { id, projectId, number, title, priority, stage, version, updatedAt, job, error, archived } = ticket;

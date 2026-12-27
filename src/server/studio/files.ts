@@ -34,12 +34,16 @@ export function planningFiles(paths: string[], request: string) {
   }
   return [...exact, ...related, ...rest].slice(0, 600);
 }
-export function plans(value: unknown, criteria?: number): TaskPlan[] {
+export function plans(value: unknown, criteria?: number, source: 'owner' | 'planner' = 'owner'): TaskPlan[] {
   const tasks = list(value, '开发任务', 4, 1).map(item => {
     const data = object(item);
     const files = paths(data.files, 1);
-    const context = paths(data.context ?? [], 0);
-    const inputs = paths(data.inputs ?? [], 0);
+    const references = paths(data.context ?? [], 0);
+    const requested = paths(data.inputs ?? [], 0);
+    // Only for a model draft. An explicit dependency must still wait for the
+    // producer. Collapse exact repeats, never guess across case or path aliases.
+    const inputs = source === 'planner' ? [...new Set(requested)] : requested;
+    const context = source === 'planner' ? references.filter(path => !inputs.includes(path)) : references;
     // A clarification can still be reordered or edited before confirmation.
     const checks = criteria === undefined || data.checks === undefined ? [] :
       list(data.checks, '负责标准', criteria).map(n => {

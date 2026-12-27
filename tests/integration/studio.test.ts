@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, link, unlink, rename, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Ask } from '../../src/server/studio/agents.js';
+import type { Ask, StudioOptions } from '../../src/server/studio/agents.js';
+import * as executor from '../../src/server/workflow/executor.js';
 import type { TicketView } from '../../src/shared/studio.js';
 import { developmentHandoff } from '../../src/shared/studio-handoff.js';
 import { join } from 'node:path';
@@ -18,8 +19,8 @@ const origin = 'http://' + host;
 let cookie: string;
 let ask: Ask;
 
-async function boot() {
-  server = await buildApp({ dataDir: join(root, 'data'), port: 43408, ownerToken: 'owner', agentToken: 'agent', studio: { ask: (input, signal) => ask(input, signal) } });
+async function boot(studio: StudioOptions = { ask: (input, signal) => ask(input, signal) }) {
+  server = await buildApp({ dataDir: join(root, 'data'), port: 43408, ownerToken: 'owner', agentToken: 'agent', studio });
   const login = await server.inject({ method: 'POST', url: '/api/v1/session', headers: { origin, host }, payload: { token: 'owner' } });
   expect(login.statusCode).toBe(200);
   cookie = String(login.headers['set-cookie']).split(';')[0];
@@ -1014,6 +1015,59 @@ it('prioritizes requested paths in a bounded planning prompt and preserves the l
   }
   expect(prompts).toHaveLength(4);
 }, 30000);
+
+it('uses a peer result once when the planner also lists its starting file, keeping owner input strict', async () => {
+  const { act, run, base } = await repoTicket();
+  const tasks = [plans[0], { ...plans[1], context: ['README.md', 'sum.cjs'], inputs: ['sum.cjs', 'sum.cjs'] }];
+  let calls = 0;
+  ask = async () => { calls++; return JSON.stringify({ tasks }); };
+  const propose = () => run('plan', { worker: 'pi', base, includePaths: true }, true);
+  const plan = await propose();
+  expect(plan.error).toBeUndefined();
+  expect(plan.suggestions?.[1]).toMatchObject({ context: ['README.md'], inputs: ['sum.cjs'] });
+  expect(plan.rounds[0].tasks).toEqual([]);
+  expect(calls).toBe(1);
+  for (const kind of ['savePlan', 'develop'])
+    expect(await act(kind, { tasks, base }, 400)).toMatchObject({ code: 'INVALID_DEPENDENCY' });
+  tasks[1] = { ...plans[1], context: ['Sum.cjs'], inputs: ['sum.cjs'] };
+  expect((await propose()).errorCode).toBe('INVALID_DEPENDENCY');
+  tasks[1] = { ...plans[1], context: ['README.md'], inputs: ['README.md'] };
+  expect((await propose()).errorCode).toBe('INVALID_DEPENDENCY');
+  tasks[1] = { ...plans[1], context: ['sum.cjs'], inputs: ['sum.cjs'] };
+  tasks[0] = { ...plans[0], context: [], inputs: ['sum.test.cjs'] };
+  const cyclic = await propose();
+  expect(cyclic.errorCode).toBe('INVALID_DEPENDENCY');
+  expect(cyclic.suggestions).toEqual(plan.suggestions);
+  expect(calls).toBe(4);
+});
+
+it('counts completed planner calls even if their reply cannot be used, without counting rejections before sending', async () => {
+  const { base, run, act, path } = await repoTicket();
+  await server.close();
+  vi.stubEnv('SPECMILL_CODEX_BIN', process.execPath);
+  const evidence = { executor: 'codex', protocol: 1, durationMs: 123, usage: { inputTokens: 42, outputTokens: 7 } } as const;
+  const cli = vi.spyOn(executor, 'askAgent').mockResolvedValue({ output: JSON.stringify({ tasks: plans }), evidence });
+  try {
+    await boot({});
+    await act('plan', { worker: 'codex', base, includePaths: false }, 400);
+    expect(cli).not.toHaveBeenCalled();
+    const propose = () => run('plan', { worker: 'codex', base, includePaths: true }, true);
+    const first = await propose();
+    expect(first.error).toBeUndefined();
+    for (const output of ['bad-json', JSON.stringify({ tasks: [{ ...plans[0], inputs: ['ghost.cjs'] }] })]) {
+      cli.mockResolvedValueOnce({ output, evidence });
+      const failed = await propose();
+      expect(failed.error).toBeTruthy();
+      expect(failed.events.at(-1)?.run).toEqual(evidence);
+      expect(failed.suggestions).toEqual(first.suggestions);
+      expect(failed.rounds[0].tasks).toEqual([]);
+    }
+    await server.close(); await boot();
+    const next: TicketView = await call(path);
+    expect(next.events.flatMap(event => event.run ?? [])).toEqual([evidence, evidence, evidence]);
+    expect(cli).toHaveBeenCalledTimes(3);
+  } finally { cli.mockRestore(); vi.unstubAllEnvs(); }
+});
 
 it('keeps planned criteria separate from evidence across planning, editing and execution', async () => {
   const { base, act, run, path } = await repoTicket();

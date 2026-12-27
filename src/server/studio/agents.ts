@@ -46,7 +46,8 @@ export class Agents {
     requireThat(worker === 'manual' || this.status()[worker], 'NO_AGENT',
       workerNames[worker] + ' 未配置。可切换执行者或选择手动接手。');
   }
-  async run(purpose: Invocation['purpose'], worker: Engine, repo: string, instruction: string, data: unknown, signal: AbortSignal) {
+  async run(purpose: Invocation['purpose'], worker: Engine, repo: string, instruction: string, data: unknown, signal: AbortSignal,
+    received?: (run: AgentRun) => void) {
     this.check(worker);
     signal.throwIfAborted();
     const prompt = [
@@ -64,6 +65,7 @@ export class Agents {
       if ('error' in result) throw new StudioError('AGENT_FAILED', result.error);
       raw = result.output;
       evidence = result.evidence;
+      received?.(evidence);
     }
     signal.throwIfAborted();
     try {
@@ -89,7 +91,7 @@ export const developPrompt = [
 export const planPrompt = [
   'Decompose the confirmed spec into 1-4 concrete changes. On repair, narrow the plan to requiredFixes. No unchanged or review-only tasks. Use actual repository paths and add files only if needed. Separate implementation and automatic tests, agree on the function/API boundary explicitly in both instructions.',
   'For each task set checks to the relevant 1-based indices in spec.criteria. Assign each newCriteria index to its implementation and its tests where applicable. Use only indices in newCriteria unless repairing a regression in requiredFixes. Existing tests and regressionCriteria are preserved and checked separately. Use original indices, never renumber. Leave any unclear item unassigned instead of inventing a requirement.',
-  'A file can only have one writer. Choose the minimal editable files. Use context for existing read-only files at the start of the round. Only if a task needs a peer’s new result, put the exact path from that peer’s files in inputs instead. It will wait for that file and read it. No cycles. Prefer independent tasks when possible.',
+  'A file can only have one writer. Choose the minimal editable files. Use context for existing read-only files at the start of the round. Only if a task needs a peer’s new result, put the exact path from that peer’s files in inputs instead. Within each task list a path only once across files, context and inputs. Each input waits for its producer. No cycles. Prefer independent tasks when possible.',
   'Write concise action titles and self-contained instructions for the assigned developer. If available, prefer codex for implementation and pi for tests. Only assign available workers, or manual. Do not execute anything.',
   'Format: {"tasks":[{"title":"...","instructions":"...","files":["path/to/source.ext"],"context":[],"inputs":[],"checks":[1],"worker":"codex"}]}.',
 ].join('\n');
