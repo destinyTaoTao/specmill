@@ -58,6 +58,9 @@ function tests(ticket: Ticket, round: Round, latestOnly = false) {
       '### ' + outcome(test) + ' · ' + round.number + '/' + (i + 1) + ' · ' +
         (test.source === 'runner' ? '本机运行' : '人工记录') + ' · ' + test.at,
       '测试版本 ' + test.target, test.command, test.report && countLabel(test.report),
+      test.durationMs !== undefined && '命令与报告用时 ' + duration(test.durationMs),
+      test.feedback && '相关用例反馈 · ' + duration(test.feedback.elapsedMs) + ' · ' + test.feedback.suites.join('、'),
+      test.report?.slowest && '最慢测试类 · ' + test.report.slowest.suite + ' · ' + duration(test.report.slowest.durationMs),
       ...(test.report?.cases ?? []).filter(c => c.suite && c.status === 'failed').slice(0, 10)
         .map(c => ['    失败用例 ' + caseLabel(c), failureLocation(ticket, test, c)].filter(Boolean).join(' · ')),
       output.split('\n').map(l => '    ' + l).join('\n'));
@@ -145,6 +148,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
   });
   const log = ticket.events.map(event => '### ' + event.version + ' · ' + event.title + '\n\n' +
     event.actor + ' · ' + steps[event.stage] + ' · ' + event.at +
+    (event.step ? ' · 步骤用时 ' + duration(event.step.durationMs) : '') +
     (event.run ? ' · ' + (event.run.model ?? event.run.executor) + ' · ' + event.run.durationMs + ' ms' : '') +
     (event.detail ? '\n\n' + event.detail : ''));
   const active = !ticket.archived && ticket.stage !== 'clarify' && current?.revision === ticket.revision ? current : undefined;

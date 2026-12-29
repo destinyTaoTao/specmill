@@ -115,7 +115,9 @@ final class Surefire extends SimpleFileVisitor<Path> {
         check(data.length <= limit && bytes <= 64 * 1024 * 1024);
         Element suite = reader.parse(new ByteArrayInputStream(data)).getDocumentElement();
         check(suite.getTagName().equals("testsuite"));
-        marked(suite.getAttribute("name"));
+        String suiteName = marked(suite.getAttribute("name"));
+        String seconds = suite.getAttribute("time");
+        long duration = seconds.matches("[0-9]{1,5}(\\.[0-9]{1,9})?") ? Math.round(Double.parseDouble(seconds) * 1000) : 0;
         for (String key : new String[]{"disabled", "flakes"}) {
             check(!suite.hasAttribute(key) || suite.getAttribute(key).equals("0"));
         }
@@ -146,7 +148,8 @@ final class Surefire extends SimpleFileVisitor<Path> {
             }
             String id = module.isEmpty() ? owner : module + ":" + owner;
             check(!name.isBlank() && name.length() <= 300 && id.length() <= 500);
-            System.out.println(status + "\t" + encode(id) + "\t" + encode(name) + "\t" + line);
+            long suiteMs = count == 1 && suiteName.equals(owner) ? duration : 0;
+            System.out.println(status + "\t" + encode(id) + "\t" + encode(name) + "\t" + line + "\t" + suiteMs);
         }
         check(suite.getAttribute("tests").equals(Integer.toString(count))
             && suite.getAttribute("failures").equals(Integer.toString(failed))

@@ -39,7 +39,11 @@
 .overview dl { display: grid; grid-template-columns: 82px minmax(0,1fr); row-gap: 14px; font-size: 13px; margin-top: 20px; }
 .overview dt { color: var(--sub); }
 .overview dd { color: var(--text); }
-.overview .criteria { margin-top: 17px; }
+.overview .criteria, .execution-time { margin-top: 17px; }
+.overview .execution-time dl { grid-template-columns: 1fr auto; gap: 6px; margin: 10px 0; }
+.execution-time dd { text-align: right; font-variant-numeric: tabular-nums; }
+.last-duration { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.last-duration p + p { margin-top: 4px; }
 .versions { min-width: 0; overflow-wrap: anywhere; }
 .versions section { padding: 18px 0; border-bottom: 1px solid var(--line); }
 .versions section:first-child { padding-top: 0; }

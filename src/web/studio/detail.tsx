@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { duration, executionTiming } from '../../shared/studio-diagnostics';
 import { canVerifyExisting, nextStep, priorities, stages, steps, ticketKey, type Activity, type Stage } from '../../shared/studio';
 import { countLabel, coverage, outcome, repairHint } from '../../shared/studio-checks';
 import { formattingRepair } from '../../shared/studio-assignment';
@@ -59,6 +60,7 @@ function Timeline({ short = false }: {short?: boolean}) {
       <b>{event.title}</b>
       <div className="event-info">{event.actor}<i/> {stamp(event.at)}
         {event.run && <><i/>{(event.run.durationMs / 1000).toFixed(1)} 秒</>}
+        {!short && event.step && <><i/>步骤用时 {duration(event.step.durationMs)}</>}
       </div>
       {event.detail && (!short || event.title === '补充进展') && <p>{event.detail}</p>}
       {!short && event.run && <div className="event-info">{event.run.model || 'CLI 默认模型'}{event.run.usage &&
@@ -105,6 +107,29 @@ function Versions({ close }: { close: () => void }) {
     </div>
   </Dialog>;
 }
+function ExecutionTime() {
+  const { ticket } = useStudio();
+  const timing = executionTiming(ticket);
+  if (!timing) return null;
+  const last = ticket.rounds.at(-1)?.tests.at(-1);
+  const slow = last?.report?.slowest;
+  const lead = last?.durationMs && last.feedback ? last.durationMs - last.feedback.elapsedMs : 0;
+  return <details className="execution-time">
+    <summary>执行用时 · {duration(timing.total)}</summary>
+    <dl>{timing.parts.map(({ name, count, ms }) => <Fragment key={name}>
+      <dt>{name}{count > 1 && ' · ' + count + ' 次'}</dt>
+      <dd>{duration(ms)}</dd>
+    </Fragment>)}</dl>
+    <p className="hint">本版已记录的步骤。并行工作只计一次，不含等待确认。
+      {!!timing.stopped && '含 ' + timing.stopped + ' 次中断。'}</p>
+    {last?.durationMs !== undefined && <div className="last-duration">
+      <p>最近测试 · {duration(last.durationMs)}</p>
+      {lead > 0 && <p>相关用例提前 {duration(lead)} 返回</p>}
+      {slow && <p>最慢测试类 · {duration(slow.durationMs)}<br/>
+        <code title={slow.suite}>{slow.suite.split('.').at(-1)}</code></p>}
+    </div>}
+  </details>;
+}
 function Overview() {
   const { ticket, project, go } = useStudio();
   const round = ticket.stage === 'clarify' ? undefined : ticket.rounds.at(-1);
@@ -139,6 +164,7 @@ function Overview() {
         {!!ticket.followUps?.length && <><dt>后续变更</dt><dd>{ticket.followUps.map(link => <Btn key={link.id} small
           kind="link" title={link.title} onClick={() => go('board', link.id)}>{ticketKey(link.number)}</Btn>)}</dd></>}
       </dl>
+      {ticket.stage !== 'clarify' && <ExecutionTime/>}
       {ticket.stage !== 'clarify' && <details className="criteria">
         <summary>目标与验收标准 · {ticket.criteria.length}</summary>
         <p>{ticket.goal}</p>{ticket.scope && <p>{ticket.scope}</p>}

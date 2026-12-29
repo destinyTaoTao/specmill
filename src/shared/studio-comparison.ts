@@ -12,7 +12,7 @@ export type MavenComparison = {
   base: string; target: string; run: number; through: number; at: string;
   criteria: number[]; cases: ComparisonCase[];
   durationMs?: number; suites?: string[]; scopeMismatch?: true;
-  checkout?: string; output?: string; totals?: Omit<TestReport, 'cases'>; otherFailures?: number;
+  checkout?: string; output?: string; totals?: Omit<TestReport, 'cases' | 'slowest'>; otherFailures?: number;
   decision?: { reason: string; at: string };
 };
 

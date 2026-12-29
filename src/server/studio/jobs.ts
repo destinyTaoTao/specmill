@@ -251,6 +251,7 @@ export class Jobs {
       const issue = this.db.read(id);
       if (issue.job?.id !== job.id) return;
       interrupt(issue, abort.signal.aborted ? '已停止。完成的工作已保留，可继续未完成的任务。' : messageOf(error), work.draftReceipt);
+      work.measure(issue, true);
       if (!abort.signal.aborted && error instanceof StudioError) issue.errorCode = error.code;
       this.db.save(issue);
       this.db.view(id);
@@ -263,6 +264,8 @@ export class Jobs {
 }
 
 class Work {
+  private readonly started = performance.now();
+  private measured = false;
   // In-memory only. A flow retains the job ID but replaces Work at every step.
   feedback?: TestFeedback;
   // Even a rejected draft or plan can incur costs. Only trust the CLI receipt.
@@ -279,11 +282,18 @@ class Work {
     requireThat(issue.job?.id === this.initial.job!.id, 'OBSOLETE_JOB', '任务已经结束。');
     return issue;
   }
+  measure(issue: Ticket, stopped = false) {
+    if (this.measured) return;
+    issue.events.at(-1)!.step = { kind: this.initial.job!.kind, durationMs: Math.round(performance.now() - this.started),
+      ...(stopped && { stopped: true }) };
+  }
   private save(mutate: (issue: Ticket) => void, finish = false) {
     const issue = this.read();
     mutate(issue);
+    if (finish) this.measure(issue);
     if (finish && !issue.job!.flow) delete issue.job;
     this.db.save(issue);
+    if (finish) this.measured = true;
     this.db.view(issue.id);
   }
   async start() {

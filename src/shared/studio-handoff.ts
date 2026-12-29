@@ -15,7 +15,8 @@ export function reviewEvidence(ticket: Ticket) {
   const tests = round.tests.map(t => ({
     source: t.source, passed: t.passed, unverified: t.unverified, target: t.target, at: t.at,
     command: t.source === 'runner' ? t.command : undefined,
-    counts: t.report && { ...t.report, cases: undefined },
+    counts: t.report && { passed: t.report.passed, failed: t.report.failed, skipped: t.report.skipped,
+      expected: t.report.expected, todo: t.report.todo },
   }));
   return {
     comparison: current && comparisonSummary(current),

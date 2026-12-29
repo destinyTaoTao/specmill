@@ -105,11 +105,13 @@ async function xmlReport(dir: string, suffix: string, signal: AbortSignal): Prom
   const cases: TestCase[] = [];
   const report: TestReport = { passed: 0, failed: 0, skipped: 0, todo: 0, expected: 0, cases };
   for (const line of stdout.trimEnd().split(/\r?\n/)) {
-    const [status, owner, title, position] = line.split('\t');
+    const [status, owner, title, position, time] = line.split('\t');
     if (!owner || !title) return;
     const suite = Buffer.from(owner, 'base64').toString('utf8');
     const name = Buffer.from(title, 'base64').toString('utf8');
     if ([suite, name].some(text => !text.trim() || /[\p{Cc}\p{Cf}]/u.test(text))) return;
+    const durationMs = Number(time);
+    if (durationMs > (report.slowest?.durationMs ?? 0)) report.slowest = { suite, durationMs };
     if (status === 'passed' || status === 'skipped') {
       report[status]++;
       cases.push({ name, suite, status });

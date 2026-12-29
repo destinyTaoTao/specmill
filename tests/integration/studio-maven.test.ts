@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire, watchSurefire } from '../../src/server/studio/maven.js';
 import { formatFiles } from '../../src/server/studio/flow.js';
-import { failureLocation } from '../../src/shared/studio-diagnostics.js';
+import { duration, executionTiming, failureLocation } from '../../src/shared/studio-diagnostics.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { comparisonComplete, comparisonState, comparisonSummary } from '../../src/shared/studio-comparison.js';
@@ -212,6 +212,38 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('separates active wall time from parallel receipts, paused time and prior requirements', () => {
+  const issue = ticket();
+  const event = { revision: issue.revision, version: 2, stage: 'develop', actor: 'system', title: 'work', detail: '', at: '2026-01-01' } as const;
+  issue.events = [event, { ...event, run: { executor: 'pi', durationMs: 6000 } },
+    { ...event, run: { executor: 'codex', durationMs: 7000 } }];
+  expect(executionTiming(issue)).toBeUndefined();
+  issue.events.push({ ...event, revision: 1, step: { kind: 'test', durationMs: 999999 } },
+    { ...event, step: { kind: 'develop', durationMs: 8100 } },
+    { ...event, step: { kind: 'test', durationMs: 2100, stopped: true } },
+    { ...event, at: '2026-01-10', step: { kind: 'test', durationMs: 8900 } },
+    { ...event, step: { kind: 'compare', durationMs: 3600 } });
+  expect(executionTiming(issue)).toEqual({ total: 22700, stopped: 1, parts: [
+    { name: '测试', ms: 11000, count: 2 }, { name: '开发', ms: 8100, count: 1 }, { name: '旧版对照', ms: 3600, count: 1 },
+  ] });
+  expect(duration(0)).toBe('0 毫秒');
+  expect(duration(8100)).toBe('8.1 秒');
+  expect(duration(61500)).toBe('1 分 2 秒');
+});
+
+it('ranks the slowest class by measured Surefire time, without forwarding suite names to review', async () => {
+  await report('orders', good.replace('<testsuite ', '<testsuite time="3.4567" '));
+  await report('fast', good.replace('<testsuite ', '<testsuite time="0.5" '));
+  await report('bad', good.replace('<testsuite ', '<testsuite time="Infinity" '));
+  const parsed = await read(summary.repeat(3));
+  expect(parsed?.slowest).toEqual({ suite: 'orders:shop.OrderTest', durationMs: 3457 });
+  const issue = ticket();
+  issue.rounds[0].tests = [{ ...result([]), report: parsed }];
+  const packet = JSON.stringify(reviewEvidence(issue));
+  expect(packet).not.toMatch(/OrderTest|slowest/);
+  expect(packet).toContain('"passed":3');
+});
+
 it('ties failures to this revision or the exact inherited module and method, never a reused marker', () => {
   const issue = ticket();
   const failed: TestCase = { ...example, status: 'failed', failureKind: 'assertion', line: 16 };

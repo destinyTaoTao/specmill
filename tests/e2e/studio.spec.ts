@@ -743,6 +743,11 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
     issue.base = first.parent = base;
     first.target = before;
     first.revision = 1;
+    for (const event of issue.events) delete event.step;
+    const saved = issue.events.at(-1)!;
+    issue.events.push({ ...saved, revision: 1, version: 51, step: { kind: 'develop', durationMs: 24400 } },
+      { ...saved, revision: 1, version: 52, step: { kind: 'test', durationMs: 21100, stopped: true } },
+      { ...saved, revision: 1, version: 53, step: { kind: 'test', durationMs: 27900 } });
     issue.pausedFlow = { runner: 'maven', base, startRound: 1, revision: 1, repair: 'used' };
     first.tests = [{ target: before, at, source: 'runner', command: 'mvn test', passed: false, output: 'first log',
       report: { passed: 8, failed: 1, skipped: 1, expected: 0, todo: 0, cases: [{ ...item, status: 'failed', failureKind: 'assertion', line: 24 }] } }];
@@ -750,6 +755,10 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
       evidence: [{ criterion: 1, run: 1, at, via: 'case', names: [item.suite + '#' + item.name] }],
       tests: [{ ...first.tests[0], target, passed: true, output: 'fixed log', report: {
         passed: 9, failed: 0, skipped: 1, expected: 0, todo: 0, cases: [{ ...item, status: 'passed' }] } }] });
+    const full = issue.rounds[1].tests[0];
+    full.durationMs = 27300;
+    full.feedback = { elapsedMs: 14300, suites: [item.suite], passed: 4, failed: 0, skipped: 0 };
+    full.report!.slowest = { suite: 'billing:shop.VeryLongIntegrationOrderTests', durationMs: 8000 };
     const actions: unknown[] = [];
     await page.route(endpoint, async route => {
       if (route.request().method() === 'POST') actions.push(route.request().postDataJSON());
@@ -765,6 +774,18 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
     await expect(page.locator('.workflow')).toContainText('1 跳过');
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
     await screenshot('flow-retest');
+    const timing = page.locator('.overview .execution-time');
+    await expect(timing.locator('summary')).toContainText('执行用时 · 1 分 13 秒');
+    await expect(timing.getByText('测试 · 2 次')).toBeHidden();
+    await timing.locator('summary').click();
+    await expect(timing).toContainText('测试 · 2 次');
+    await expect(timing).toContainText('49.0 秒');
+    await expect(timing).toContainText('提前 13.0 秒');
+    await expect(timing).toContainText('VeryLongIntegrationOrderTests');
+    await expect(timing).toContainText('1 次中断');
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
+    await screenshot('execution-mobile');
+    await timing.locator('summary').click();
     const prior = page.locator('.workflow').getByText('查看第 1 轮原失败', { exact: false });
     await expect(page.locator('.workflow').getByText(item.name, { exact: false })).toBeHidden();
     await prior.click();

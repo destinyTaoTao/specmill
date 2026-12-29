@@ -1630,6 +1630,9 @@ it.each(['same', 'changed', 'reactor'])('narrows only the old run on a verified 
     expect(runs).toHaveLength(mode === 'same' ? 2 : 3);
     expect(selected).toEqual(mode === 'same' ? [[suite]] : []);
     expect(round.comparisons?.[0].suites).toEqual(selected[0]);
+    const steps = final.events.flatMap(e => e.step ? [e.step] : []);
+    expect(steps.map(s => s.kind)).toEqual(['develop', 'integrate', 'test', 'compare', 'review']);
+    expect(steps.every(s => s.durationMs >= 0 && !s.stopped)).toBe(true);
     expect(round.tests).toHaveLength(1);
     expect(round.tests[0].command).toBe('mvn test');
     expect(final.documents['04-测试.md'].includes('旧版仅对照相关测试类')).toBe(mode === 'same');
@@ -1666,6 +1669,9 @@ it.each([false, true])('keeps early Maven feedback out of evidence on a late fai
     release();
     const done = await wait();
     expect(done.liveTest).toBeUndefined();
+    const tests = done.events.filter(e => e.step?.kind === 'test');
+    expect(tests).toHaveLength(1);
+    expect(!!tests[0].step?.stopped).toBe(cancel);
     expect(done.stage).toBe('test');
     expect(done.rounds[0].tests).toHaveLength(cancel ? 0 : 1);
     expect(done.rounds[0].evidence).toBeUndefined();

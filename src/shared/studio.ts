@@ -40,7 +40,9 @@ export type TestCase = {
   line?: number;
 };
 export type PriorCheck = { text: string; regression?: { command: string; cases: Pick<TestCase, 'name' | 'suite'>[] } };
-export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
+export type TestReport = Record<CaseStatus, number> & {
+  cases?: TestCase[]; slowest?: { suite: string; durationMs: number };
+};
 /** An observation during mvn test. Never an independently creditable run. */
 export type TestFeedback = Pick<TestReport, 'passed' | 'failed' | 'skipped'> & {
   elapsedMs: number; suites: string[]; failure?: TestCase;
@@ -92,7 +94,10 @@ export type Round = {
 export type AgentRun = { executor: Engine; durationMs: number; model?: string; usage?: {
   inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; estimatedUsd?: number;
 } };
-export type Activity = { run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string };
+export type Activity = {
+  run?: AgentRun; version: number; revision?: number; round?: number; stage: Stage; at: string; title: string; detail: string; actor: string;
+  step?: { kind: JobKind; durationMs: number; stopped?: true };
+};
 export type TicketLink = { id: string; number: number; title: string };
 export type Flow = {
   base: string; revision: number; startRound: number; runner: TestRunner;

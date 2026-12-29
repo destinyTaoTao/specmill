@@ -26,6 +26,7 @@ export function TestLog({ result, open = false, priorRound }: { result: TestResu
     <summary>{priorRound ? <>查看第 {priorRound} 轮原失败 · <code>{result.target.slice(0, 9)}</code></> : line}</summary>
     {priorRound && <><p>{line}</p><MavenFailures result={result} verified/></>}
     {result.feedback && <p>相关用例在 {duration(result.feedback.elapsedMs)} 时先返回结果 · {result.feedback.suites.join('、')}</p>}
+    {result.report?.slowest && <p>最慢测试类 · {result.report.slowest.suite} · {duration(result.report.slowest.durationMs)}</p>}
     {result.source === 'manual' && <p>{result.command}</p>}
     {details && cases?.some(c => c.suite) && <details className="maven-rows">
       <summary>查看 {cases.length} 个用例</summary>

@@ -1,7 +1,31 @@
 import { caseId, coverage, isMaven, matchingCases, uniqueCases } from './studio-checks.js';
-import type { TestCase, TestResult, Ticket } from './studio.js';
+import type { JobKind, TestCase, TestResult, Ticket } from './studio.js';
 
 const failureKinds = { assertion: '断言失败', error: '运行异常', failure: '原因待核实' };
+
+const phases: Record<JobKind, string> = {
+  refine: '澄清', plan: '分工', chooseStart: '准备', baseline: '准备', refresh: '准备',
+  develop: '开发', collect: '开发', integrate: '合并', format: '格式整理', test: '测试', compare: '旧版对照',
+  review: '评审', discuss: '评审', apply: '应用',
+};
+
+// A step owns the elapsed time of its entire batch, including retries.
+// Never infer it from gaps between events or the sum of parallel receipts.
+export function executionTiming(ticket: Ticket) {
+  const groups = new Map<string, { name: string; count: number; ms: number }>();
+  let total = 0, stopped = 0;
+  for (const { step, revision } of ticket.events) {
+    if (revision !== ticket.revision || !step) continue;
+    const name = phases[step.kind];
+    const part = groups.get(name) ?? { name, count: 0, ms: 0 };
+    part.count++;
+    part.ms += step.durationMs;
+    groups.set(name, part);
+    total += step.durationMs;
+    if (step.stopped) stopped++;
+  }
+  if (groups.size) return { total, stopped, parts: [...groups.values()].sort((a, b) => b.ms - a.ms) };
+}
 
 export function duration(ms: number) {
   if (ms < 1000) return Math.round(ms) + ' 毫秒';
