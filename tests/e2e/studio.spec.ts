@@ -741,6 +741,9 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
     const base = 'a'.repeat(40), before = 'b'.repeat(40), target = 'c'.repeat(40);
     const at = new Date().toISOString();
     const item = { suite: 'billing:shop.OrderTests', name: 's001v1c1_addsTwoOrders' };
+    const location = '标准 1 · 断言失败 · OrderTests.java:24';
+    issue.documents['04-测试.md'] = '    失败用例 ' + item.suite + '#' + item.name +
+      'WithRepeatedDiscountsInTheSameBillingPeriodAndTheSameCurrency · ' + location;
     issue.stage = 'test';
     issue.base = first.parent = base;
     first.target = before;
@@ -792,10 +795,16 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
     await expect(page.locator('.workflow').getByText(item.name, { exact: false })).toBeHidden();
     await prior.click();
     await expect(page.locator('.workflow .maven-failures')).toContainText(item.name);
-    await expect(page.locator('.workflow .maven-failures')).toContainText('标准 1 · 断言失败 · OrderTests.java:24');
+    await expect(page.locator('.workflow .maven-failures')).toContainText(location);
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
     await expect(page.locator('.workflow').getByText('first log', { exact: true })).toBeVisible();
     await prior.click();
+    await button('Markdown').click();
+    await button('04-测试.md').click();
+    const entry = page.locator('.markdown pre').filter({ hasText: location });
+    await expect(entry).toBeVisible();
+    expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await button('当前步骤').click();
     await button('分步处理').click();
     await expect(button('核对补测')).toBeVisible();
     await button('返回连续执行').click();
