@@ -702,9 +702,10 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
     issue.stage = 'test';
     issue.base = first.parent = base;
     first.target = before;
+    first.revision = 1;
     issue.pausedFlow = { runner: 'maven', base, startRound: 1, revision: 1, repair: 'used' };
     first.tests = [{ target: before, at, source: 'runner', command: 'mvn test', passed: false, output: 'first log',
-      report: { passed: 8, failed: 1, skipped: 1, expected: 0, todo: 0, cases: [{ ...item, status: 'failed', failureKind: 'assertion' }] } }];
+      report: { passed: 8, failed: 1, skipped: 1, expected: 0, todo: 0, cases: [{ ...item, status: 'failed', failureKind: 'assertion', line: 24 }] } }];
     issue.rounds.push({ ...first, number: 2, parent: before, target, directory: repo,
       evidence: [{ criterion: 1, run: 1, at, via: 'case', names: [item.suite + '#' + item.name] }],
       tests: [{ ...first.tests[0], target, passed: true, output: 'fixed log', report: {
@@ -728,6 +729,8 @@ test('lets the owner compare both Maven runs before confirming a pinned retest a
     await expect(page.locator('.workflow').getByText(item.name, { exact: false })).toBeHidden();
     await prior.click();
     await expect(page.locator('.workflow .maven-failures')).toContainText(item.name);
+    await expect(page.locator('.workflow .maven-failures')).toContainText('标准 1 · 断言失败 · OrderTests.java:24');
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 350);
     await expect(page.locator('.workflow').getByText('first log', { exact: true })).toBeVisible();
     await prior.click();
     await button('分步处理').click();

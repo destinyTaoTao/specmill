@@ -85,6 +85,25 @@ final class Surefire extends SimpleFileVisitor<Path> {
         return tag.equals("system-out") || tag.equals("system-err") || tag.equals("properties");
     }
 
+    // A hint for the owner only. Never accept a path or a free-form
+    // exception message as the source location of a failed assertion.
+    private static int testLine(Node failure, String owner, String method) {
+        if (owner.length() > 500 || method.length() > 300 ||
+                !owner.matches("[\\p{L}_][\\p{L}\\p{N}_.]*") || !method.matches("[\\p{L}_$][\\p{L}\\p{N}_$]*")) return 0;
+        String file = owner.substring(owner.lastIndexOf('.') + 1) + ".java:";
+        String prefix = "at " + owner + "." + method + "(" + file;
+        int found = 0;
+        var lines = failure.getTextContent().lines().limit(512).iterator();
+        while (lines.hasNext()) {
+            String frame = lines.next().strip();
+            if (!frame.startsWith(prefix) || !frame.endsWith(")")) continue;
+            String number = frame.substring(prefix.length(), frame.length() - 1);
+            if (found != 0 || !number.matches("[1-9][0-9]{0,6}")) return 0;
+            found = Integer.parseInt(number);
+        }
+        return found;
+    }
+
     private void parse(Path file, String module) throws Exception {
         check(++files <= 1000 && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
         byte[] data;
@@ -109,6 +128,7 @@ final class Surefire extends SimpleFileVisitor<Path> {
             String owner = marked(test.getAttribute("classname"));
             String name = test.getAttribute("name");
             String status = "passed";
+            int line = 0;
             count++;
             for (Node child = test.getFirstChild(); child != null; child = child.getNextSibling()) {
                 if (!(child instanceof Element) || metadata(child.getNodeName())) continue;
@@ -122,10 +142,11 @@ final class Surefire extends SimpleFileVisitor<Path> {
                     case "skipped": skipped++; status = "skipped"; break;
                     default: throw new IllegalArgumentException();
                 }
+                if (!status.equals("skipped")) line = testLine(child, owner, name);
             }
             String id = module.isEmpty() ? owner : module + ":" + owner;
             check(!name.isBlank() && name.length() <= 300 && id.length() <= 500);
-            System.out.println(status + "\t" + encode(id) + "\t" + encode(name));
+            System.out.println(status + "\t" + encode(id) + "\t" + encode(name) + "\t" + line);
         }
         check(suite.getAttribute("tests").equals(Integer.toString(count))
             && suite.getAttribute("failures").equals(Integer.toString(failed))

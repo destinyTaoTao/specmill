@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { caseLabel, countLabel, decisions, failures, isMaven, outcome, pendingFailures } from '../../shared/studio-checks';
 import type { TestResult } from '../../shared/studio';
+import { failureLocation } from '../../shared/studio-diagnostics';
 import { stamp } from './api';
 import { Btn, Callout, Dialog, useStudio } from './ui';
 
@@ -25,13 +26,17 @@ export function TestLog({ result, open = false, priorRound }: { result: TestResu
 }
 
 export function MavenFailures({ result, verified }: { result: TestResult; verified: boolean }) {
+  const { ticket } = useStudio();
   const failed = result.report?.cases?.filter(c => c.suite && c.status === 'failed');
   if (!failed?.length) return null;
   const shared = failed.length > 1 && failed.every(c => c.suite === failed[0].suite);
   return <div className="maven-failures">
     <b className={verified ? 'green' : 'red'}>{verified ? '原先失败的 ' + failed.length + ' 个用例已通过' : failed.length + ' 个用例失败'}</b>
     {shared && <span className="muted" title={failed[0].suite}> · {failed[0].suite!.split('.').at(-1)}</span>}
-    {failed.slice(0, 3).map((c, i) => <p key={i} title={caseLabel(c)}>{shared ? c.name : caseLabel(c)}</p>)}
+    {failed.slice(0, 3).map((c, i) => {
+      const where = failureLocation(ticket, result, c);
+      return <div key={i}>{where && <span>{where}</span>}<p title={caseLabel(c)}>{shared ? c.name : caseLabel(c)}</p></div>;
+    })}
     {failed.length > 3 && <p>另有 {failed.length - 3} 项，展开测试记录查看。</p>}
   </div>;
 }

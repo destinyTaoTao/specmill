@@ -84,7 +84,7 @@ export async function readSurefire(dir: string, suffix: string, log: string, sig
   const cases: TestCase[] = [];
   const report: TestReport = { passed: 0, failed: 0, skipped: 0, todo: 0, expected: 0, cases };
   for (const line of stdout.trimEnd().split(/\r?\n/)) {
-    const [status, owner, title] = line.split('\t');
+    const [status, owner, title, position] = line.split('\t');
     if (!owner || !title) return;
     const suite = Buffer.from(owner, 'base64').toString('utf8');
     const name = Buffer.from(title, 'base64').toString('utf8');
@@ -94,7 +94,7 @@ export async function readSurefire(dir: string, suffix: string, log: string, sig
       cases.push({ name, suite, status });
     } else if (status === 'assertion' || status === 'failure' || status === 'error') {
       report.failed++;
-      cases.push({ name, suite, status: 'failed', failureKind: status });
+      cases.push({ name, suite, status: 'failed', failureKind: status, ...(Number(position) && { line: Number(position) }) });
     } else return;
   }
   // Cross-check reactor totals. Missing a module, a truncated log or a

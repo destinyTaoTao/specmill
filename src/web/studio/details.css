@@ -157,6 +157,7 @@
 .flow-retest .test-log summary { color: var(--muted); }
 .maven-failures { margin: 5px 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .maven-failures p { font-family: Consolas, monospace; font-size: 12px; }
+.maven-failures > div { margin-top: 5px; }
 .maven-rows { margin: 8px 0; }
 .maven-rows > div { max-height: 240px; overflow: auto; }
 .maven-rows p { font-size: 12px; overflow-wrap: anywhere; }
@@ -258,7 +259,6 @@
 }
 @media (max-width: 700px) {
   .resolution > div { flex-basis: 100%; }
-  .maven-failures p + p { margin-top: 5px; }
   .detail { padding: 20px 16px 42px; }
   .detail-title { gap: 10px; flex-wrap: wrap; }
   .tabs { gap: 16px; margin-bottom: 22px; overflow-x: auto; }

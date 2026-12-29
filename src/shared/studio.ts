@@ -36,6 +36,8 @@ export type TestCase = {
   name: string; status: CaseStatus; suite?: string;
   /** Surefire only. An unclassified failure is insufficient for a version comparison. */
   failureKind?: 'assertion' | 'failure' | 'error';
+  /** Exact stack frame of the reported Java test method, for display only. */
+  line?: number;
 };
 export type PriorCheck = { text: string; regression?: { command: string; cases: Pick<TestCase, 'name' | 'suite'>[] } };
 export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };

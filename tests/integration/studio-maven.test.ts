@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
 import { formatFiles } from '../../src/server/studio/flow.js';
+import { failureLocation } from '../../src/shared/studio-diagnostics.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { comparisonState } from '../../src/shared/studio-comparison.js';
@@ -56,6 +57,21 @@ async function report(module: string, content: string, tail = suffix) {
 }
 const read = (log: string) => readSurefire(root, suffix, log, new AbortController().signal);
 const summary = '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n';
+
+it('locates only an exact, unambiguous Surefire test frame without copying the exception or trusting its path', async () => {
+  const stack = (method: string, position: string) => '\n\tat shop.OrderTest.' + method + '(' + position + ')';
+  await report('orders', suite(
+    row('reject', '<failure type="java.lang.AssertionError">private detail' + stack('helper', 'OrderTest.java:9') +
+      stack('reject', 'OrderTest.java:42') + '</failure>') +
+    row('other', '<error>' + stack('other', '../OrderTest.java:17') + '</error>') +
+    row('recursive', '<error>' + stack('recursive', 'OrderTest.java:2') + stack('recursive', 'OrderTest.java:3') + '</error>') +
+    row('wrong', '<failure>' + stack('wrong2', 'OrderTest.java:88') + '</failure>') +
+    row('overflow', '<failure>' + stack('overflow', 'OrderTest.java:2147483648') + '</failure>'),
+    'tests="5" failures="3" errors="2" skipped="0"'));
+  const result = await read('[ERROR] Tests run: 5, Failures: 3, Errors: 2, Skipped: 0');
+  expect(result?.cases?.map(item => item.line)).toEqual([42, undefined, undefined, undefined, undefined]);
+  expect(JSON.stringify(result)).not.toMatch(/private|helper|\.\.\//);
+});
 
 it('reads matching Maven reactor reports only, preserving module and class identity across runs', async () => {
   await report('api', good);
@@ -134,6 +150,28 @@ function result(list: TestCase[], passed = true): TestResult {
   } };
 }
 const example = { name: 's007v2c1_rejectOverselling', suite: 'orders:example.StockTests', status: 'passed' } as const;
+it('ties failures to this revision or the exact inherited module and method, never a reused marker', () => {
+  const issue = ticket();
+  const failed: TestCase = { ...example, status: 'failed', failureKind: 'assertion', line: 16 };
+  const prior: TestCase = { name: 'available', suite: example.suite, status: 'failed', failureKind: 'error' };
+  issue.previous = { id: 'old', number: 1, title: 'old', target: 'base', revision: 1, checks: [
+    { text: issue.criteria[1], regression: { command: 'mvn test', cases: [prior] } },
+  ] };
+  const wrong = { ...prior, suite: 'other:example.StockTests' };
+  const test = result([failed, prior, wrong], false);
+  issue.rounds[0].tests.push(test);
+  expect(failureLocation(issue, test, failed)).toBe('标准 1 · 断言失败 · StockTests.java:16');
+  expect(failureLocation(issue, test, prior)).toBe('回归标准 2 · 运行异常');
+  expect(failureLocation(issue, test, wrong)).toBe('运行异常');
+  test.preexisting = [failed.name];
+  expect(failureLocation(issue, test, failed)).toBe('断言失败 · StockTests.java:16');
+  test.report!.cases!.push({ ...prior });
+  expect(failureLocation(issue, test, prior)).toBe('运行异常');
+  delete test.preexisting;
+  issue.revision++;
+  expect(failureLocation(issue, test, failed)).toBe('断言失败 · StockTests.java:16');
+});
+
 it('drafts a manual format repair only for a complete list of just-changed files from the current Maven checkout', () => {
   const round = ticket().rounds[0];
   const file = 'src/test/java/orders/StockTests.java';

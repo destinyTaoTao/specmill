@@ -2,6 +2,7 @@ import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticket
   type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
 import { caseLabel, countLabel, coverage, decisions, outcome, pendingFailures, proofLabels, recommendedTest, testCommands } from '../../shared/studio-checks.js';
 import { referenceNotes } from '../../shared/studio-handoff.js';
+import { failureLocation } from '../../shared/studio-diagnostics.js';
 import { comparisonLabels, comparisonComplete } from '../../shared/studio-comparison.js';
 import { developmentBatch, inputsReady } from '../../shared/studio-inputs.js';
 import { javaMarkers, testMarkers } from './evidence.js';
@@ -46,7 +47,7 @@ function comparisons(round: Round, latestOnly: boolean) {
   }));
 }
 
-function tests(round: Round, latestOnly = false) {
+function tests(ticket: Ticket, round: Round, latestOnly = false) {
   return join(heading(round), ...round.tests.map((test, i) => {
     if (latestOnly && i !== round.tests.length - 1) return '';
     const output = latestOnly && test.output.length > 4800 ? '…完整输出见 04-测试.md\n' + test.output.slice(-4800) : test.output;
@@ -54,7 +55,8 @@ function tests(round: Round, latestOnly = false) {
       '### ' + outcome(test) + ' · ' + round.number + '/' + (i + 1) + ' · ' +
         (test.source === 'runner' ? '本机运行' : '人工记录') + ' · ' + test.at,
       '测试版本 ' + test.target, test.command, test.report && countLabel(test.report),
-      ...(test.report?.cases ?? []).filter(c => c.suite && c.status === 'failed').slice(0, 10).map(c => '    失败用例 ' + caseLabel(c)),
+      ...(test.report?.cases ?? []).filter(c => c.suite && c.status === 'failed').slice(0, 10)
+        .map(c => ['    失败用例 ' + caseLabel(c), failureLocation(ticket, test, c)].filter(Boolean).join(' · ')),
       output.split('\n').map(l => '    ' + l).join('\n'));
   }), comparisons(round, latestOnly), ...(round.resolutions ?? []).map(r => join('### 失败 ' + r.failure + ' · ' + decisions[r.decision],
     '确认版本 ' + r.target + ' · ' + r.at, !!r.retest && '补测 ' + round.number + '/' + r.retest, r.reason)));
@@ -120,7 +122,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     current?.planBase && '分工起点 ' + current.planBase,
     ...ticket.suggestions.map((t, i, tasks) => join('### ' + (i + 1) + '. ' + t.title + ' · ' + workerNames[t.worker], t.instructions,
       '可修改\n' + bullets(t.files), referenceNotes(tasks, t)))) : '';
-  const checks = ticket.rounds.filter(r => r.tests.length || r.resolutions?.length).map(r => join(tests(r), evidence(ticket, r)));
+  const checks = ticket.rounds.filter(r => r.tests.length || r.resolutions?.length).map(r => join(tests(ticket, r), evidence(ticket, r)));
   const reports = ticket.rounds.flatMap(r => [
     ...(r.priorReviews ?? []).map(old => join('## 补测前 · 截至测试 ' + r.number + '/' + old.tests + ' · 仅供查阅',
       reviews({ ...r, review: old.review }))),
@@ -136,7 +138,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
       revision?.title, revision?.goal, revision?.scope, evidence(ticket, r),
       r.baseline ? '### 核验已有功能（无代码改动）' : '### 交付代码', r.target, r.directory, bullets(r.files ?? []),
       !!r.inheritedFiles?.length && '### 沿用的交付文件（不在本次补丁内）\n\n' + bullets(r.inheritedFiles!),
-      r.appliedAt ? '已应用到原项目，未自动提交。' : '交付时保存在独立工作目录。', tests(r), reviews(r));
+      r.appliedAt ? '已应用到原项目，未自动提交。' : '交付时保存在独立工作目录。', tests(ticket, r), reviews(r));
   });
   const log = ticket.events.map(event => '### ' + event.version + ' · ' + event.title + '\n\n' +
     event.actor + ' · ' + steps[event.stage] + ' · ' + event.at +
@@ -173,7 +175,7 @@ export function documents(ticket: Ticket, project: Project, cli: { command: stri
     active?.publication && '本次交付已记入[项目规则](../requirements/' + active.publication.root + '.md)，请以其中的当前版本为准。',
     !!impacts?.length && '## ' + regressionNotes(impacts),
     !!required.length && '## 本轮需重跑\n\n' + bullets(required),
-    !!active?.tests.length && '## 最近测试\n\n' + tests(active, true),
+    !!active?.tests.length && '## 最近测试\n\n' + tests(ticket, active, true),
     active && active.tests.length > 0 && evidence(ticket, active),
     unresolved.length > 0 && '## 未处理的失败\n\n' + bullets(unresolved.map(f => f.key + ' ' + f.test.command + ' · ' + f.test.target +
       (f.missing.length ? ' · 未复测用例 ' + f.missing.slice(0, 5).join('、') : ''))),
