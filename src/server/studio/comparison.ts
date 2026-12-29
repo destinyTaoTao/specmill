@@ -47,9 +47,14 @@ export function comparisonScope(issue: Ticket, prior?: Round, baseTree?: string)
   const sources = round.files.map(javaSource);
   if (sources.some(file => !file || file.module)) return;
   const suites = sources.flatMap(file => file?.test ? [file.suite] : []).sort();
-  if (!safeClasses(suites) || suites.some(s => !attempt.cases.some(c => c.suite === s)) ||
-      attempt.cases.some(c => !suites.includes(c.suite))) return;
-  const expected = test.report.cases.filter(item => item.suite && suites.includes(item.suite));
+  const cases = uniqueCases(test);
+  const selected = attempt.cases.map(c => {
+    const item = cases.get(caseId(c));
+    return item?.outerSuite ?? item?.suite;
+  });
+  if (!safeClasses(suites) || suites.some(s => !selected.includes(s)) ||
+      selected.some(s => !s || !suites.includes(s))) return;
+  const expected = test.report.cases.filter(item => item.suite && suites.includes(item.outerSuite ?? item.suite));
   const known = new Set(expected.map(caseId));
   if (known.size !== expected.length || attempt.cases.some(c => !known.has(caseId(c)))) return;
   return { suites, expected };
@@ -67,7 +72,7 @@ export function finishComparison(attempt: MavenComparison, result: TestResult, s
   const current = uniqueCases(result);
   if (scope && (scope.expected.length !== report.cases.length || scope.expected.some(c => {
     const prior = current.get(caseId(c));
-    return !prior || (prior.status === 'skipped') !== (c.status === 'skipped');
+    return !prior || prior.outerSuite !== c.outerSuite || (prior.status === 'skipped') !== (c.status === 'skipped');
   }))) attempt.scopeMismatch = true;
   const linked = new Set<string>();
   for (const item of attempt.cases) {

@@ -35,7 +35,7 @@ export function duration(ms: number) {
 }
 
 export function frame(item: TestCase) {
-  const name = item.suite?.split(':').at(-1)?.split('.').at(-1);
+  const name = (item.outerSuite ?? item.suite)?.split(':').at(-1)?.split('.').at(-1);
   const position = item.line && name && /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) ? name + '.java:' + item.line : '';
   return [item.failureKind && failureKinds[item.failureKind], position].filter(Boolean).join(' · ');
 }

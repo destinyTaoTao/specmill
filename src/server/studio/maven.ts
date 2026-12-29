@@ -105,19 +105,22 @@ async function xmlReport(dir: string, suffix: string, signal: AbortSignal, previ
   const cases: TestCase[] = [];
   const report: TestReport = { passed: 0, failed: 0, skipped: 0, todo: 0, expected: 0, cases };
   for (const line of stdout.trimEnd().split(/\r?\n/)) {
-    const [status, owner, title, position, time] = line.split('\t');
+    const [status, owner, title, position, time, outer] = line.split('\t');
     if (!owner || !title) return;
     const suite = Buffer.from(owner, 'base64').toString('utf8');
     const name = Buffer.from(title, 'base64').toString('utf8');
     if ([suite, name].some(text => !text.trim() || /[\p{Cc}\p{Cf}]/u.test(text))) return;
+    const outerSuite = outer && Buffer.from(outer, 'base64').toString('utf8');
+    if (outerSuite && !suite.startsWith(outerSuite + '$')) return;
+    const identity = { name, suite, ...(outerSuite && { outerSuite }) };
     const durationMs = Number(time);
-    if (durationMs > (report.slowest?.durationMs ?? 0)) report.slowest = { suite, durationMs };
+    if (durationMs > (report.slowest?.durationMs ?? 0)) report.slowest = { suite: outerSuite || suite, durationMs };
     if (status === 'passed' || status === 'skipped') {
       report[status]++;
-      cases.push({ name, suite, status });
+      cases.push({ ...identity, status });
     } else if (status === 'assertion' || status === 'failure' || status === 'error') {
       report.failed++;
-      cases.push({ name, suite, status: 'failed', failureKind: status, ...(Number(position) && { line: Number(position) }) });
+      cases.push({ ...identity, status: 'failed', failureKind: status, ...(Number(position) && { line: Number(position) }) });
     } else return;
   }
   return report;
@@ -151,12 +154,12 @@ export function watchSurefire(dir: string, suffix: string, signal: AbortSignal, 
   // module so an unrelated XML file still being written can't suppress it.
   async function snapshot() {
     const xml = await xmlReport(dir, suffix, active, [...suites]);
-    const cases = xml?.cases?.filter(c => c.suite && suites.has(c.suite));
+    const cases = xml?.cases?.filter(c => c.suite && suites.has(c.outerSuite ?? c.suite));
     if (!cases?.length || active.aborted || new Set(cases.map(caseId)).size !== cases.length) return;
     const failure = cases.find(c => c.status === 'failed');
     const data: TestFeedback = { elapsedMs: Math.round(performance.now() - start),
       ...(shown && { firstMs: shown.data.elapsedMs }),
-      suites: [...new Set(cases.map(c => c.suite!))].sort(),
+      suites: [...new Set(cases.map(c => c.outerSuite ?? c.suite!))].sort(),
       passed: cases.filter(c => c.status === 'passed').length, failed: cases.filter(c => c.status === 'failed').length,
       skipped: cases.filter(c => c.status === 'skipped').length, ...(failure && { failure }) };
     if (shown && (shown.data.failed > data.failed || data.suites.length <= shown.data.suites.length)) return;
@@ -200,11 +203,11 @@ export function watchSurefire(dir: string, suffix: string, signal: AbortSignal, 
       close();
       if (!shown || !report?.cases || signal.aborted) return;
       const expected = new Set(shown.data.suites);
-      const rows = report.cases.filter(c => c.suite && expected.has(c.suite));
+      const rows = report.cases.filter(c => c.suite && expected.has(c.outerSuite ?? c.suite));
       const final = new Map(rows.map(c => [caseId(c), c]));
       if (rows.length === shown.cases.length && shown.cases.every(c => {
         const item = final.get(caseId(c));
-        return item?.status === c.status && item.failureKind === c.failureKind && item.line === c.line;
+        return item?.status === c.status && item.outerSuite === c.outerSuite && item.failureKind === c.failureKind && item.line === c.line;
       })) return shown.data;
     },
   };

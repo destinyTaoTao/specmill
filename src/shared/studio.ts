@@ -34,6 +34,8 @@ export type DevelopmentTask = TaskPlan & {
 export type CaseStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'expected';
 export type TestCase = {
   name: string; status: CaseStatus; suite?: string;
+  /** XML suite of a nested Java class. The class in suite remains part of the case identity. */
+  outerSuite?: string;
   /** Surefire only. An unclassified failure is insufficient for a version comparison. */
   failureKind?: 'assertion' | 'failure' | 'error';
   /** Exact stack frame of the reported Java test method, for display only. */

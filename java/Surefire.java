@@ -98,10 +98,10 @@ final class Surefire extends SimpleFileVisitor<Path> {
 
     // A hint for the owner only. Never accept a path or a free-form
     // exception message as the source location of a failed assertion.
-    private static int testLine(Node failure, String owner, String method) {
+    private static int testLine(Node failure, String owner, String method, String source) {
         if (owner.length() > 500 || method.length() > 300 ||
-                !owner.matches("[\\p{L}_][\\p{L}\\p{N}_.]*") || !method.matches("[\\p{L}_$][\\p{L}\\p{N}_$]*")) return 0;
-        String file = owner.substring(owner.lastIndexOf('.') + 1) + ".java:";
+                !source.matches("[\\p{L}_][\\p{L}\\p{N}_.]*") || !method.matches("[\\p{L}_$][\\p{L}\\p{N}_$]*")) return 0;
+        String file = source.substring(source.lastIndexOf('.') + 1) + ".java:";
         String prefix = "at " + owner + "." + method + "(" + file;
         int found = 0;
         var lines = failure.getTextContent().lines().limit(512).iterator();
@@ -139,6 +139,11 @@ final class Surefire extends SimpleFileVisitor<Path> {
             check(test.getTagName().equals("testcase") && ++rows <= 5000);
             check(!test.hasAttribute("status") && !test.hasAttribute("result"));
             String owner = marked(test.getAttribute("classname"));
+            // JUnit @Nested keeps the binary class name on the case while
+            // Surefire selects and times the outer suite. Keep both identities.
+            boolean nested = owner.length() <= 500 && owner.startsWith(suiteName + "$") && !suiteName.contains("$")
+                && owner.substring(suiteName.length()).matches("(?:\\$[\\p{L}_][\\p{L}\\p{N}_]*)+");
+            String source = nested ? suiteName : owner;
             String name = test.getAttribute("name");
             String status = "passed";
             int line = 0;
@@ -155,12 +160,13 @@ final class Surefire extends SimpleFileVisitor<Path> {
                     case "skipped": skipped++; status = "skipped"; break;
                     default: throw new IllegalArgumentException();
                 }
-                if (!status.equals("skipped")) line = testLine(child, owner, name);
+                if (!status.equals("skipped")) line = testLine(child, owner, name, source);
             }
             String id = module.isEmpty() ? owner : module + ":" + owner;
             check(!name.isBlank() && name.length() <= 300 && id.length() <= 500);
-            long suiteMs = count == 1 && suiteName.equals(owner) ? duration : 0;
-            System.out.println(status + "\t" + encode(id) + "\t" + encode(name) + "\t" + line + "\t" + suiteMs);
+            long suiteMs = count == 1 && suiteName.equals(source) ? duration : 0;
+            String outer = nested ? "\t" + encode(module.isEmpty() ? source : module + ":" + source) : "";
+            System.out.println(status + "\t" + encode(id) + "\t" + encode(name) + "\t" + line + "\t" + suiteMs + outer);
         }
         check(suite.getAttribute("tests").equals(Integer.toString(count))
             && suite.getAttribute("failures").equals(Integer.toString(failed))

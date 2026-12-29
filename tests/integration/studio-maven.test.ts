@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
 import { mavenLaunch, readSurefire, watchSurefire } from '../../src/server/studio/maven.js';
 import { formatFiles } from '../../src/server/studio/flow.js';
-import { duration, executionTiming, failureLocation } from '../../src/shared/studio-diagnostics.js';
+import { duration, executionTiming, failureLocation, frame } from '../../src/shared/studio-diagnostics.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
 import { comparisonComplete, comparisonState, comparisonSummary } from '../../src/shared/studio-comparison.js';
@@ -56,6 +56,32 @@ async function report(module: string, content: string, tail = suffix) {
   await writeFile(join(dir, 'TEST-shop.OrderTest-' + tail + '.xml'), content);
 }
 const read = (log: string) => readSurefire(root, suffix, log, new AbortController().signal);
+
+it('keeps nested Surefire identities under the exact XML suite for preview, line numbers and timing', async () => {
+  const child = row('duplicate', '<failure type="java.lang.AssertionError">\n at shop.OrderTest$Edit.duplicate(OrderTest.java:47)</failure>')
+    .replace('OrderTest(', 'OrderTest$Edit(');
+  const content = suite(child + row('duplicate') + row('blank', '<skipped/>').replace('OrderTest(', 'OrderTest$Add$Empty('),
+    'time="1.234" tests="3" failures="1" errors="0" skipped="1"');
+  await report('api', content);
+  const updates: unknown[] = [];
+  const preview = watchSurefire(root, suffix, new AbortController().signal, {
+    files: ['api/src/test/java/shop/OrderTest.java'], update: data => updates.push(data),
+  });
+  const log = '[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 1';
+  preview.append(log + ', Time elapsed: 1.234 s <<< FAILURE! -- in shop.OrderTest\n');
+  await vi.waitFor(() => expect(updates).toHaveLength(1), { timeout: 12000 });
+  const reportAll = await read(log);
+  expect(preview.finish(reportAll)).toEqual(updates[0]);
+  expect(updates[0]).toMatchObject({ suites: ['api:shop.OrderTest'], passed: 1, failed: 1, skipped: 1,
+    failure: { name: 'duplicate', suite: 'api:shop.OrderTest$Edit', outerSuite: 'api:shop.OrderTest', line: 47 } });
+  expect(reportAll?.slowest).toEqual({ suite: 'api:shop.OrderTest', durationMs: 1234 });
+  expect(frame(reportAll!.cases![0])).toBe('断言失败 · OrderTest.java:47');
+  expect(reportAll?.cases?.[2]).toMatchObject({ suite: 'api:shop.OrderTest$Add$Empty', outerSuite: 'api:shop.OrderTest' });
+  await report('api', content.replaceAll('OrderTest$Edit', 'OtherTests$Edit'));
+  const unrelated = await read(log);
+  expect(unrelated?.cases?.[0]).not.toHaveProperty('outerSuite');
+  expect(unrelated?.cases?.[0]).not.toHaveProperty('line');
+}, 30000);
 
 it('previews completed changed suites only, without supplying a test result or accepting an incomplete final run', async () => {
   const controller = new AbortController();
@@ -412,6 +438,36 @@ it('limits only an authorized old-version check on the identical fully tested tr
   const summary = comparisonSummary(attempt);
   expect(summary.focusedClasses).toBe(1);
   expect(JSON.stringify(summary)).not.toContain('StockTests');
+});
+
+it('checks nested cases in both directions without passing nested identifiers to Maven', () => {
+  const issue = ticket(), round = issue.rounds[0];
+  const suite = 'example.StockTests';
+  const top = { ...example, suite };
+  const nested = { name: 's007v2c2_available', suite: suite + '$Details', outerSuite: suite, status: 'passed' } as const;
+  const sibling = { ...nested, suite: suite + '$Other', name: 'unchanged' };
+  issue.base = 'initial';
+  issue.previous = { id: 'prior', number: 3, title: 'prior', target: 'delivered', revision: 1, checks: [] };
+  const prior = { ...round, target: 'delivered', tree: 'verified', tests: [{ ...result([sibling]), target: 'delivered' }] };
+  round.files = ['src/main/java/example/Stock.java', 'src/test/java/example/StockTests.java'];
+  recordTest(issue, result([top, nested, sibling]), {});
+  startComparison(issue, { base: issue.base, target: 'commit', run: 1, trusted: true });
+  issue.job = { kind: 'compare', startedAt: '', id: 'job',
+    flow: { startRound: 1, revision: 2, base: issue.base, runner: 'maven', focusComparison: true } };
+  const scope = comparisonScope(issue, prior, 'verified');
+  expect(scope).toEqual({ suites: [suite], expected: [top, nested, sibling] });
+  const failed = [top, nested].map(c => ({ ...c, status: 'failed', failureKind: 'assertion' } as const));
+  const verify = (list: TestCase[]) => {
+    const attempt = structuredClone(round.comparisons![0]);
+    finishComparison(attempt, result(list, false), scope);
+    return comparisonComplete(attempt);
+  };
+  expect(verify([...failed, sibling])).toBe(true);
+  expect(verify(failed)).toBe(false);
+  expect(verify([...failed, { ...sibling, outerSuite: undefined }])).toBe(false);
+  expect(verify([...failed, { ...sibling, status: 'skipped' }])).toBe(false);
+  expect(verify([...failed, { ...sibling, suite: suite + '$Third' }])).toBe(false);
+  expect(verify([...failed, sibling, sibling])).toBe(false);
 });
 
 it('accepts only bounded fully qualified class names in the internal old-version Maven selector', async () => {
