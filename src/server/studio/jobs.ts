@@ -5,7 +5,8 @@ import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../s
 import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, javaMarkers, recordTest } from './evidence.js';
 import { finishComparison, startComparison } from './comparison.js';
-import { canVerifyExisting, criteriaLimit, findings, jobNames, needsResponse, sharedVotes, workerNames, type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type Ticket } from '../../shared/studio.js';
+import { canVerifyExisting, criteriaLimit, findings, jobNames, needsResponse, sharedVotes, workerNames,
+  type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type TestFeedback, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
 import { applyEdits, paths, planningFiles, plans, readSources } from './files.js';
 import { catalog, Repository } from './git.js';
@@ -173,11 +174,15 @@ function validateJob(issue: Ticket, kind: JobKind, data: Input, agents: Agents, 
     start ? flowSummary(start) + '\n' + (batch || jobNames[kind]) : batch,
     operation && !start ? '系统' : '我');
 }
-type Running = { id: string; abort: AbortController; done: Promise<void>; kind: JobKind };
+type Running = { id: string; abort: AbortController; done: Promise<void>; kind: JobKind; feedback: () => TestFeedback | undefined };
 export class Jobs {
   readonly agents: Agents;
   private running = new Map<string, Running>();
   constructor(private db: StudioStore, private options: StudioOptions) { this.agents = new Agents(options); }
+  liveTest(issue: Ticket) {
+    const active = this.running.get(issue.id);
+    if (active && !active.abort.signal.aborted && issue.job?.kind === 'test' && active.id === issue.job.id) return active.feedback();
+  }
   async close() {
     for (const job of this.running.values()) if (job.kind !== 'apply') job.abort.abort();
     await Promise.allSettled([...this.running.values()].map(j => j.done));
@@ -250,7 +255,7 @@ export class Jobs {
       this.db.save(issue);
       this.db.view(id);
     }).finally(() => { if (this.running.get(id)?.id === job.id) this.running.delete(id); });
-    this.running.set(id, { id: job.id, abort, done, kind: job.kind });
+    this.running.set(id, { id: job.id, abort, done, kind: job.kind, feedback: () => work.feedback });
     // Disk failures must not produce an unhandled rejection. The durable running
     // marker will be recovered after restart if the last transaction failed.
     void done.catch(() => console.error('SpecMill 任务记录写入失败，请检查磁盘后重启本机服务。'));
@@ -258,6 +263,8 @@ export class Jobs {
 }
 
 class Work {
+  // In-memory only. A flow retains the job ID but replaces Work at every step.
+  feedback?: TestFeedback;
   // Even a rejected draft or plan can incur costs. Only trust the CLI receipt.
   draftReceipt?: AgentRun;
   private source: string;
@@ -348,7 +355,9 @@ class Work {
         this.input.kind === 'resumeFlow';
       const checkout = fresh ? await this.freshCheckout(round) : round;
       if (this.input.runner === 'maven') await this.beforeMaven?.(checkout.directory!, 'test');
-      const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal);
+      const result = await testCode(checkout.directory!, checkout.target!, this.input, this.signal, {
+        files: round.baseline ? [] : round.files ?? [], update: value => { this.feedback = value; },
+      });
       await this.repo.checkTarget(checkout);
       if (this.input.runner === 'maven' && !round.baseline && (result.passed || result.report?.failed)) {
         const prefixes = javaMarkers(this.initial);

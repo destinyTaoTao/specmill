@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { testCode, testConfig } from '../../src/server/studio/testing.js';
-import { mavenLaunch, readSurefire } from '../../src/server/studio/maven.js';
+import { mavenLaunch, readSurefire, watchSurefire } from '../../src/server/studio/maven.js';
 import { formatFiles } from '../../src/server/studio/flow.js';
 import { failureLocation } from '../../src/shared/studio-diagnostics.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
@@ -56,6 +56,68 @@ async function report(module: string, content: string, tail = suffix) {
   await writeFile(join(dir, 'TEST-shop.OrderTest-' + tail + '.xml'), content);
 }
 const read = (log: string) => readSurefire(root, suffix, log, new AbortController().signal);
+
+it('previews completed changed suites only, without supplying a test result or accepting an incomplete final run', async () => {
+  const controller = new AbortController();
+  await report('api', good);
+  await report('other', good);
+  await report('api', '<invalid/>', 'stale');
+  const messages: unknown[] = [];
+  const preview = watchSurefire(root, suffix, controller.signal, {
+    files: ['api/src/test/java/shop/OrderTest.java'], update: data => messages.push(data),
+  });
+  const info = '[WARNING] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.1 s -- in ';
+  preview.append(info + 'shop.DifferentTest\n');
+  preview.append('\x1b[0m' + info + 'shop.Or');
+  expect(messages).toHaveLength(0);
+  preview.append('derTest\r\n');
+  await vi.waitFor(() => expect(messages).toHaveLength(1), { timeout: 12000 });
+  expect(messages[0]).toEqual({ elapsedMs: expect.any(Number), passed: 1, failed: 0, skipped: 1, suites: ['api:shop.OrderTest'] });
+  expect(await read('[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 2')).toBeUndefined();
+  expect(preview.finish(undefined)).toBeUndefined();
+  preview.append(info + 'shop.OrderTest\n');
+  expect(messages).toHaveLength(1);
+});
+
+it('reports a failed companion test early and retains timing only when the final XML agrees', async () => {
+  const failure = row('reject', '<failure type="java.lang.AssertionError">secret\n at shop.OrderTest.reject(OrderTest.java:36)</failure>');
+  await report('', suite(failure, 'tests="1" failures="1" errors="0" skipped="0"'));
+  const messages: unknown[] = [];
+  const observe = () => watchSurefire(root, suffix, new AbortController().signal, {
+    files: ['src/main/java/shop/Order.java'], update: data => messages.push(data),
+  });
+  const info = '[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0';
+  const line = info + ', Time elapsed: 0.01 s <<< FAILURE! -- in shop.OrderTest\n';
+  const preview = observe();
+  preview.append(line.repeat(3));
+  await vi.waitFor(() => expect(messages).toHaveLength(1), { timeout: 12000 });
+  expect(messages[0]).toMatchObject({ failed: 1, suites: ['shop.OrderTest'],
+    failure: { name: 'reject', line: 36, failureKind: 'assertion' } });
+  expect(JSON.stringify(messages)).not.toMatch(/secret|output|target|report/);
+  expect(preview.finish(await read(info))).toEqual(messages[0]);
+  const changed = observe();
+  changed.append(line);
+  await vi.waitFor(() => expect(messages).toHaveLength(2), { timeout: 12000 });
+  await report('', good);
+  expect(changed.finish(await read(summary))).toBeUndefined();
+});
+
+it('stops a pending preview and ignores a stale or unsafe path, even if the console claims success', async () => {
+  await report('', good, 'previous');
+  const controller = new AbortController();
+  const update = vi.fn();
+  const line = '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.1 s -- in shop.OrderTest\n';
+  const aborted = watchSurefire(root, suffix, controller.signal, { files: ['src/test/java/shop/OrderTest.java'], update });
+  aborted.append(line);
+  controller.abort();
+  const stale = watchSurefire(root, suffix, new AbortController().signal, {
+    files: ['../src/test/java/shop/OrderTest.java', 'src/test/java/shop/OrderTest.java'], update,
+  });
+  stale.append(line);
+  expect(stale.finish(await read(summary))).toBeUndefined();
+  expect(aborted.finish(undefined)).toBeUndefined();
+  expect(update).not.toHaveBeenCalled();
+});
 const summary = '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n';
 
 it('locates only an exact, unambiguous Surefire test frame without copying the exception or trusting its path', async () => {

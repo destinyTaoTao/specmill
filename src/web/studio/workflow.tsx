@@ -5,7 +5,7 @@ import { ruleChanges } from '../../shared/studio-specs';
 import { testHandoff } from '../../shared/studio-handoff';
 import { CheckPicker, EvidenceList, Supplement } from './evidence';
 import { ImpactList, SpecApproval } from './specifications';
-import { FailedChecks, FailureHistory, TestLog } from './test-results';
+import { FailedChecks, FailureHistory, LiveTest, TestLog } from './test-results';
 import { Comparison } from './comparison';
 import { CodeDiff } from './detail';
 import { Development } from './development';
@@ -349,9 +349,10 @@ export function Workflow({ back }: { back: () => void }) {
         <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>
       </div>
       <h2>连续执行中</h2>
+      <LiveTest/>
       <p>第 {round.number} 轮 · {round.formatted ? '已整理 ' + round.formatted.length + ' 个文件的 Java 格式' :
         round.tasks.filter(task => task.status === 'done').length + '/' + round.tasks.length + ' 项开发完成'}</p>
-      {last && last.title !== jobNames[job.kind] && last.actor !== '我' && <p>{last.title}</p>}
+      {!ticket.liveTest && last && last.title !== jobNames[job.kind] && last.actor !== '我' && <p>{last.title}</p>}
       <p className="hint">可离开本页。保持本机服务运行即可。</p>
     </div>;
   }
@@ -365,6 +366,7 @@ export function Workflow({ back }: { back: () => void }) {
     {job && <div className="running">
       <Loading text={jobNames[job.kind]}/>{job.kind !== 'apply' && <Btn small disabled={busy} onClick={() => act('cancel', { jobId: job.id })}>停止</Btn>}
     </div>}
+    <LiveTest/>
     {ticket.error && <Callout tone="error">{ticket.error}
       {['DIRTY', 'INVALID_WORKTREE', 'GIT_ERROR'].includes(ticket.errorCode ?? '') && ['test', 'review', 'accept'].includes(stage) &&
         <p>如果验证目录有变化，可以保留原目录，从同一版本

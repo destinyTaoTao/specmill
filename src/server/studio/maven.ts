@@ -4,7 +4,8 @@ import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
-import type { TestCase, TestReport } from '../../shared/studio.js';
+import type { TestCase, TestFeedback, TestReport } from '../../shared/studio.js';
+import { caseId } from '../../shared/studio-checks.js';
 import { minimalEnvironment } from './git.js';
 import { inside } from './paths.js';
 import { requireThat, StudioError } from './validation.js';
@@ -68,6 +69,16 @@ export async function readSurefire(dir: string, suffix: string, log: string, sig
   signal.throwIfAborted();
   const summary = totals(log);
   if (!summary.total || summary.total > 5000) return;
+  const report = await xmlReport(dir, suffix, signal);
+  const cases = report?.cases;
+  // Cross-check reactor totals. Missing a module, a truncated log or a
+  // missing XML file must not turn a partial set of reports into evidence.
+  if (!report || !cases || cases.length !== summary.total || report.failed !== summary.failed || report.skipped !== summary.skipped ||
+    cases.filter(c => c.failureKind === 'error').length !== summary.errors) return;
+  return report;
+}
+
+async function xmlReport(dir: string, suffix: string, signal: AbortSignal): Promise<TestReport | undefined> {
   const runtime = java(dir);
   const cwd = dirname(helper);
   let stdout: string;
@@ -97,9 +108,82 @@ export async function readSurefire(dir: string, suffix: string, log: string, sig
       cases.push({ name, suite, status: 'failed', failureKind: status, ...(Number(position) && { line: Number(position) }) });
     } else return;
   }
-  // Cross-check reactor totals. Missing a module, a truncated log or a
-  // missing XML file must not turn a partial set of reports into evidence.
-  if (cases.length !== summary.total || report.failed !== summary.failed || report.skipped !== summary.skipped ||
-    cases.filter(c => c.failureKind === 'error').length !== summary.errors) return;
   return report;
+}
+
+// Standard Maven source layout only. No project-supplied paths are opened,
+// and the module is part of every match, even for identical Java packages.
+export function javaSource(path: string) {
+  const match = /^((?:[\w-][\w.-]*\/)*)src\/(main|test)\/java\/((?:[A-Za-z_]\w*\/)*[A-Za-z_]\w*)\.java$/.exec(path);
+  if (!match) return;
+  const module = match[1].slice(0, -1);
+  const suite = (module && module + ':') + match[3].replaceAll('/', '.');
+  return { module, suite, test: match[2] === 'test' };
+}
+
+export type MavenProgress = { files: string[]; update: (feedback: TestFeedback) => void };
+export function watchSurefire(dir: string, suffix: string, signal: AbortSignal, progress: MavenProgress) {
+  const start = performance.now();
+  const stop = new AbortController();
+  const active = AbortSignal.any([signal, stop.signal]);
+  const sources = progress.files.flatMap(file => javaSource(file) ?? []);
+  const direct = sources.filter(s => s.test).map(s => s.suite);
+  const suites = new Set((direct.length ? direct : sources.flatMap(s => [s.suite + 'Test', s.suite + 'Tests'])).slice(0, 32));
+  const waiting = new Set([...suites].map(s => s.split(':').at(-1)));
+  let partial = '', reading = false;
+  let timer: NodeJS.Timeout | undefined;
+  let shown: { data: TestFeedback; cases: TestCase[] } | undefined;
+
+  // One bounded, best-effort snapshot. A console line is a wake-up signal,
+  // never a result. Don't wait for unrelated modules or delay the final read.
+  async function snapshot() {
+    if (reading || active.aborted) return;
+    reading = true;
+    clearTimeout(timer);
+    const xml = await xmlReport(dir, suffix, active);
+    const cases = xml?.cases?.filter(c => c.suite && suites.has(c.suite));
+    if (!cases?.length || active.aborted || new Set(cases.map(caseId)).size !== cases.length) return;
+    const failure = cases.find(c => c.status === 'failed');
+    const data: TestFeedback = { elapsedMs: Math.round(performance.now() - start),
+      suites: [...new Set(cases.map(c => c.suite!))].sort(),
+      passed: cases.filter(c => c.status === 'passed').length, failed: cases.filter(c => c.status === 'failed').length,
+      skipped: cases.filter(c => c.status === 'skipped').length, ...(failure && { failure }) };
+    progress.update(data);
+    shown = { data, cases };
+  }
+  // Another report may still be open. Only the mandatory final parse below
+  // can diagnose an incomplete run or a broken reader.
+  const inspect = () => { void snapshot().catch(() => undefined); };
+  function close() {
+    clearTimeout(timer);
+    stop.abort();
+  }
+  return {
+    close,
+    append(chunk: string) {
+      if (reading || active.aborted || !waiting.size) return;
+      const lines = (partial + chunk).split('\n');
+      partial = lines.pop()!.slice(-1024);
+      for (const line of lines) {
+        const row = /^\[(?:INFO|WARNING|ERROR)\] Tests run: \d+, Failures: (\d+), Errors: (\d+), Skipped: \d+, .* -- in ([\w.]+)$/
+          .exec(stripVTControlCharacters(line).trimEnd());
+        if (!row || !waiting.delete(row[3])) continue;
+        if (Number(row[1]) || Number(row[2]) || !waiting.size) return inspect();
+        // Give adjacent suites a chance to finish, but don't depend on every
+        // changed Java source being an executable test class.
+        timer ??= setTimeout(inspect, 2000);
+      }
+    },
+    finish(report?: TestReport) {
+      close();
+      if (!shown || !report?.cases || signal.aborted) return;
+      const expected = new Set(shown.data.suites);
+      const rows = report.cases.filter(c => c.suite && expected.has(c.suite));
+      const final = new Map(rows.map(c => [caseId(c), c]));
+      if (rows.length === shown.cases.length && shown.cases.every(c => {
+        const item = final.get(caseId(c));
+        return item?.status === c.status && item.failureKind === c.failureKind && item.line === c.line;
+      })) return shown.data;
+    },
+  };
 }

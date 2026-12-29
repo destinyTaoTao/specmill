@@ -688,6 +688,46 @@ test('keeps numbered existing tests as an editable draft until the owner saves t
   } finally { await finish(); }
 });
 
+test('shows affected cases as provisional with no extra approval, even on a phone', async ({ page }) => {
+  const { repo, origin, screenshot, finish } = await start(page);
+  try {
+    await openPlan(page, origin, repo);
+    const endpoint = origin + 'api/v1/studio/issues/' + new URL(page.url()).hash.split('/')[2];
+    const issue: TicketView = await (await page.request.get(endpoint)).json();
+    issue.stage = 'test';
+    const base = issue.base = 'a'.repeat(40);
+    issue.rounds[0].target = 'b'.repeat(40);
+    issue.job = { id: 'test-job', kind: 'test', startedAt: new Date().toISOString(),
+      flow: { runner: 'maven', base, revision: 1, startRound: 1 } };
+    const suite = 'billing:example.orders.OrderTotalsTests';
+    const method = 's001v1c1_addsLargeNumbersWithoutOverflow';
+    issue.liveTest = { elapsedMs: 3210, suites: [suite], passed: 17, failed: 1, skipped: 2,
+      failure: { name: method, suite, status: 'failed', failureKind: 'assertion', line: 93 } };
+    const actions: string[] = [];
+    await page.route(endpoint, async route => {
+      if (route.request().method() === 'POST') actions.push(route.request().postDataJSON().kind);
+      await route.fulfill({ json: issue });
+    });
+    await page.setViewportSize({ width: 345, height: 800 });
+    await page.reload();
+    const workflow = page.locator('.workflow');
+    await expect(workflow).toContainText('完整回归仍在运行');
+    await expect(workflow).toContainText('17 通过 · 1 失败 · 2 跳过');
+    await expect(workflow).toContainText('OrderTotalsTests.java:93');
+    await expect(workflow).toContainText(method);
+    await expect(workflow.getByRole('button')).toHaveCount(1);
+    await expect(workflow.getByRole('button', { name: '停止' })).toBeEnabled();
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 345);
+    await screenshot('live-tests');
+    delete issue.job.flow;
+    issue.liveTest = { elapsedMs: 5190, suites: [suite], passed: 20, failed: 0, skipped: 0 };
+    await expect(workflow).toContainText('20 通过');
+    await expect(workflow).not.toContainText(method);
+    await expect(workflow).toContainText('完整回归仍在运行');
+    expect(actions).toEqual([]);
+  } finally { await finish(); }
+});
+
 test('lets the owner compare both Maven runs before confirming a pinned retest and continuing', async ({ page }) => {
   const { repo, origin, screenshot, finish } = await start(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

@@ -133,7 +133,10 @@ export function registerStudio(app: FastifyInstance, dir: string, port: number, 
     if (typeof input.fromIssue === 'string') db().view(input.fromIssue);
     return reply.code(201).send(db().view(result.id));
   });
-  app.get<Params>(api + '/issues/:id', async request => db().view(request.params.id));
+  app.get<Params>(api + '/issues/:id', async request => {
+    const issue = db().view(request.params.id);
+    return { ...issue, liveTest: running?.liveTest(issue) };
+  });
   app.get<{Params: {id: string; version: string}}>(api + '/issues/:id/history/:version',
     async request => ({ markdown: db().snapshot(request.params.id, Number(request.params.version)) }));
   for (const suffix of ['', '/notes']) {

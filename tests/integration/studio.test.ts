@@ -1568,6 +1568,44 @@ it.each([true, false])('only continues to review after a conclusive Maven compar
   } finally { runner.mockRestore(); }
 }, 45000);
 
+it.each([false, true])('keeps early Maven feedback out of evidence on a late failure or cancellation (cancel=%s)', async cancel => {
+  const { act, path, wait, fields, calls } = await javaFlow();
+  const feedback = { elapsedMs: 1234, suites: [addCase.suite], passed: 1, failed: 0, skipped: 0 };
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const runner = vi.spyOn(runners, 'testCode').mockImplementation(async (_dir, target, _data, signal, progress) => {
+    expect(progress?.files).toContain(javaTest);
+    progress!.update(feedback);
+    await hold;
+    signal.throwIfAborted();
+    const result = javaReport(target, true);
+    result.passed = false;
+    result.report.failed = 1;
+    result.report.cases.push({ ...addCase, name: 'anotherTest', status: 'failed', failureKind: 'assertion' });
+    return result;
+  });
+  try {
+    await act('startFlow', fields);
+    await vi.waitFor(async () => expect((await call(path)).liveTest).toEqual(feedback), { timeout: 15000, interval: 150 });
+    const view: TicketView = await call(path);
+    expect(view.job?.kind).toBe('test');
+    expect(view.rounds[0].tests).toEqual([]);
+    expect(view.rounds[0].evidence).toBeUndefined();
+    expect(JSON.stringify(view.documents)).not.toContain('elapsedMs');
+    expect((await call(path)).version).toBe(view.version);
+    await act('accept', { target: view.rounds[0].target }, 409);
+    if (cancel) await act('cancel', { jobId: view.job!.id });
+    release();
+    const done = await wait();
+    expect(done.liveTest).toBeUndefined();
+    expect(done.stage).toBe('test');
+    expect(done.rounds[0].tests).toHaveLength(cancel ? 0 : 1);
+    expect(done.rounds[0].evidence).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    if (!cancel) expect(done.rounds[0].tests[0].report?.failed).toBe(1);
+  } finally { release(); runner.mockRestore(); }
+}, 45000);
+
 it.each(['test', 'compare'])('resumes an interrupted Maven %s in another checkout and never reuses a partial report', async step => {
   const { act, path, wait, fields, calls } = await javaFlow();
   let arrived!: () => void;

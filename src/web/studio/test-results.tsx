@@ -1,18 +1,31 @@
 import { useState } from 'react';
 import { caseLabel, countLabel, decisions, failures, isMaven, outcome, pendingFailures } from '../../shared/studio-checks';
 import type { TestResult } from '../../shared/studio';
-import { failureLocation } from '../../shared/studio-diagnostics';
+import { duration, failureLocation, frame } from '../../shared/studio-diagnostics';
 import { stamp } from './api';
 import { Btn, Callout, Dialog, useStudio } from './ui';
+
+export function LiveTest() {
+  const { ticket: { job, liveTest } } = useStudio();
+  if (!liveTest || job?.kind !== 'test') return null;
+  const { suites, elapsedMs, failure } = liveTest;
+  return <section className="live-test" role="status">
+    <b className={failure ? 'red' : undefined} title={suites.join('\n')}>相关用例 · {countLabel({ ...liveTest, expected: 0, todo: 0 })}</b>
+    {failure && <div>{frame(failure)}<p><code title={caseLabel(failure)}>{failure.line ? failure.name : caseLabel(failure)}</code></p></div>}
+    <p className="hint">用时 {duration(elapsedMs)} · 完整回归仍在运行</p>
+  </section>;
+}
 
 export function TestLog({ result, open = false, priorRound }: { result: TestResult; open?: boolean; priorRound?: number }) {
   const [details, setDetails] = useState(open);
   const cases = result.report?.cases;
   const line = <><span className={result.passed ? 'green' : 'red'}>{outcome(result)}</span>
-    {result.source === 'manual' ? '手动记录' : result.command}{result.report && ' · ' + countLabel(result.report)} · {stamp(result.at)}</>;
+    {result.source === 'manual' ? '手动记录' : result.command}{result.report && ' · ' + countLabel(result.report)}
+    {result.durationMs !== undefined && ' · ' + duration(result.durationMs)} · {stamp(result.at)}</>;
   return <details className="test-log" open={open} onToggle={e => setDetails(e.currentTarget.open)}>
     <summary>{priorRound ? <>查看第 {priorRound} 轮原失败 · <code>{result.target.slice(0, 9)}</code></> : line}</summary>
     {priorRound && <><p>{line}</p><MavenFailures result={result} verified/></>}
+    {result.feedback && <p>相关用例在 {duration(result.feedback.elapsedMs)} 时先返回结果 · {result.feedback.suites.join('、')}</p>}
     {result.source === 'manual' && <p>{result.command}</p>}
     {details && cases?.some(c => c.suite) && <details className="maven-rows">
       <summary>查看 {cases.length} 个用例</summary>

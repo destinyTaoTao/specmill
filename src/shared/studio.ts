@@ -41,9 +41,14 @@ export type TestCase = {
 };
 export type PriorCheck = { text: string; regression?: { command: string; cases: Pick<TestCase, 'name' | 'suite'>[] } };
 export type TestReport = Record<CaseStatus, number> & { cases?: TestCase[] };
+/** An observation during mvn test. Never an independently creditable run. */
+export type TestFeedback = Pick<TestReport, 'passed' | 'failed' | 'skipped'> & {
+  elapsedMs: number; suites: string[]; failure?: TestCase;
+};
 export type TestResult = {
   target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual';
   report?: TestReport; unverified?: boolean;
+  durationMs?: number; feedback?: TestFeedback;
   /** Numbered methods found in the starting commit need an explicit pairing. */
   preexisting?: string[];
 };
@@ -106,7 +111,8 @@ export type Ticket = Requirement & {
   error?: string; errorCode?: string; applied?: boolean; archived?: boolean;
 };
 export type DocumentMap = Record<string, string>;
-export type TicketView = Ticket & { folder: string; documents: DocumentMap; documentError?: string; impacts?: RuleImpact[] };
+export type TicketView = Ticket & { folder: string; documents: DocumentMap; documentError?: string; impacts?: RuleImpact[];
+  liveTest?: TestFeedback };
 export const attentionLabels = { blocked: '需要处理', decision: '需要确认', takeover: '等你接手', delivery: '可以交付' };
 export type Attention = keyof typeof attentionLabels;
 export type TicketSummary = Pick<Ticket, 'id' | 'projectId' | 'number' | 'title' | 'priority' | 'stage' | 'version' |
