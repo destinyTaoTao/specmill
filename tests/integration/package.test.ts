@@ -31,13 +31,15 @@ describe('local package verification (K17)', () => {
     try {
       await mkdir(join(fixture, 'scripts'));
       for (const name of fixtureFiles) await cp(resolve(name), join(fixture, name), { recursive: true });
-      await new Promise<void>((resolveListen, reject) => occupied.once('error', reject).listen(43244, '127.0.0.1', resolveListen));
+      await new Promise<void>((resolveListen, reject) => occupied.once('error', reject).listen(0, '127.0.0.1', resolveListen));
+      const address = occupied.address();
+      if (!address || typeof address === 'string') throw new Error('Missing TCP port');
       let failure: { code?: number; stdout?: string; killed?: boolean } | undefined;
-      try { await runFile(process.execPath, [join(fixture, 'scripts/verify-package.mjs')], { timeout: 120000, env: { ...process.env, TEMP: tempRoot, TMP: tempRoot } }); }
+      try { await runFile(process.execPath, [join(fixture, 'scripts/verify-package.mjs')], { timeout: 120000, env: { ...process.env, SPECMILL_VERIFY_PORT: String(address.port), TEMP: tempRoot, TMP: tempRoot } }); }
       catch (error) { failure = error as typeof failure; }
       expect(failure?.killed).not.toBe(true);
       expect(failure?.code).toBe(1);
-      expect(failure?.stdout).toContain('验证失败：服务进程提前退出');
+      expect(failure?.stdout).toContain('验证失败：服务进程提前退出（EADDRINUSE）');
       expect((await readdir(tempRoot)).filter(name => name.startsWith('specmill-verify-'))).toEqual([]);
     } finally {
       if (occupied.listening) await new Promise<void>((resolveClose, reject) => occupied.close(error => error ? reject(error) : resolveClose()));

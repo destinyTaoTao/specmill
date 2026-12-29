@@ -5,6 +5,7 @@
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { copyFile, cp, mkdir, mkdtemp, rm, writeFile, readFile, realpath, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, delimiter } from 'node:path';
@@ -48,7 +49,20 @@ const installDir = await mkdtemp(join(installRoot, 'specmill-verify-install-'));
 const workDir = await mkdtemp(join(tmpdir(), 'specmill-verify-'));
 const dataDir = await mkdtemp(join(tmpdir(), 'specmill-verify-data-'));
 const repoDir = await mkdtemp(join(tmpdir(), 'specmill-verify-repo-'));
-const port = 43244;
+// Concurrent verification jobs share the host. Only the occupied-port test
+// pins a specific listener, so its failure cannot break another installation.
+async function verifyPort() {
+  if (process.env.SPECMILL_VERIFY_PORT) {
+    const port = Number(process.env.SPECMILL_VERIFY_PORT);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效的验包端口');
+    return port;
+  }
+  const probe = createServer();
+  await new Promise((ready, reject) => probe.once('error', reject).listen(0, '127.0.0.1', ready));
+  const { port } = probe.address();
+  await new Promise((done, reject) => probe.close(error => error ? reject(error) : done()));
+  return port;
+}
 let server = null;
 let tgzPath = '';
 
@@ -172,6 +186,7 @@ try {
   runGit(['commit', '-q', '-m', 'test']);
 
   // 5. 从安装产物启动服务（任意工作目录，验证静态页面相对包根解析）
+  const port = await verifyPort();
   server = spawn(process.execPath, [join(packageDir, packageJson.bin.specmill), '--data-dir', dataDir, '--port', String(port)], { cwd: installDir, stdio: ['ignore', 'pipe', 'pipe'] });
   let boot = '';
   const tokenWait = new Promise((resolveToken, rejectToken) => {
@@ -181,7 +196,12 @@ try {
       const match = /本次登录口令：([0-9a-f]{64})/.exec(boot);
       if (match) { clearTimeout(timer); resolveToken(match[1]); }
     });
-    server.once('exit', () => { clearTimeout(timer); rejectToken(new Error('服务进程提前退出')); });
+    let portTaken = false;
+    server.stderr.on('data', chunk => { if (chunk.includes('EADDRINUSE')) portTaken = true; });
+    server.once('close', () => {
+      clearTimeout(timer);
+      rejectToken(new Error(portTaken ? '服务进程提前退出（EADDRINUSE）' : '服务进程提前退出'));
+    });
   });
   const ownerToken = await tokenWait;
   log('安装产物启动成功：一次性登录口令已生成。');
