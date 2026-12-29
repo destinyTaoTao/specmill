@@ -18,7 +18,7 @@ export function git(dir: string, ...args: string[]) {
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' } }).trim();
 }
 
-export type TrialDepth = 1 | 2 | 5 | 7 | 10 | 14;
+export type TrialDepth = 1 | 2 | 5 | 7 | 10 | 14 | 17;
 export function clonePetclinic(root: string, upstream: string, repo: string, depth: TrialDepth) {
   git(root, 'clone', '-q', '--no-local', '--no-tags', '--template=', '--depth=' + depth, '--', upstream, repo);
   // Git 2.45 can leave origin/HEAD pointing at a deleted tracking branch.
@@ -75,7 +75,7 @@ const method = 'public Pet getPet(String name, boolean ignoreNew) {';
 
 // Narrow allowlist for this public fixture only. Inspect each integrated
 // commit before trusting Maven. No new imports, annotations or build scripts.
-export function inspect(dir: string, base: string, file: string, ids: string[], revision = 'HEAD', pasteRules = false) {
+export function inspect(dir: string, base: string, file: string, ids: string[], revision = 'HEAD', pasteRules: boolean | 'clipboard' = false) {
   const before = source(dir, base, file), after = source(dir, revision, file);
   const isTest = file === tests || file === mvc;
   let fresh: string;
@@ -101,7 +101,8 @@ export function inspect(dir: string, base: string, file: string, ids: string[], 
   }
   expect(fresh.length).toBeLessThan(5000);
   const escaped = isTest ? fresh.replace(/\\u(?:[fF]{2}(?:0[dD]|1[0-9]|[24][1-9a-fA-F]|[35][0-9aA])|0085|000[bB])/g, 'x') : fresh;
-  const known = isTest && pasteRules ? escaped.replace(/\\u(?:00[aA][dD]|2010|2212|202[dDeE])/g, 'x') : escaped;
+  const marks = isTest && pasteRules === 'clipboard' ? escaped.replace(/\\u(?:200[ef]|202[ab]|fe63)/gi, 'x') : escaped;
+  const known = isTest && pasteRules ? marks.replace(/\\u(?:00[aA][dD]|2010|2212|202[dDeE])/g, 'x') : marks;
   const safe = known.replace(/\\u(?:00[aA]0|2007|202[fF]|3000|0301|00[eEcC]9|200[bB]|[fF][eE][fF]{2}|2060|2011|2028|2029)/g, 'x');
   expect(safe).not.toMatch(/\\u|\/\*|\/\//);
   const plain = safe.replace(/"(?:[^"\\\r\n]|\\[tnr"])*"/g, '');

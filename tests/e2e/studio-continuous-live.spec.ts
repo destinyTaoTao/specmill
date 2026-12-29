@@ -1,10 +1,11 @@
-import { expect, test } from '@playwright/test';
-import { existsSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TaskPlan, TicketView } from '../../src/shared/studio.js';
 import { git, main, mvc, tests, validator } from './petclinic-fixture.js';
 import { checkInputs, checkScope, scope, testFile } from './petclinic-planning.js';
-import { audit, changes, checkChange, imported, original, partial, tickets, unformatted } from './petclinic-continuous.js';
+import * as recovery from './petclinic-continuous.js';
+import * as speed from './petclinic-efficiency.js';
 import { exercisePetclinic } from './petclinic-workbench.js';
 
 const receipts = (item: TicketView) => item.events.flatMap(e => e.run ? [e.run.executor] : []);
@@ -15,6 +16,26 @@ test('Petclinic: run three changes through real development, restart, isolated f
   test.setTimeout(3600000);
   const from = process.env.SPECMILL_PETCLINIC_010;
   if (!from) throw new Error('Provide the inspected Spring Petclinic 0.10 checkout with thirteen local deliveries.');
+  await exerciseFlow(page, from, 'recovery');
+});
+
+test('Petclinic: measure three iterations with real agents, full regression and old-version comparisons', async ({ page }) => {
+  test.skip(process.env.SPECMILL_REAL_EFFICIENCY !== '1', 'Requires the inspected 0.11 sample, Maven and two real CLIs.');
+  test.setTimeout(3600000);
+  const from = process.env.SPECMILL_PETCLINIC_011;
+  if (!from) throw new Error('Provide the inspected 0.11 Spring Petclinic checkout with sixteen local deliveries.');
+  const baseline = process.env.SPECMILL_EFFICIENCY_BASELINE === '1';
+  const pkg = process.env.SPECMILL_TEST_PACKAGE_DIR ?? '.';
+  if (baseline) expect(JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).version).toBe('0.11.0');
+  await exerciseFlow(page, from, baseline ? 'baseline' : 'efficiency');
+});
+
+async function exerciseFlow(page: Page, from: string, mode: 'recovery' | 'baseline' | 'efficiency') {
+  const restartTrial = mode === 'recovery', optimized = mode === 'efficiency';
+  const { audit, changes, checkChange, original, partial, tickets } = restartTrial ? recovery : speed;
+  const ownerChecks = restartTrial ? [26, 30] : [33, 38];
+  const lastCheck = restartTrial ? 32 : 40;
+  const seen = new Map<string, number>();
   const prior = [...original];
   let id = 1, base = '';
   const launches: { id: number; step: string; dir: string; target: string; deferred: boolean }[] = [];
@@ -33,7 +54,7 @@ test('Petclinic: run three changes through real development, restart, isolated f
         for (const file of files) {
           const ids = spec.checks.flatMap((_, i) => {
             const n = prior.length + i + 1;
-            const lookup = [26, 30].includes(n);
+            const lookup = ownerChecks.includes(n);
             if ((file === tests && !lookup) || (file === mvc && lookup)) return [];
             return ['s00' + id + 'v1c' + n + '_'];
           });
@@ -48,7 +69,7 @@ test('Petclinic: run three changes through real development, restart, isolated f
       throw error;
     }
   }
-  await exercisePetclinic(page, { from, depth: 14, port: 43521, initialRevision: 1, useSuggestions: true,
+  await exercisePetclinic(page, { from, depth: restartTrial ? 14 : 17, port: restartTrial ? 43521 : 43523, initialRevision: 1, useSuggestions: true,
     audit, inspect: checkChange, beforeMaven },
   async ({ repo, first, button, capture, connect, deliver, follow, restart, run }) => {
     const actions: string[] = [];
@@ -56,7 +77,8 @@ test('Petclinic: run three changes through real development, restart, isolated f
       if (request.method() === 'POST' && request.url().includes('/issues/')) actions.push(request.postDataJSON().kind);
     });
     base = first;
-    await connect(first, prior, tickets, [1, 2, 3, 4, 5, 9, 12, 13, 16, 23], 105, imported);
+    const units = [1, 2, 3, 4, 5, 9, 12, 13, 16, 23, ...(restartTrial ? [] : [26, 30])];
+    await connect(first, prior, tickets, units, 80 + prior.length, recovery.imported);
     expect(launches).toHaveLength(1);
     const preview = page.getByRole('region', { name: '执行计划' });
     const option = page.getByRole('checkbox', { name: '连续执行到待交付' });
@@ -88,6 +110,25 @@ test('Petclinic: run three changes through real development, restart, isolated f
           calls: receipts(item), tests: round.tests.map(t => t.passed), review: round.review?.state, error: item.error });
         if (last !== progress) console.log(progress);
         last = progress;
+        if (optimized && item.liveTest && round.target && (seen.get(round.target) ?? -1) < item.liveTest.failed) {
+          expect(item.job?.kind).toBe('test');
+          expect(round.tests).toEqual([]);
+          expect(round.evidence ?? []).toHaveLength(0);
+          const workflow = page.locator('.workflow');
+          await expect(workflow).toContainText('完整回归仍在运行');
+          expect(await workflow.getByRole('button').allTextContents()).toEqual(['停止']);
+          const sample = item.liveTest;
+          expect(sample.suites.every(s => /\.(OwnerTests|PetControllerTests)$/.test(s))).toBe(true);
+          if (sample.failed) {
+            expect(sample.failure?.name).toMatch(/^s004v1c40_/);
+            expect(sample.failure?.line).toBeGreaterThan(0);
+            await expect(workflow).toContainText('PetControllerTests.java:' + sample.failure!.line);
+          }
+          seen.set(round.target, sample.failed);
+          console.log(JSON.stringify({ id, round: round.number, shown: sample.elapsedMs,
+            earlyPassed: sample.passed, earlyFailures: sample.failed, line: sample.failure?.line }));
+          await capture(id + '-early-' + round.number);
+        }
         if (!item.job) return true;
         return interrupt && item.job.kind === 'test' && launches.some(l => l.id === id && l.step === 'test' &&
           l.dir === round.directory && existsSync(join(l.dir, 'target', 'test-classes')));
@@ -127,12 +168,13 @@ test('Petclinic: run three changes through real development, restart, isolated f
         const suite = page.locator('.task-editor').nth(3);
         await expect(suite.getByLabel('任务名称 4')).toHaveValue(/PetControllerTests/);
         await suite.getByText('任务说明与参考文件', { exact: false }).first().click();
-        await suite.getByLabel('任务说明 4').fill(unformatted);
+        await suite.getByLabel('任务说明 4').fill(restartTrial ? recovery.unformatted : speed.completeTests);
         await button('预览计划').click();
       }
       await expect(option).not.toBeChecked();
       await option.check();
       await expect(page.locator('.workflow')).toContainText('mvn -o spring-javaformat:apply');
+      if (optimized) await expect(page.locator('.workflow')).toContainText('旧版优先对照相关测试类');
       await capture(id + '-plan');
       await page.setViewportSize({ width: 360, height: 810 });
       await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360);
@@ -140,6 +182,7 @@ test('Petclinic: run three changes through real development, restart, isolated f
       await page.setViewportSize({ width: 1440, height: 960 });
       expect(actions.slice(offset)).toEqual(proposal ? ['confirm', 'plan'] : ['confirm']);
       const start = await submit('连续执行', 'startFlow');
+      if (optimized) expect(start.job?.flow?.focusComparison).toBe(true);
       const dev = start.rounds[0];
       checkScope(dev.tasks, spec.files, numbers);
       if (proposal) expect(scope(dev.tasks)).toEqual(scope(proposal));
@@ -151,8 +194,8 @@ test('Petclinic: run three changes through real development, restart, isolated f
       expect(start.job?.flow).toMatchObject({ base, retry: 'available', repair: 'available', format: 'available', runner: 'maven' });
       await expect(button('停止')).toBeVisible();
       await capture(id + '-running');
-      let item = await wait(id === 2);
-      if (id === 2) {
+      let item = await wait(restartTrial && id === 2);
+      if (restartTrial && id === 2) {
         expect(item.job?.kind).toBe('test');
         const running = item.rounds.at(-1)!;
         const saved = item.rounds[0].tasks.map(t => t.commit);
@@ -185,7 +228,11 @@ test('Petclinic: run three changes through real development, restart, isolated f
         report: { passed: 80 + prior.length + numbers.length, failed: 0, skipped: 4 } });
       const failed = rounds.slice(0, -1);
       expect(failed.length).toBeLessThanOrEqual(2);
-      if (id === 4 && process.env.SPECMILL_REQUIRE_RECOVERY === '1') {
+      if (id === 4 && !restartTrial) {
+        expect(item.pausedFlow?.repair).toBe('used');
+        expect(failed.filter(r => r.tests[0].report?.failed)).toHaveLength(1);
+      }
+      if (id === 4 && restartTrial && process.env.SPECMILL_REQUIRE_RECOVERY === '1') {
         expect(item.pausedFlow).toMatchObject({ format: 'used', repair: 'used' });
         expect(failed).toHaveLength(2);
       }
@@ -205,16 +252,30 @@ test('Petclinic: run three changes through real development, restart, isolated f
         } else {
           expect(id).toBe(4);
           expect(launched.some(l => l.target === round.target && l.deferred)).toBe(true);
-          expect(result.report).toMatchObject({ failed: 1, passed: 111, skipped: 4 });
+          expect(result.report).toMatchObject({ failed: 1, passed: 79 + lastCheck, skipped: 4 });
           expect(result.report!.cases!.filter(c => c.status === 'failed')).toMatchObject([
-            { failureKind: 'assertion', name: expect.stringMatching(/^s004v1c32_/) },
+            { failureKind: 'assertion', name: expect.stringMatching(new RegExp('^s004v1c' + lastCheck + '_')) },
           ]);
-          expect(next.tasks).toMatchObject([{ worker: 'codex', files: [validator], context: [mvc], checks: [32] }]);
+          expect(next.tasks).toMatchObject([{ worker: 'codex', files: [validator], context: [mvc], checks: [lastCheck] }]);
           checkInputs(next);
           expect(changed).toEqual([validator]);
         }
       }
       expect(launched.find(l => l.target === current.target && l.step === 'test')?.deferred).toBe(false);
+      if (optimized) {
+        for (const round of rounds.filter(r => r.tests[0].report)) {
+          expect(seen.get(round.target!)).toBe(round.tests[0].report!.failed);
+          const result = round.tests[0];
+          const feedback = result.feedback!;
+          expect(feedback.elapsedMs).toBeLessThan(result.durationMs!);
+          expect(feedback.failed).toBe(result.report!.failed);
+          const selected = result.report!.cases!.filter(c => feedback.suites.some(s => c.suite === s || c.suite?.startsWith(s + '$')));
+          expect(feedback.passed + feedback.failed + feedback.skipped).toBe(selected.length);
+          if (feedback.suites.some(s => s.endsWith('.PetControllerTests'))) {
+            expect(selected.filter(c => c.suite?.includes('$'))).toHaveLength(10);
+          }
+        }
+      }
       if (failed.length) {
         expect(item.stage).toBe('test');
         expect(current.resolutions).toBeUndefined();
@@ -226,7 +287,7 @@ test('Petclinic: run three changes through real development, restart, isolated f
         await page.setViewportSize({ width: 360, height: 820 });
         await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360);
         if (failed.some(r => r.tests[0].report?.failed)) {
-          await expect(page.getByText('标准 32 补测通过', { exact: true })).toBeVisible();
+          await expect(page.getByText('标准 ' + lastCheck + ' 补测通过', { exact: true })).toBeVisible();
           await expect(page.locator('.workflow').getByText(spec.checks[2], { exact: true })).toBeVisible();
           await expect(button('确认补测并继续')).toBeInViewport({ ratio: 1 });
         }
@@ -246,20 +307,33 @@ test('Petclinic: run three changes through real development, restart, isolated f
       expect(comparison.decision).toBeUndefined();
       expect(git(last.directory!, 'rev-parse', comparison.checkout! + '^')).toBe(base);
       expect(git(last.directory!, 'diff', '--name-only', base, comparison.checkout!).split('\n')).toEqual(sorted(spec.files.filter(testFile)));
+      if (optimized) {
+        const owners = spec.files.filter(testFile).map(file => file.slice('src/test/java/'.length, -5).replaceAll('/', '.'));
+        expect(comparison.suites).toEqual(owners.sort());
+        expect(comparison.scopeMismatch).toBeUndefined();
+        expect(comparison.durationMs).toBeGreaterThan(0);
+        expect(comparison.totals?.skipped).toBe(0);
+        const selected = last.tests[0].report!.cases!.filter(c => owners.some(s => c.suite === s || c.suite?.startsWith(s + '$')));
+        expect(selected.filter(c => c.suite?.includes('$'))).toHaveLength(10);
+        expect(selected).toHaveLength(comparison.totals!.passed + comparison.totals!.failed);
+      } else if (!restartTrial) {
+        expect(comparison.suites).toBeUndefined();
+        expect(comparison.totals).toMatchObject({ passed: 80 + prior.length, failed: numbers.length, skipped: 4 });
+      }
       expect(last.review?.target).toBe(current.target);
       expect(last.deliveredAt).toBeUndefined();
       expect(git(repo, 'rev-parse', 'HEAD')).toBe(base);
       expect(git(repo, 'status', '--porcelain')).toBe('');
       expect(actions.slice(offset)).toEqual(['confirm', ...(proposal ? ['plan'] : []), 'startFlow',
-        ...(id === 2 ? ['resumeFlow'] : []), ...(failed.length ? ['confirmFlow'] : [])]);
+        ...(restartTrial && id === 2 ? ['resumeFlow'] : []), ...(failed.length ? ['confirmFlow'] : [])]);
       console.log(JSON.stringify({ id, actions: actions.slice(offset), previous: prior.length, added: numbers.length,
         rounds: rounds.length, coverage: last.evidence?.length, state: item.stage, calls: receipts(item) }));
       await deliver(id, current.target!, prior.length, numbers.length, sorted(spec.files), item);
       prior.push(...spec.checks);
     }
-    expect(prior).toHaveLength(32);
+    expect(prior).toHaveLength(lastCheck);
     expect(git(repo, 'rev-parse', 'HEAD~3')).toBe(first);
     expect(git(repo, 'diff', '--name-only', first, 'HEAD').split('\n')).toEqual(sorted([main, validator, tests, mvc]));
     git(repo, 'diff', '--check', first, 'HEAD');
   });
-});
+}

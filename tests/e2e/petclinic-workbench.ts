@@ -340,7 +340,8 @@ export async function exercisePetclinic(page: Page, trial: Trial,
     expect(git(upstream, 'rev-parse', 'HEAD')).toBe(first);
     expect(errors).toEqual([]);
     if (captures) {
-      const since = ({ 2: 'since-061', 5: 'since-070', 7: 'since-080', 10: 'since-090', 14: 'since-0100' } as const)[trial.depth];
+      const since = ({ 2: 'since-061', 5: 'since-070', 7: 'since-080', 10: 'since-090', 14: 'since-0100',
+        17: 'since-0110' } as const)[trial.depth];
       for (const [name, start] of [[since, first], ['complete', pin]]) await writeFile(join(captures, 'petclinic-' + name + '.patch'),
         git(repo, 'diff', '--no-ext-diff', '--full-index', start, 'HEAD') + '\n');
     }
