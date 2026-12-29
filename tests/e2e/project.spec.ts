@@ -43,11 +43,11 @@ test('two local workbenches keep separate logins in the same browser profile', a
 
 test('user logs in and sees a saved project after restart', async ({ page }, testInfo) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
-  const options = { dataDir, port: 43219, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') };
+  const options = { dataDir, port: 43619, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') };
   let app = await buildApp(options);
   try {
     await app.listen({ host: '127.0.0.1', port: options.port });
-    await page.goto('http://127.0.0.1:43219' + '/?classic');
+    await page.goto('http://127.0.0.1:43619' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('浏览器测试项目');
@@ -96,10 +96,10 @@ test('user logs in and sees a saved project after restart', async ({ page }, tes
 
 test('user sees the reason for a rejected project and keeps the input', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
-  const app = await buildApp({ dataDir, port: 43220, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43620, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
-    await app.listen({ host: '127.0.0.1', port: 43220 });
-    await page.goto('http://127.0.0.1:43220' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43620 });
+    await page.goto('http://127.0.0.1:43620' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('   ');
@@ -114,10 +114,10 @@ test('user sees the reason for a rejected project and keeps the input', async ({
 
 test('a saved project is not presented as unsaved when the list refresh fails', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
-  const app = await buildApp({ dataDir, port: 43221, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43621, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
-    await app.listen({ host: '127.0.0.1', port: 43221 });
-    await page.goto('http://127.0.0.1:43221' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43621 });
+    await page.goto('http://127.0.0.1:43621' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -141,12 +141,12 @@ test('a saved project is not presented as unsaved when the list refresh fails', 
 
 test('project input cannot change while a create request is in flight', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
-  const app = await buildApp({ dataDir, port: 43224, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43624, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   let releaseRequest = () => {};
   const pending = new Promise<void>(resolveRequest => { releaseRequest = resolveRequest; });
   try {
-    await app.listen({ host: '127.0.0.1', port: 43224 });
-    await page.goto('http://127.0.0.1:43224' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43624 });
+    await page.goto('http://127.0.0.1:43624' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -168,10 +168,10 @@ test('project input cannot change while a create request is in flight', async ({
 
 test('retry after a lost create response does not create a duplicate', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
-  const app = await buildApp({ dataDir, port: 43222, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43622, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
-    await app.listen({ host: '127.0.0.1', port: 43222 });
-    await page.goto('http://127.0.0.1:43222' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43622 });
+    await page.goto('http://127.0.0.1:43622' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByLabel('项目名称')).toBeVisible();
@@ -372,10 +372,10 @@ test('user confirms a moved repository when no commit can establish its identity
 
 test('user creates, edits, cancels and reopens a change draft', async ({ page }, testInfo) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-e2e-'));
-  const app = await buildApp({ dataDir, port: 43226, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43626, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
-    await app.listen({ host: '127.0.0.1', port: 43226 });
-    await page.goto('http://127.0.0.1:43226' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43626 });
+    await page.goto('http://127.0.0.1:43626' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('草案页面测试');
@@ -499,10 +499,10 @@ test('[spec.draft] user previews Markdown and freezes a baseline with advisory h
   const init = spawnSync('git', ['-C', repoDir, 'init', '-q'], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: 'NUL' } });
   if (init.status !== 0) throw new Error(init.stderr);
   await writeFile(join(repoDir, 'spec.md'), '# 目标\r\n允许续做。\r\n<script>window.specmillInjected = true</script>');
-  const app = await buildApp({ dataDir, port: 43227, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43627, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
-    await app.listen({ host: '127.0.0.1', port: 43227 });
-    await page.goto('http://127.0.0.1:43227' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43627 });
+    await page.goto('http://127.0.0.1:43627' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('冻结基线测试');
@@ -577,12 +577,12 @@ test('[fields.suggest] field suggestions stay local until the user chooses, save
   const repoDir = await mkdtemp(join(tmpdir(), 'specmill-fields-repo-'));
   const excerpt = '脱敏后的引文保留原文的起止位置。';
   const original = '[test:quote] 引文脱敏\n[test:user] 保留说话人角色和发生时间';
-  const app = await buildApp({ dataDir, port: 43227, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
+  const app = await buildApp({ dataDir, port: 43627, ownerToken: 'test-owner', agentToken: 'test-agent', webDir: resolve('dist') });
   try {
     expect(spawnSync('git', ['-C', repoDir, 'init', '-q'], { windowsHide: true }).status).toBe(0);
     await writeFile(join(repoDir, 'spec.md'), '# 引文\n' + excerpt);
-    await app.listen({ host: '127.0.0.1', port: 43227 });
-    await page.goto('http://127.0.0.1:43227' + '/?classic');
+    await app.listen({ host: '127.0.0.1', port: 43627 });
+    await page.goto('http://127.0.0.1:43627' + '/?classic');
     await page.getByLabel('本次登录口令').fill('test-owner');
     await page.getByRole('button', { name: '登录' }).click();
     await page.getByLabel('项目名称').fill('字段核对');
@@ -668,7 +668,7 @@ test('[fields.suggest] field suggestions stay local until the user chooses, save
 test('[fields.compare] compares a draft against tested sources without adopting fields or recording evidence', async ({ page }) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'specmill-compare-data-'));
   const repo = await mkdtemp(join(tmpdir(), 'specmill-compare-repo-'));
-  const port = 43227;
+  const port = 43627;
   const token = 'd'.repeat(64);
   const app = await buildApp({ dataDir, port, ownerToken: 'test-owner', agentToken: token, webDir: resolve('dist') });
   const run = promisify(execFile);
