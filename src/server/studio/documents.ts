@@ -59,7 +59,8 @@ function tests(ticket: Ticket, round: Round, latestOnly = false) {
         (test.source === 'runner' ? '本机运行' : '人工记录') + ' · ' + test.at,
       '测试版本 ' + test.target, test.command, test.report && countLabel(test.report),
       test.durationMs !== undefined && '命令与报告用时 ' + duration(test.durationMs),
-      test.feedback && '相关用例反馈 · ' + duration(test.feedback.elapsedMs) + ' · ' + test.feedback.suites.join('、'),
+      test.feedback && '首批相关用例 · ' + duration(test.feedback.firstMs ?? test.feedback.elapsedMs) +
+        (test.feedback.firstMs === undefined ? '' : ' · 更新于 ' + duration(test.feedback.elapsedMs)) + ' · ' + test.feedback.suites.join('、'),
       test.report?.slowest && '最慢测试类 · ' + test.report.slowest.suite + ' · ' + duration(test.report.slowest.durationMs),
       ...(test.report?.cases ?? []).filter(c => c.suite && c.status === 'failed').slice(0, 10)
         .map(c => ['    失败用例 ' + caseLabel(c), failureLocation(ticket, test, c)].filter(Boolean).join(' · ')),

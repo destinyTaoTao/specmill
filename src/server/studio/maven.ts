@@ -88,14 +88,14 @@ export async function readSurefire(dir: string, suffix: string, log: string, sig
   return report;
 }
 
-async function xmlReport(dir: string, suffix: string, signal: AbortSignal): Promise<TestReport | undefined> {
+async function xmlReport(dir: string, suffix: string, signal: AbortSignal, preview: string[] = []): Promise<TestReport | undefined> {
   const runtime = java(dir);
   const cwd = dirname(helper);
   let stdout: string;
   try {
     // Keep the source launcher outside the tested checkout with a clean
     // classpath. The helper ignores system properties and test output in XML.
-    ({ stdout } = await run(runtime, ['-Xmx96m', '-Dfile.encoding=UTF-8', '-cp', cwd, '--source', '11', helper, dir, suffix],
+    ({ stdout } = await run(runtime, ['-Xmx96m', '-Dfile.encoding=UTF-8', '-cp', cwd, '--source', '11', helper, dir, suffix, ...preview],
       { cwd, env: minimalEnvironment(), timeout: 30000, signal, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }));
   } catch (error) {
     signal.throwIfAborted();
@@ -140,32 +140,42 @@ export function watchSurefire(dir: string, suffix: string, signal: AbortSignal, 
   const active = AbortSignal.any([signal, stop.signal]);
   const sources = progress.files.flatMap(file => javaSource(file) ?? []);
   const direct = sources.filter(s => s.test).map(s => s.suite);
-  const suites = new Set((direct.length ? direct : sources.flatMap(s => [s.suite + 'Test', s.suite + 'Tests'])).slice(0, 32));
+  const suites = new Set((direct.length ? direct : sources.flatMap(s => [s.suite + 'Test', s.suite + 'Tests']))
+    .filter(suite => suite.length <= 500).slice(0, 32));
   const waiting = new Set([...suites].map(s => s.split(':').at(-1)));
-  let partial = '', reading = false;
+  let partial = '', reading = false, pending = false, attempts = 0;
   let timer: NodeJS.Timeout | undefined;
   let shown: { data: TestFeedback; cases: TestCase[] } | undefined;
 
-  // One bounded, best-effort snapshot. A console line is a wake-up signal,
-  // never a result. Don't wait for unrelated modules or delay the final read.
+  // Console lines only wake the reader. Restrict the snapshot by class and
+  // module so an unrelated XML file still being written can't suppress it.
   async function snapshot() {
-    if (reading || active.aborted) return;
-    reading = true;
-    clearTimeout(timer);
-    const xml = await xmlReport(dir, suffix, active);
+    const xml = await xmlReport(dir, suffix, active, [...suites]);
     const cases = xml?.cases?.filter(c => c.suite && suites.has(c.suite));
     if (!cases?.length || active.aborted || new Set(cases.map(caseId)).size !== cases.length) return;
     const failure = cases.find(c => c.status === 'failed');
     const data: TestFeedback = { elapsedMs: Math.round(performance.now() - start),
+      ...(shown && { firstMs: shown.data.elapsedMs }),
       suites: [...new Set(cases.map(c => c.suite!))].sort(),
       passed: cases.filter(c => c.status === 'passed').length, failed: cases.filter(c => c.status === 'failed').length,
       skipped: cases.filter(c => c.status === 'skipped').length, ...(failure && { failure }) };
+    if (shown && (shown.data.failed > data.failed || data.suites.length <= shown.data.suites.length)) return;
     progress.update(data);
     shown = { data, cases };
   }
-  // Another report may still be open. Only the mandatory final parse below
-  // can diagnose an incomplete run or a broken reader.
-  const inspect = () => { void snapshot().catch(() => undefined); };
+  // At most one follow-up if another affected class finishes later. Never
+  // overlap readers or let optional preview errors affect the final parse.
+  function inspect() {
+    clearTimeout(timer);
+    if (active.aborted || attempts >= 2 || shown?.data.suites.length === suites.size) return;
+    if (reading) { pending = true; return; }
+    reading = true;
+    attempts++;
+    void snapshot().catch(() => undefined).finally(() => {
+      reading = false;
+      if (pending) { pending = false; inspect(); }
+    });
+  }
   function close() {
     clearTimeout(timer);
     stop.abort();
@@ -173,14 +183,14 @@ export function watchSurefire(dir: string, suffix: string, signal: AbortSignal, 
   return {
     close,
     append(chunk: string) {
-      if (reading || active.aborted || !waiting.size) return;
+      if (active.aborted || attempts >= 2 || !waiting.size) return;
       const lines = (partial + chunk).split('\n');
       partial = lines.pop()!.slice(-1024);
       for (const line of lines) {
         const row = /^\[(?:INFO|WARNING|ERROR)\] Tests run: \d+, Failures: (\d+), Errors: (\d+), Skipped: \d+, .* -- in ([\w.]+)$/
           .exec(stripVTControlCharacters(line).trimEnd());
         if (!row || !waiting.delete(row[3])) continue;
-        if (Number(row[1]) || Number(row[2]) || !waiting.size) return inspect();
+        if (Number(row[1]) || Number(row[2]) || !waiting.size) { inspect(); continue; }
         // Give adjacent suites a chance to finish, but don't depend on every
         // changed Java source being an executable test class.
         timer ??= setTimeout(inspect, 2000);

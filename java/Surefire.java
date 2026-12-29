@@ -2,6 +2,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Set;
 import javax.xml.XMLConstants;
@@ -20,10 +21,12 @@ final class Surefire extends SimpleFileVisitor<Path> {
     private final Path root;
     private final String suffix;
     private final DocumentBuilder reader;
+    private final Set<String> preview;
     private int directories, files, rows;
     private long bytes;
 
-    private Surefire(String path, String token) throws Exception {
+    private Surefire(String path, String token, Set<String> preview) throws Exception {
+        this.preview = preview;
         root = Path.of(path).toRealPath();
         suffix = token;
         DocumentBuilderFactory factory = DocumentBuilderFactory.newDefaultInstance();
@@ -37,7 +40,7 @@ final class Surefire extends SimpleFileVisitor<Path> {
 
     public static void main(String[] args) {
         try {
-            Surefire scan = new Surefire(args[0], args[1]);
+            Surefire scan = new Surefire(args[0], args[1], Set.of(Arrays.copyOfRange(args, 2, args.length)));
             Files.walkFileTree(scan.root, scan);
         } catch (Exception invalid) {
             System.exit(2);
@@ -58,7 +61,15 @@ final class Surefire extends SimpleFileVisitor<Path> {
             try {
                 check(reports.toRealPath().equals(reports));
                 try (DirectoryStream<Path> matches = Files.newDirectoryStream(reports, "TEST-*-" + suffix + ".xml")) {
-                    for (Path file : matches) parse(file, root.relativize(module).toString().replace('\\', '/'));
+                    String path = root.relativize(module).toString().replace('\\', '/');
+                    for (Path file : matches) {
+                        if (!preview.isEmpty()) {
+                            String filename = file.getFileName().toString();
+                            String suite = filename.substring(5, filename.length() - suffix.length() - 5);
+                            if (!preview.contains(path.isEmpty() ? suite : path + ":" + suite)) continue;
+                        }
+                        parse(file, path);
+                    }
                 }
             } catch (Exception invalid) {
                 throw new IllegalArgumentException(invalid);

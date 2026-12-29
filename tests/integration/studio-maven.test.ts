@@ -102,6 +102,27 @@ it('reports a failed companion test early and retains timing only when the final
   expect(changed.finish(await read(summary))).toBeUndefined();
 });
 
+it('promotes a late failure after an early green suite and never reads an unrelated half-written report for preview', async () => {
+  await report('', good);
+  await report('other', '<incomplete>');
+  const updates: unknown[] = [];
+  const preview = watchSurefire(root, suffix, new AbortController().signal, {
+    files: ['src/test/java/shop/OrderTest.java', 'src/test/java/shop/CartTest.java'], update: data => updates.push(data),
+  });
+  preview.append('[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.1 s -- in shop.OrderTest\n');
+  await vi.waitFor(() => expect(updates).toHaveLength(1), { timeout: 8500 });
+  expect(updates[0]).toMatchObject({ passed: 1, failed: 0, skipped: 1 });
+  const bad = suite(row('cart', '<failure type="java.lang.AssertionError"/>'), 'tests="1" failures="1" errors="0" skipped="0"');
+  await writeFile(join(root, 'target', 'surefire-reports', 'TEST-shop.CartTest-' + suffix + '.xml'), bad.replaceAll('OrderTest', 'CartTest'));
+  const info = '[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0';
+  preview.append(info + ', Time elapsed: 4 s <<< FAILURE! -- in shop.CartTest\n');
+  await vi.waitFor(() => expect(updates).toHaveLength(2), { timeout: 8500 });
+  expect(updates[1]).toMatchObject({ passed: 1, failed: 1, firstMs: (updates[0] as { elapsedMs: number }).elapsedMs,
+    suites: ['shop.CartTest', 'shop.OrderTest'], failure: { name: 'cart' } });
+  await report('other', good);
+  expect(preview.finish(await read(summary.repeat(2) + info))).toEqual(updates[1]);
+}, 30000);
+
 it('stops a pending preview and ignores a stale or unsafe path, even if the console claims success', async () => {
   await report('', good, 'previous');
   const controller = new AbortController();

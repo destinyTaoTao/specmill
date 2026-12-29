@@ -113,7 +113,7 @@ function ExecutionTime() {
   if (!timing) return null;
   const last = ticket.rounds.at(-1)?.tests.at(-1);
   const slow = last?.report?.slowest;
-  const lead = last?.durationMs && last.feedback ? last.durationMs - last.feedback.elapsedMs : 0;
+  const lead = last?.durationMs && last.feedback ? last.durationMs - (last.feedback.firstMs ?? last.feedback.elapsedMs) : 0;
   return <details className="execution-time">
     <summary>执行用时 · {duration(timing.total)}</summary>
     <dl>{timing.parts.map(({ name, count, ms }) => <Fragment key={name}>
@@ -124,7 +124,7 @@ function ExecutionTime() {
       {!!timing.stopped && '含 ' + timing.stopped + ' 次中断。'}</p>
     {last?.durationMs !== undefined && <div className="last-duration">
       <p>最近测试 · {duration(last.durationMs)}</p>
-      {lead > 0 && <p>相关用例提前 {duration(lead)} 返回</p>}
+      {lead > 0 && <p>首批相关用例提前 {duration(lead)} 返回</p>}
       {slow && <p>最慢测试类 · {duration(slow.durationMs)}<br/>
         <code title={slow.suite}>{slow.suite.split('.').at(-1)}</code></p>}
     </div>}

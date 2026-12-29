@@ -45,7 +45,7 @@ export type TestReport = Record<CaseStatus, number> & {
 };
 /** An observation during mvn test. Never an independently creditable run. */
 export type TestFeedback = Pick<TestReport, 'passed' | 'failed' | 'skipped'> & {
-  elapsedMs: number; suites: string[]; failure?: TestCase;
+  elapsedMs: number; firstMs?: number; suites: string[]; failure?: TestCase;
 };
 export type TestResult = {
   target: string; command: string; passed: boolean; output: string; at: string; source: 'runner' | 'manual';
