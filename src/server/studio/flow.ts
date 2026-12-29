@@ -18,6 +18,7 @@ export function approveFlow(issue: Ticket, data: Input): Flow {
       (flow.retry === 'available') === (data.retryInvalid === true) &&
       (flow.repair === 'available') === (data.repair === true) &&
       (flow.format === 'available') === (data.format === true) &&
+      !!flow.focusComparison === (data.focusComparison === true) &&
       flow.runner === runner && flow.revision === issue.revision && first.revision === issue.revision,
       'STALE_FLOW', '请刷新后核对中断时的执行计划。');
     requireThat(data.tasks === undefined, 'PLAN_LOCKED', '续做不能更换分工，请重新分配任务。', 400);
@@ -28,6 +29,7 @@ export function approveFlow(issue: Ticket, data: Input): Flow {
   const round = issue.rounds.at(-1)!;
   requireThat(!round.tasks.length, 'PLAN_LOCKED', '请从尚未开始的分工发起连续执行。');
   return { base, revision: issue.revision, startRound: round.number, runner: runner as Flow['runner'],
+    focusComparison: data.focusComparison === true && runner === 'maven' ? true : undefined,
     repair: data.repair === true && runner === 'maven' ? 'available' : undefined,
     format: data.format === true && runner === 'maven' ? 'available' : undefined,
     retry: data.retryInvalid === true ? 'available' : undefined };
@@ -50,7 +52,8 @@ function confirmRetests(issue: Ticket, data: Input) {
 }
 
 export function flowSummary(flow: Flow) {
-  return ['连续执行至待交付', testCommands[flow.runner], flow.runner === 'maven' && '有新增用例时对照旧版',
+  return ['连续执行至待交付', testCommands[flow.runner], flow.runner === 'maven' && (flow.focusComparison ?
+    '当前版完整回归，旧版优先对照相关测试类' : '有新增用例时对照旧版'),
     'Codex 和 Pi 共同评审', flow.retry === 'available' && '无效回复最多重试一次',
     flow.repair === 'available' && '限一次定向返修和复测',
     flow.format === 'available' && '限一次 mvn -o spring-javaformat:apply', '起点 ' + flow.base].filter(Boolean).join(' · ');

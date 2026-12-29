@@ -47,6 +47,8 @@ function verifyBrief(ticket: TicketView) {
     regressionNotes(ticket.impacts),
     packet.comparison && join('新旧版本对照 · 起点 ' + packet.comparison.base +
       (packet.comparison.acknowledged ? ' · 已说明局限，仍需核对' : ''),
+      !!packet.comparison.focusedClasses && '旧版仅对照 ' + packet.comparison.focusedClasses + ' 个相关测试类',
+      !!packet.comparison.scopeMismatch && '两版测试范围或跳过状态不一致',
       ...packet.comparison.checks.map(c => '标准 ' + c.criterion + (c.missing ? ' · 缺少可对照的用例' :
         ' · 旧版断言失败 ' + c.assertions + ' · 两版都通过 ' + c.bothPassed + ' · 无法核实 ' + c.inconclusive)),
       !!packet.comparison.otherFailures && '旧版另有 ' + packet.comparison.otherFailures + ' 个用例失败'),

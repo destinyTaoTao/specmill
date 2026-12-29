@@ -1,6 +1,7 @@
-import { caseId, uniqueCases } from '../../shared/studio-checks.js';
+import { caseId, coverage, isMaven, latestTests, uniqueCases } from '../../shared/studio-checks.js';
 import { comparisonPlan, comparisonState, type MavenComparison } from '../../shared/studio-comparison.js';
-import type { TestResult, Ticket } from '../../shared/studio.js';
+import type { Round, TestCase, TestResult, Ticket } from '../../shared/studio.js';
+import { javaSource, safeClasses } from './maven.js';
 import { field, requireThat, type Input } from './validation.js';
 
 function request(issue: Ticket, data: Input): MavenComparison {
@@ -28,14 +29,46 @@ export function resolveComparison(issue: Ticket, data: Input) {
   return reason;
 }
 
-export function finishComparison(attempt: MavenComparison, result: TestResult) {
+type Scope = { suites: string[]; expected: TestCase[] };
+
+// Only optimize the counterfactual run. The old tree already passed an
+// unfiltered run and the new one has to pass another before we get here.
+export function comparisonScope(issue: Ticket, prior?: Round, baseTree?: string): Scope | undefined {
+  const round = issue.rounds.at(-1)!;
+  const attempt = round.comparisons?.at(-1);
+  if (issue.job?.kind !== 'compare' || !issue.job.flow?.focusComparison || !prior || !baseTree ||
+      prior.tree !== baseTree || prior.target !== issue.previous?.target || !attempt?.cases.length ||
+      !round.files?.length || attempt.base !== issue.base || attempt.target !== round.target) return;
+  const passed = prior.tests[(latestTests(prior).get('runner:mvn test') ?? 0) - 1];
+  const test = round.tests[attempt.run - 1];
+  if (!passed?.passed || !passed.report?.cases?.length || !test?.passed || !isMaven(test) || !test.report?.cases?.length ||
+      test.target !== round.target || coverage(issue).some(row => row.proof?.run !== attempt.run ||
+        (!row.regression && !attempt.cases.some(c => c.criterion === row.criterion)))) return;
+  const sources = round.files.map(javaSource);
+  if (sources.some(file => !file || file.module)) return;
+  const suites = sources.flatMap(file => file?.test ? [file.suite] : []).sort();
+  if (!safeClasses(suites) || suites.some(s => !attempt.cases.some(c => c.suite === s)) ||
+      attempt.cases.some(c => !suites.includes(c.suite))) return;
+  const expected = test.report.cases.filter(item => item.suite && suites.includes(item.suite));
+  const known = new Set(expected.map(caseId));
+  if (known.size !== expected.length || attempt.cases.some(c => !known.has(caseId(c)))) return;
+  return { suites, expected };
+}
+
+export function finishComparison(attempt: MavenComparison, result: TestResult, scope?: Scope) {
   attempt.checkout = result.target;
   attempt.output = result.output;
+  if (result.durationMs !== undefined) attempt.durationMs = result.durationMs;
+  if (scope) attempt.suites = scope.suites;
   const report = result.report;
   if (!report?.cases || (!result.passed && !report.failed)) return;
   const { passed, failed, skipped, expected, todo } = report;
   attempt.totals = { passed, failed, skipped, expected, todo };
   const current = uniqueCases(result);
+  if (scope && (scope.expected.length !== report.cases.length || scope.expected.some(c => {
+    const prior = current.get(caseId(c));
+    return !prior || (prior.status === 'skipped') !== (c.status === 'skipped');
+  }))) attempt.scopeMismatch = true;
   const linked = new Set<string>();
   for (const item of attempt.cases) {
     const id = caseId(item);

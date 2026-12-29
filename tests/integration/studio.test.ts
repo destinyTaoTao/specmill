@@ -1568,6 +1568,74 @@ it.each([true, false])('only continues to review after a conclusive Maven compar
   } finally { runner.mockRestore(); }
 }, 45000);
 
+it.each(['same', 'changed', 'reactor'])('narrows only the old run on a verified matching tree (%s)', async mode => {
+  const { repo, project, act, run } = await repoTicket();
+  const code = 'src/main/java/shop/Add.java', test = 'src/test/java/shop/AddTest.java';
+  for (const group of ['main', 'test']) await mkdir(join(repo, 'src', group, 'java/shop'), { recursive: true });
+  await writeFile(join(repo, 'pom.xml'), '<project/>');
+  if (mode === 'reactor') {
+    await mkdir(join(repo, 'more'));
+    await writeFile(join(repo, 'more/pom.xml'), '<project/>');
+  }
+  await writeFile(join(repo, code), 'original\n');
+  await writeFile(join(repo, test), 'original test\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'baseline');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  const suite = 'shop.AddTest', legacy = { name: '1 + 2 = 3', suite, status: 'passed' as const };
+  const selected: string[][] = [];
+  const runs: string[] = [];
+  async function report(dir: string, target: string) {
+    const old = target !== base && await readFile(join(dir, code), 'utf8') === 'original\n';
+    const result = javaReport(target, !old);
+    result.report.cases = target === base ? [] : [{ ...result.report.cases[0], name: 's002v1c2_negative', suite }];
+    result.report.cases.push({ ...legacy, failureKind: undefined });
+    result.report.passed = target === base || old ? 1 : 2;
+    return result;
+  }
+  const full = vi.spyOn(runners, 'testCode').mockImplementation(async (dir, target) => {
+    runs.push(target);
+    return report(dir, target);
+  });
+  const focused = vi.spyOn(runners, 'compareClasses').mockImplementation(async (dir, target, suites) => {
+    selected.push(suites);
+    expect(await readFile(join(dir, code), 'utf8')).toBe('original\n');
+    return { ...await report(dir, target), command: 'mvn -Dtest=shop.AddTest test' };
+  });
+  const review = flowAgent([]);
+  ask = async (input, signal) => input.purpose === 'develop' ? JSON.stringify({ summary: '完成', edits: [
+    input.worker === 'codex' ? { path: code, content: 'fixed\n' } : { path: test, content: 'new test\n' },
+  ] }) : review(input, signal);
+  try {
+    const initial = await run('baseline', { base, files: [code, test] });
+    expect(initial.rounds[0].tree).toBe(git(repo, 'rev-parse', 'HEAD^{tree}'));
+    await run('test', { runner: 'maven', trusted: true, suites: ['ignored'] });
+    await run('review', { panel });
+    const done = await act('accept', { target: base });
+    const item = await call('/projects/' + project.id + '/issues', {
+      title: '支持负数', fromIssue: done.id, expectedVersion: done.version,
+    }, 201);
+    if (mode === 'changed') await writeFile(join(repo, 'README.md'), 'different\n');
+    git(repo, 'commit', '--allow-empty', '-qam', 'new commit');
+    const flow = actionsFor('/issues/' + item.id);
+    await flow.act('confirm', { goal: '支持负数', scope: '', questions: [], criteria: [legacy.name, '负数'] });
+    const tasks = [{ ...plans[0], files: [code], checks: [2] }, { ...plans[1], files: [test], inputs: [code], checks: [2] }];
+    const launched = await flow.act('startFlow', { base: git(repo, 'rev-parse', 'HEAD'), tasks, runner: 'maven',
+      trusted: true, review: true, focusComparison: true, suites: ['ignored'] });
+    expect(launched.job).toMatchObject({ kind: 'develop', flow: { focusComparison: true } });
+    const final = await flow.wait();
+    expect(final.error).toBeUndefined();
+    expect(final.stage).toBe('accept');
+    const round = final.rounds[0];
+    expect(runs.slice(0, 2)).toEqual([base, round.target]);
+    expect(runs).toHaveLength(mode === 'same' ? 2 : 3);
+    expect(selected).toEqual(mode === 'same' ? [[suite]] : []);
+    expect(round.comparisons?.[0].suites).toEqual(selected[0]);
+    expect(round.tests).toHaveLength(1);
+    expect(round.tests[0].command).toBe('mvn test');
+    expect(final.documents['04-测试.md'].includes('旧版仅对照相关测试类')).toBe(mode === 'same');
+  } finally { focused.mockRestore(); full.mockRestore(); }
+}, 60000);
+
 it.each([false, true])('keeps early Maven feedback out of evidence on a late failure or cancellation (cancel=%s)', async cancel => {
   const { act, path, wait, fields, calls } = await javaFlow();
   const feedback = { elapsedMs: 1234, suites: [addCase.suite], passed: 1, failed: 0, skipped: 0 };
@@ -1630,6 +1698,7 @@ it.each(['test', 'compare'])('resumes an interrupted Maven %s in another checkou
     expect(paused.rounds[0].tests).toHaveLength(step === 'test' ? 0 : 1);
     expect(paused.rounds[0].comparisons?.[0]?.checkout).toBeUndefined();
     expect(calls).toHaveLength(2);
+    await act('resumeFlow', { base: fields.base, runner: 'maven', review: true, trusted: true, focusComparison: true }, 409);
     await act('resumeFlow', { base: fields.base, runner: 'maven', review: true, trusted: true });
     const final = await wait();
     expect(final.error).toBeUndefined();

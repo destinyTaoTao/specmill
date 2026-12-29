@@ -3,6 +3,7 @@ import { caseId, caseLabel, countLabel } from '../../shared/studio-checks';
 import { comparisonComplete, comparisonLabels, comparisonPlan, comparisonState,
   type MavenComparison } from '../../shared/studio-comparison';
 import type { Ticket } from '../../shared/studio';
+import { duration } from '../../shared/studio-diagnostics';
 import { Btn, Dialog, useStudio } from './ui';
 const countCases = (cases: MavenComparison['cases']) => new Set(cases.map(caseId)).size;
 
@@ -21,7 +22,10 @@ function Details({ attempt }: {attempt: MavenComparison}) {
     <summary>查看对照详情</summary>
     <p>旧版 <code>{attempt.base.slice(0, 9)}</code> · 新版 <code>{attempt.target.slice(0, 9)}</code>
       {!!attempt.run && ' · 第 ' + attempt.run + ' 次测试'}</p>
-    {attempt.totals && <p>旧版 Maven 报告 · {countLabel(attempt.totals)}</p>}
+    {attempt.totals && <p>旧版 Maven 报告 · {countLabel(attempt.totals)}
+      {attempt.durationMs !== undefined && ' · ' + duration(attempt.durationMs)}</p>}
+    {attempt.suites && <p>旧版仅对照 {attempt.suites.length} 个相关测试类 · <code>{attempt.suites.join('、')}</code></p>}
+    {attempt.scopeMismatch && <p>对照用例或跳过状态发生变化，无法核实。</p>}
     {attempt.criteria.map(id => {
       const cases = attempt.cases.filter(c => c.criterion === id);
       return <div key={id}>
@@ -37,6 +41,7 @@ function Details({ attempt }: {attempt: MavenComparison}) {
 
 function conclusion(attempt: MavenComparison) {
   if (comparisonComplete(attempt)) return countCases(attempt.cases) + ' 个用例在旧版断言失败，在新版通过';
+  if (attempt.scopeMismatch) return '两版测试范围不一致';
   if (!attempt.totals) return '旧版结果无法核实';
   const same = countCases(attempt.cases.filter(c => c.status === 'same'));
   if (same) return same + ' 个用例在两版都通过';
@@ -70,6 +75,7 @@ export function Comparison({ back }: {back?: () => void}) {
     </div>
     {pending && <p>{!canRun ? '请关联当前通过的 Maven 用例，或说明无法对照的原因。' :
       !current ? '代码或测试结果已更新，请用本轮用例再验证一次。' :
+      current.scopeMismatch ? '请重新对照，这次会在旧版运行完整测试。' :
       current.cases.some(c => c.status === 'same') ? '这些用例没有区分新旧行为。请补上能发现旧问题的测试。' :
       '请查看详情，核对旧版能否正常运行这些用例。'}</p>}
     {current?.decision && <p>{current.decision.reason}</p>}

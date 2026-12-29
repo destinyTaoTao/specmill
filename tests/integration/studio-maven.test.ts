@@ -8,9 +8,9 @@ import { formatFiles } from '../../src/server/studio/flow.js';
 import { failureLocation } from '../../src/shared/studio-diagnostics.js';
 import { coverage, pendingFailures, regressionGaps, repairHint, testsReady } from '../../src/shared/studio-checks.js';
 import { reviewEvidence } from '../../src/shared/studio-handoff.js';
-import { comparisonState } from '../../src/shared/studio-comparison.js';
+import { comparisonComplete, comparisonState, comparisonSummary } from '../../src/shared/studio-comparison.js';
 import { failedImplementation, formattingRepair } from '../../src/shared/studio-assignment.js';
-import { finishComparison, startComparison } from '../../src/server/studio/comparison.js';
+import { comparisonScope, finishComparison, startComparison } from '../../src/server/studio/comparison.js';
 import { checkTestSelection, javaMarkers, linkEvidence, recordTest } from '../../src/server/studio/evidence.js';
 import { attentionFor, nextStep, type TestCase, type TestResult, type Ticket } from '../../src/shared/studio.js';
 
@@ -310,6 +310,68 @@ it('offers a narrow repair only for one numbered assertion tied to a unique upst
   round.tasks[0].checks = [1, 2];
   issue.rounds[1].parent = 'different';
   expect(failedImplementation(issue, paths)).toBeUndefined();
+});
+
+it('limits only an authorized old-version check on the identical fully tested tree to completely mapped classes', () => {
+  const issue = ticket(), round = issue.rounds[0];
+  const added = { ...example, suite: 'example.StockTests' };
+  const legacy = { ...added, name: 'available' };
+  issue.base = 'initial';
+  issue.previous = { id: 'prior', number: 3, title: 'prior', target: 'delivered', revision: 1, checks: [
+    { text: issue.criteria[1], regression: { command: 'mvn test', cases: [legacy] } },
+  ] };
+  const prior = { ...round, target: 'delivered', tree: 'verified', tests: [{ ...result([legacy]), target: 'delivered' }] };
+  round.files = ['src/main/java/example/Stock.java', 'src/test/java/example/StockTests.java'];
+  recordTest(issue, result([added, legacy]), {});
+  startComparison(issue, { base: issue.base, target: 'commit', run: 1, trusted: true, suites: ['ignored'] });
+  const attempt = round.comparisons![0];
+  const select = () => comparisonScope(issue, prior, 'verified');
+  expect(select()).toBeUndefined();
+  issue.job = { kind: 'compare', startedAt: '', id: 'job',
+    flow: { startRound: 1, revision: 2, base: issue.base, runner: 'maven', focusComparison: true } };
+  expect(comparisonScope(issue, prior, undefined)).toBeUndefined();
+  expect(comparisonScope(issue, prior, 'changed')).toBeUndefined();
+  expect(comparisonScope(issue, undefined, 'verified')).toBeUndefined();
+  prior.tests[0].passed = false;
+  expect(select()).toBeUndefined();
+  prior.tests[0].passed = true;
+  for (const file of ['pom.xml', 'src/test/java/example/ExtraTest.java', 'api/src/main/java/Service.java', 'src/test/resources/a']) {
+    round.files.push(file);
+    expect(select()).toBeUndefined();
+    round.files.pop();
+  }
+  attempt.cases[0].suite = 'other.StockTests';
+  expect(select()).toBeUndefined();
+  attempt.cases[0].suite = added.suite;
+  const scope = select()!;
+  expect(scope.suites).toEqual([added.suite]);
+  const old = { ...added, status: 'failed', failureKind: 'assertion' } as const;
+  const missing = structuredClone(attempt);
+  finishComparison(missing, result([old], false), scope);
+  expect(missing.scopeMismatch).toBe(true);
+  expect(comparisonComplete(missing)).toBe(false);
+  const extra = structuredClone(attempt);
+  finishComparison(extra, result([old, legacy, { ...legacy, name: 'extra' }], false), scope);
+  expect(comparisonComplete(extra)).toBe(false);
+  finishComparison(attempt, { ...result([old, legacy], false), durationMs: 5421 }, scope);
+  expect(attempt).toMatchObject({ suites: [added.suite], durationMs: 5421, otherFailures: 0 });
+  expect(comparisonState(issue).pending).toBe(false);
+  const summary = comparisonSummary(attempt);
+  expect(summary.focusedClasses).toBe(1);
+  expect(JSON.stringify(summary)).not.toContain('StockTests');
+});
+
+it('accepts only bounded fully qualified class names in the internal old-version Maven selector', async () => {
+  await writeFile(join(root, 'pom.xml'), '<project/>');
+  const select = (suites: string[]) => mavenLaunch(root, { compare: suites }).args.join(' ');
+  expect(select(['orders.StockTest', 'orders.CheckTests'])).toContain('-Dtest=orders.StockTest,orders.CheckTests test');
+  expect(mavenLaunch(root).args.join(' ')).not.toContain('-Dtest=');
+  for (const name of ['FooTest;other', 'FooTests$Nested', 'Foo#check', 'x & echo', 'x%PATH%', 'a^b', '!",', '*',
+    'mod:orders.StockTest', '../StockTest', 'a\n', 'A'.repeat(1000)]) {
+    expect(() => select([name])).toThrow(/测试类/);
+  }
+  expect(() => select([])).toThrow(/测试类/);
+  expect(() => select(Array.from({ length: 20 }, (_, i) => 'Test' + i))).toThrow(/测试类/);
 });
 
 it('only credits a unique old assertion in the matching module and never forwards local comparison details', () => {

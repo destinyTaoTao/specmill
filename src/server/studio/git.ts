@@ -258,10 +258,14 @@ export class Repository {
     requireThat(actual.length === paths.length && paths.every((path, i) => path === actual[i] && copied(path) === after(path)),
       'OUT_OF_SCOPE', '对照副本与预期的 Java 测试改动不一致。');
     await cleanAt(directory, checkout);
-    requireThat(!await this.hasMavenOutput(directory, signal), 'STALE_BUILD', '旧版含构建产物，无法进行干净的对照测试。');
-    return { directory, target: checkout };
+    const layout = await this.mavenLayout(directory, signal);
+    requireThat(layout !== 'built', 'STALE_BUILD', '旧版含构建产物，无法进行干净的对照测试。');
+    return { directory, target: checkout, baseTree: layout === 'single' ? await tree(this.repo, base) : undefined };
   }
   async hasMavenOutput(dir: string, signal: AbortSignal) {
+    return await this.mavenLayout(dir, signal) === 'built';
+  }
+  private async mavenLayout(dir: string, signal: AbortSignal) {
     // A fresh Surefire XML can still describe stale bytecode. A clean Git
     // status says nothing about ignored build directories in a reactor.
     const files = split(await git(dir, ['ls-files', '-z'], undefined, signal));
@@ -275,12 +279,12 @@ export class Repository {
       signal.throwIfAborted();
       try {
         await lstat(join(dir, module, 'target'));
-        return true;
+        return 'built';
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
     }
-    return false;
+    return modules.size === 1 ? 'single' : 'multi';
   }
   async assertFiles(base: string, files: string[], references: string[] = [], repo = this.repo) {
     const paths = [...files, ...references];
@@ -405,7 +409,8 @@ export class Repository {
     const tracked = new Set<string>();
     const fileStates = deliveryFiles({ files, inheritedFiles }).map(await fileState(this.repo, target, tracked));
     const suggestedRunner = await runnerAt(this.repo, target, tracked, files);
-    return { target, directory: dir, files, inheritedFiles, fileStates, suggestedRunner };
+    return { target, directory: dir, files, inheritedFiles, fileStates, suggestedRunner,
+      tree: suggestedRunner === 'maven' ? await tree(this.repo, target) : undefined };
   }
   async diff(issue: Ticket, target: string) {
     return patch(this.repo, issue.base, target);

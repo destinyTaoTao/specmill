@@ -126,7 +126,7 @@ function Plan() {
   } : undefined;
   const submit = async (kind: 'savePlan' | 'develop' | 'startFlow') => {
     const approval = kind === 'startFlow' ? { runner, trusted: true, review: true, retryInvalid: true,
-      repair: runner === 'maven', format: runner === 'maven' } : {};
+      repair: runner === 'maven', format: runner === 'maven', focusComparison: runner === 'maven' } : {};
     if (await act(kind, { tasks: items, base: round.parent || files.value?.base, ...approval },
       kind === 'savePlan' ? '分工已保存到开发文档' : undefined)) draft.reset();
   };

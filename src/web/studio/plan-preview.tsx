@@ -57,7 +57,7 @@ export function PlanPreview({ tasks, plan, criteria, retained, catalog, edit, di
         <b>连续执行到待交付</b>
       </label>
       <div id="flow-scope">
-        <p className="hint">独立合并，运行 <code>{testCommands[flow.runner]}</code>{maven && ' 并对照旧版'}。
+        <p className="hint">独立合并，运行 <code>{testCommands[flow.runner]}</code>{maven && ' 完整回归。旧版优先对照相关测试类，无法确定时跑全量'}。
           将需求、差异和测试摘要交给 Codex 和 Pi 评审。</p>
         {flow.active && <>
           <p className="hint">会执行项目代码，可能下载依赖。无效回复可重试一次。交付与写回由你确认。</p>

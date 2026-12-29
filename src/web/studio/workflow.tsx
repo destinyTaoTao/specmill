@@ -278,9 +278,9 @@ function Delivery({ back }: {back: () => void}) {
 }
 function ResumeFlow({ manual }: { manual: () => void }) {
   const { ticket, act, busy } = useStudio();
-  const { base, runner, retry, repair, format } = ticket.pausedFlow!;
+  const { base, runner, retry, repair, format, focusComparison } = ticket.pausedFlow!;
   const approval = { base, runner, trusted: true, review: true, retryInvalid: retry === 'available',
-    repair: repair === 'available', format: format === 'available' };
+    repair: repair === 'available', format: format === 'available', focusComparison };
   const round = ticket.rounds.at(-1)!;
   const retests = flowRetests(ticket);
   const review = round.review;
@@ -305,7 +305,7 @@ function ResumeFlow({ manual }: { manual: () => void }) {
         <TestLog result={entry.test} priorRound={entry.round}/>
       </div>;
     })}
-    <p className="hint">确认上述 {retests.length} 次失败已解决，允许用旧版对照并继续由 Codex 和 Pi 评审。{retry === 'available' && '无效回复可重试一次。'}</p>
+    <p className="hint">确认上述 {retests.length} 次失败已解决，允许用旧版对照{focusComparison && '（优先跑相关测试类）'}并继续由 Codex 和 Pi 评审。{retry === 'available' && '无效回复可重试一次。'}</p>
     <div className="buttons">{fallback}
       <Btn kind="primary" disabled={busy} onClick={() => act('confirmFlow', { ...approval,
         target: round.target, run: round.tests.length, failures: retests.map(f => f.key) })}>确认补测并继续</Btn>
@@ -324,7 +324,7 @@ function ResumeFlow({ manual }: { manual: () => void }) {
         ticket.stage === 'test' && !round.tests.length ? <>保留提交 <code>{round.target!.slice(0, 9)}</code>，在新目录重跑 <code>{testCommands[runner]}</code>{runner === 'maven' && ' 并对照旧版'}。</> :
         <>只继续未完成的工作。允许在本机运行 <code>{testCommands[runner]}</code>
           {runner === 'maven' && ' 及旧版对照'}。</>}</p>
-      <p className="hint">仍由 Codex 和 Pi 评审。{repair === 'available' && '可定向返修实现一次并复测。'}
+      <p className="hint">{focusComparison && '当前版完整回归，旧版优先对照相关测试类。'}仍由 Codex 和 Pi 评审。{repair === 'available' && '可定向返修实现一次并复测。'}
         {format === 'available' && <>允许离线整理格式一次（<code>mvn -o spring-javaformat:apply</code>）。</>}
         {retry === 'available' && '无效回复可重试一次。'}中断和重试都可能计费。</p>
     </div>

@@ -30,7 +30,12 @@ function java(dir: string) {
   return file;
 }
 
-export function mavenLaunch(dir: string, mode: 'test' | 'format' = 'test') {
+export function safeClasses(suites: string[]) {
+  return suites.length > 0 && suites.length <= 8 && suites.join(',').length <= 768 &&
+    suites.every(s => /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(s));
+}
+
+export function mavenLaunch(dir: string, mode: 'test' | 'format' | { compare: string[] } = 'test') {
   requireThat(lstatSync(join(dir, 'pom.xml'), { throwIfNoEntry: false })?.isFile(),
     'NO_POM', '没有找到根目录下的 pom.xml，请选择其他测试方式。');
   const mvn = executable(dir, process.env.MAVEN_HOME, windows ? 'mvn.cmd' : 'mvn');
@@ -43,12 +48,17 @@ export function mavenLaunch(dir: string, mode: 'test' | 'format' = 'test') {
   };
   // Surefire tags both the filename and class names. This run must never
   // consume an older report, even after a failed build or -DskipTests.
-  const suffix = mode === 'test' ? 'sm' + randomUUID().replaceAll('-', '') : undefined;
-  const args = suffix ? ['-B', '-ntp', '-Dsurefire.reportNameSuffix=' + suffix, 'test']
+  const suffix = mode !== 'format' ? 'sm' + randomUUID().replaceAll('-', '') : undefined;
+  const filter: string[] = [];
+  if (typeof mode === 'object') {
+    requireThat(safeClasses(mode.compare), 'INVALID_TEST_SCOPE', '旧版对照的测试类无效。');
+    filter.push('-Dtest=' + mode.compare.join(','));
+  }
+  const args = suffix ? ['-B', '-ntp', '-Dsurefire.reportNameSuffix=' + suffix, ...filter, 'test']
     : ['-o', '-B', '-ntp', 'spring-javaformat:apply'];
   if (!windows) return { file: mvn, args, suffix, env };
-  // .cmd requires cmd.exe. Only the quoted system path and fixed, internally
-  // generated arguments enter the command string. The cwd is a spawn option.
+  // .cmd requires cmd.exe. Only the quoted system path, fixed flags and
+  // validated Java identifiers enter the command. The cwd is a spawn option.
   return { file: join(process.env.SystemRoot!, 'System32', 'cmd.exe'), suffix, env,
     args: ['/d', '/v:off', '/s', '/c', '""' + mvn + '" ' + args.join(' ') + '"'] };
 }

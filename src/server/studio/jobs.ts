@@ -4,7 +4,7 @@ import { comparisonState } from '../../shared/studio-comparison.js';
 import { batchSummary, developmentBatch, inputsReady, taskInputs } from '../../shared/studio-inputs.js';
 import { reviewEvidence } from '../../shared/studio-handoff.js';
 import { checkTestSelection, javaMarkers, recordTest } from './evidence.js';
-import { finishComparison, startComparison } from './comparison.js';
+import { comparisonScope, finishComparison, startComparison } from './comparison.js';
 import { canVerifyExisting, criteriaLimit, findings, jobNames, needsResponse, sharedVotes, workerNames,
   type AgentRun, type Engine, type JobKind, type Round, type TaskPlan, type TestFeedback, type Ticket } from '../../shared/studio.js';
 import { Agents, developPrompt, discussPrompt, planPrompt, refinePrompt, reviewPrompt, spec, type StudioOptions } from './agents.js';
@@ -12,7 +12,7 @@ import { applyEdits, paths, planningFiles, plans, readSources } from './files.js
 import { catalog, Repository } from './git.js';
 import { beginDiscussion, openReview, opinion, resolveReview, vote } from './review.js';
 import { event, interrupt, StudioStore } from './store.js';
-import { formatJava, testCode, testConfig } from './testing.js';
+import { compareClasses, formatJava, testCode, testConfig } from './testing.js';
 import { approveFlow, flowSummary, formatFiles, nextFlowStep } from './flow.js';
 import { newRound } from './rounds.js';
 import { atStage, checkVersion, engine, field, list, messageOf, requirement, requireThat, StudioError, worker, type Input } from './validation.js';
@@ -377,12 +377,15 @@ class Work {
         await this.repo.checkTarget(checkout);
         await this.beforeMaven(checkout.directory, 'compare');
       }
-      const result = await testCode(checkout.directory, checkout.target, { runner: 'maven', trusted: true }, this.signal);
+      const prior = this.initial.job!.flow?.focusComparison ? this.db.previousDelivery(this.initial)?.delivered : undefined;
+      const scope = comparisonScope(this.initial, prior, checkout.baseTree);
+      const result = scope ? await compareClasses(checkout.directory, checkout.target, scope.suites, this.signal) :
+        await testCode(checkout.directory, checkout.target, { runner: 'maven', trusted: true }, this.signal);
       await this.repo.checkTarget(checkout);
       await this.repo.checkTarget(round);
       this.save(issue => {
         const attempt = issue.rounds.at(-1)!.comparisons!.at(-1)!;
-        finishComparison(attempt, result);
+        finishComparison(attempt, result, scope);
         event(issue, '已用旧版验证新测试', attempt.base + ' → ' + attempt.target, '本机测试');
       }, true);
     } else await this.review();

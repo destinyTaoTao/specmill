@@ -70,6 +70,8 @@ export type Round = {
   number: number; parent: string; reason: string; tasks: DevelopmentTask[];
   /** Commit used to propose or save the assignment, before creating a checkout. */
   planBase?: string;
+  /** Full Git tree of a pinned Maven target, including unselected files. */
+  tree?: string;
   /** Verify existing files at the project's pinned commit without a patch. */
   baseline?: true;
   /** Files changed by an approved local formatter, with no Agent task. */
@@ -94,6 +96,7 @@ export type Activity = { run?: AgentRun; version: number; revision?: number; rou
 export type TicketLink = { id: string; number: number; title: string };
 export type Flow = {
   base: string; revision: number; startRound: number; runner: TestRunner;
+  focusComparison?: true;
   retry?: 'available' | 'used'; repair?: 'available' | 'used'; format?: 'available' | 'used';
 };
 export type JobKind = 'refine' | 'chooseStart' | 'baseline' | 'plan' | 'develop' | 'collect' | 'integrate' | 'format' | 'test' | 'compare' | 'review' | 'discuss' | 'refresh' | 'apply';

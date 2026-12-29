@@ -33,11 +33,21 @@ export function testConfig(data: Input) {
 }
 
 export async function testCode(dir: string, target: string, data: Input, signal: AbortSignal, progress?: MavenProgress): Promise<TestResult> {
-  const config = testConfig(data);
-  const { command } = config;
+  return execute(dir, target, testConfig(data), signal, progress);
+}
+
+// Deliberately separate from testConfig: no request, command text or
+// project path can add selectors to the current version's regression.
+export function compareClasses(dir: string, target: string, suites: string[], signal: AbortSignal) {
+  return execute(dir, target, { runner: 'maven', manual: false, command: testCommands.maven }, signal, undefined, suites);
+}
+
+async function execute(dir: string, target: string, config: ReturnType<typeof testConfig>, signal: AbortSignal,
+  progress?: MavenProgress, compare?: string[]): Promise<TestResult> {
+  const command = compare ? 'mvn -Dtest=' + compare.join(',') + ' test' : config.command;
   if (config.manual) return { target, command, passed: config.passed, output: config.output, source: 'manual', at: new Date().toISOString() };
   signal.throwIfAborted();
-  const launch = config.runner === 'maven' ? mavenLaunch(dir) : {
+  const launch = config.runner === 'maven' ? mavenLaunch(dir, compare && { compare }) : {
     file: config.file, suffix: undefined,
     args: config.runner === 'npm' && process.platform === 'win32' ? [npmEntry(), ...config.args] : config.args,
     env: { ...minimalEnvironment(), CI: 'true', FORCE_COLOR: '0', PYTHONIOENCODING: 'utf-8' },

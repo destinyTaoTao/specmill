@@ -11,6 +11,7 @@ export type ComparisonCase = {
 export type MavenComparison = {
   base: string; target: string; run: number; through: number; at: string;
   criteria: number[]; cases: ComparisonCase[];
+  durationMs?: number; suites?: string[]; scopeMismatch?: true;
   checkout?: string; output?: string; totals?: Omit<TestReport, 'cases'>; otherFailures?: number;
   decision?: { reason: string; at: string };
 };
@@ -20,7 +21,7 @@ export function comparisonFiles(files: string[]) {
 }
 
 export function comparisonComplete(attempt: MavenComparison) {
-  return !!attempt.totals && attempt.otherFailures === 0 && attempt.criteria.length > 0 &&
+  return !!attempt.totals && !attempt.scopeMismatch && attempt.otherFailures === 0 && attempt.criteria.length > 0 &&
     attempt.criteria.every(id => attempt.cases.some(c => c.criterion === id)) &&
     attempt.cases.every(c => c.status === 'assertion');
 }
@@ -35,6 +36,7 @@ export function comparisonSummary(attempt: MavenComparison) {
       missing: !cases.length };
   });
   return { run: attempt.run, base: attempt.base, checks, otherFailures: attempt.otherFailures,
+    ...(attempt.suites && { focusedClasses: attempt.suites.length, scopeMismatch: attempt.scopeMismatch }),
     acknowledged: !!attempt.decision, complete: comparisonComplete(attempt) };
 }
 

@@ -2,7 +2,7 @@ import { agreedItems, findings, nextStep, priorities, sharedVotes, steps, ticket
   type DocumentMap, type Project, type Round, type Ticket, type TicketLink, type TicketSummary } from '../../shared/studio.js';
 import { caseLabel, countLabel, coverage, decisions, outcome, pendingFailures, proofLabels, recommendedTest, testCommands } from '../../shared/studio-checks.js';
 import { referenceNotes } from '../../shared/studio-handoff.js';
-import { failureLocation } from '../../shared/studio-diagnostics.js';
+import { duration, failureLocation } from '../../shared/studio-diagnostics.js';
 import { comparisonLabels, comparisonComplete } from '../../shared/studio-comparison.js';
 import { developmentBatch, inputsReady } from '../../shared/studio-inputs.js';
 import { javaMarkers, testMarkers } from './evidence.js';
@@ -39,6 +39,9 @@ function comparisons(round: Round, latestOnly: boolean) {
     return join('### 新旧版本对照 · ' + (latest ? label : '历史记录 · ' + label) + ' · ' + attempt.at,
       '需求起点 ' + attempt.base, '当前提交 ' + attempt.target + (attempt.run ? ' · Maven 测试 ' + attempt.run : ''),
       attempt.checkout && '旧版代码与本次测试 ' + attempt.checkout, attempt.totals && '旧版 ' + countLabel(attempt.totals),
+      attempt.suites && '旧版仅对照相关测试类 · ' + attempt.suites.join('、'),
+      attempt.scopeMismatch && '两版测试范围或跳过状态不一致。',
+      attempt.durationMs !== undefined && '旧版测试用时 ' + duration(attempt.durationMs),
       ...attempt.cases.slice(0, limit).map(c => '    标准 ' + c.criterion + ' · ' + comparisonLabels[c.status] + ' · ' + caseLabel(c)),
       attempt.cases.length > limit && '其余 ' + (attempt.cases.length - limit) + ' 项请在工作台查看。',
       ...attempt.criteria.filter(id => !attempt.cases.some(c => c.criterion === id)).map(id => '标准 ' + id + ' 缺少可对照的用例'),
