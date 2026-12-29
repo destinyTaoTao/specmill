@@ -115,7 +115,7 @@ function ExecutionTime() {
   const slow = last?.report?.slowest;
   const lead = last?.durationMs && last.feedback ? last.durationMs - (last.feedback.firstMs ?? last.feedback.elapsedMs) : 0;
   return <details className="execution-time">
-    <summary>执行用时 · {duration(timing.total)}</summary>
+    <summary>{ticket.job ? '此前步骤用时' : '执行用时'} · {duration(timing.total)}</summary>
     <dl>{timing.parts.map(({ name, count, ms }) => <Fragment key={name}>
       <dt>{name}{count > 1 && ' · ' + count + ' 次'}</dt>
       <dd>{duration(ms)}</dd>

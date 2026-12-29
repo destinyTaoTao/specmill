@@ -699,6 +699,7 @@ test('shows affected cases as provisional with no extra approval, even on a phon
     issue.rounds[0].target = 'b'.repeat(40);
     issue.job = { id: 'test-job', kind: 'test', startedAt: new Date().toISOString(),
       flow: { runner: 'maven', base, revision: 1, startRound: 1 } };
+    issue.events.push({ ...issue.events[0], revision: issue.revision, step: { kind: 'develop', durationMs: 2100 } });
     const suite = 'billing:example.orders.OrderTotalsTests';
     const method = 's001v1c1_addsLargeNumbersWithoutOverflow';
     issue.liveTest = { elapsedMs: 3210, suites: [suite], passed: 17, failed: 1, skipped: 2,
@@ -714,6 +715,7 @@ test('shows affected cases as provisional with no extra approval, even on a phon
     await expect(workflow).toContainText('完整回归仍在运行');
     await expect(workflow).toContainText('17 通过 · 1 失败 · 2 跳过');
     await expect(workflow).toContainText('OrderTotalsTests.java:93');
+    await expect(page.locator('.execution-time summary')).toHaveText('此前步骤用时 · 2.1 秒');
     await expect(workflow).toContainText(method);
     await expect(workflow.getByRole('button')).toHaveCount(1);
     await expect(workflow.getByRole('button', { name: '停止' })).toBeEnabled();
